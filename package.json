@@ -1,0 +1,41 @@
+{
+  "name": "jarvis",
+  "version": "0.9.2",
+  "private": true,
+  "license": "UNLICENSED",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node scripts/test.mjs",
+    "test:ui": "npm run build && node --import tsx scripts/ui-test.ts && node --import tsx scripts/workspace-ui-test.ts",
+    "test:live": "npm run build && node --import tsx scripts/live-test.ts",
+    "test:voice-note": "node --import tsx scripts/voice-note-check.ts",
+    "test:voice-reply": "node --import tsx scripts/voice-reply-check.ts",
+    "eval:audio": "node --import tsx evals/audio.ts",
+    "check": "npm run typecheck && npm test && npm run build",
+    "package:extension": "npm run build && node scripts/package.mjs",
+    "desktop": "npm run build && node scripts/desktop-dev.mjs",
+    "test:desktop": "npm run build && node scripts/desktop-test.mjs",
+    "package:desktop": "npm run build && node scripts/package-desktop.mjs",
+    "package:desktop:win": "npm run build && node scripts/package-desktop.mjs --win --require-installer"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.308"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.95.0",
+    "@vscode/vsce": "^4.0.0",
+    "esbuild": "^0.25.0",
+    "playwright-core": "^1.64.1",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0"
+  }
+}

@@ -1,0 +1,161 @@
+import { app, Menu, type BrowserWindow, type Menu as MenuType } from 'electron';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { ChatWorkspace } from '../../vscode/src/workspace.js';
+
+const wait = async (condition: () => boolean | Promise<boolean>, ms: number, label: string) => {
+  const end = Date.now() + ms;
+  while (!(await condition())) {
+    if (Date.now() > end) throw new Error(`Timed out: ${label}`);
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+};
+
+/**
+ * Runs inside the real desktop app (scripts/desktop-test.mjs): checks that the window renders and its desktop
+ * controls work, then sends one real request to each agent through the same path the view uses.
+ * JARVIS_SMOKE=ui skips the agent requests.
+ */
+export async function runSmokeTest(win: BrowserWindow, current: () => ChatWorkspace | undefined,
+  background: { trayMenu(): MenuType | undefined; keepingAwake(): boolean }): Promise<void> {
+  const out = process.env.JARVIS_SMOKE_OUT ?? join(app.getPath('userData'), 'smoke');
+  mkdirSync(out, { recursive: true });
+  const page = <T>(script: string) => win.webContents.executeJavaScript(`((document) => (${script}))(window.document.querySelector('iframe.active')?.contentDocument ?? window.document)`) as Promise<T>;
+  const shot = async (name: string) => {
+    // Let animations settle and the latest frame paint, then capture. A covered window may not paint at all,
+    // so a missing screenshot is noted instead of failing (or stalling) the test.
+    const capture = async () => {
+      await page('new Promise(done => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(done)), 300))');
+      return win.webContents.capturePage();
+    };
+    const image = await Promise.race([capture(), new Promise<undefined>(done => setTimeout(done, 5000))]);
+    if (image) writeFileSync(join(out, `${name}.png`), image.toPNG()); else log(`NOTE screenshot ${name} skipped (window not painting)`);
+  };
+  const log = (text: string) => console.log(`JARVIS-SMOKE ${text}`);
+  try {
+    await wait(() => !win.webContents.isLoading(), 15_000, 'view loads');
+    await wait(() => page<boolean>(`!!document.querySelector('#folderName') && document.querySelector('#folderName').textContent !== 'Open folder'`), 15_000, 'view shows the folder');
+    log(`PASS view rendered with folder "${await page<string>(`document.querySelector('#folderName').textContent`)}"`);
+    const panel = current();
+    if (!panel) throw new Error('No panel');
+    await shot('1-empty');
+
+    await panel.handle({ type: 'settings' });
+    await wait(() => page<boolean>(`!document.querySelector('#modal').hidden && document.querySelectorAll('.setting').length > 10`), 5_000, 'settings sheet opens');
+    log(`PASS settings sheet shows ${await page<number>(`document.querySelectorAll('.setting').length`)} settings`);
+    if (!await page<boolean>(`document.querySelector('#remoteToken')?.type === 'password' && [...document.querySelectorAll('.setting strong')].some(node => node.textContent === 'Notify when done')`)) throw new Error('Remote setup or notification setting missing');
+    log('PASS Telegram token field is masked; completion notifications setting is present');
+    await shot('2-settings');
+    await page(`document.querySelector('[aria-label="Enhancer model"]').click()`);
+    await wait(() => page<boolean>(`!!document.querySelector('select#optionModel')`), 5_000, 'desktop settings opens the enhancement dropdown');
+    log('PASS enhancement model uses the shared dropdown');
+    await page(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
+    await wait(() => page<boolean>(`document.querySelector('#modal').hidden`), 5_000, 'Esc closes the sheet');
+
+    await page(`(() => {
+      const data = new DataTransfer(); data.items.add(new File(['Synthetic smoke fixture'], 'smoke-fixture.txt', { type: 'text/plain' }));
+      document.querySelector('#log').dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }));
+    })()`);
+    await wait(() => page<boolean>(`document.querySelector('#attachments').textContent.includes('smoke-fixture.txt')`), 5_000, 'dropped file reaches the host and returns as an attachment');
+    await page(`document.querySelector('#attachments button').click()`);
+    await wait(() => page<boolean>(`!document.querySelector('#attachments').textContent.trim()`), 5_000, 'dropped attachment can be removed');
+    log('PASS dropping a text file round-trips through the host');
+
+    await panel.handle({ type: 'refreshCatalog' });
+    await page(`document.querySelector('#skillsButton').click()`);
+    await wait(() => page<boolean>(`document.querySelector('#sheetTitle')?.textContent.includes('skills') && !document.querySelector('#modal .pickEmpty')?.textContent.includes('Loading')`), 5_000, 'native skill catalog renders');
+    log(`PASS native skill catalog: ${await page<number>(`document.querySelectorAll('#modal .skillOption').length`)} entries`);
+    await page(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
+
+    // Background mode. Closing hides the window only with a tray icon to come back from.
+    const tray = background.trayMenu();
+    const hideToTray = async (label: string) => {
+      win.close();
+      await wait(() => !win.isVisible(), 5_000, `${label}: closing hides the window`);
+      if (win.isDestroyed() || current() !== panel) throw new Error(`${label}: closing destroyed the window or the chats`);
+    };
+    const showAgain = async () => { win.showInactive(); await wait(() => win.isVisible(), 5_000, 'the hidden window shows again'); };
+    if (!tray) log('NOTE no tray icon on this desktop, so closing quits and background mode is not tested');
+    else {
+      log(`PASS tray menu: ${tray.items.filter(item => item.type !== 'separator').map(item => item.label).join(' | ')}`);
+      if (tray.getMenuItemById('keepRunning')?.checked !== false) throw new Error('"Keep running when closed" should start off');
+      // The same message the settings sheet's toggle sends.
+      await panel.receive({ type: 'pane', id: 'main', message: { type: 'setting', key: 'runInBackground', value: true } });
+      await wait(() => background.trayMenu()?.getMenuItemById('keepRunning')?.checked === true, 5_000, 'the tray menu follows the setting');
+      await hideToTray('idle');
+      await showAgain();
+      log('PASS with "Keep running when closed", closing hides to the tray and the chats survive');
+      await panel.receive({ type: 'pane', id: 'main', message: { type: 'setting', key: 'runInBackground', value: false } });
+      await panel.receive({ type: 'pane', id: 'main', message: { type: 'setting', key: 'remoteEnabled', value: true } });
+      await wait(() => background.trayMenu()?.getMenuItemById('remote')?.checked === true, 5_000, 'the tray follows Remote on');
+      await hideToTray('remote only');
+      await showAgain();
+      await panel.receive({ type: 'pane', id: 'main', message: { type: 'setting', key: 'remoteEnabled', value: false } });
+      await panel.receive({ type: 'pane', id: 'main', message: { type: 'setting', key: 'runInBackground', value: true } });
+      log('PASS Remote on keeps the window in the tray independently of the background setting');
+    }
+
+    if (process.env.JARVIS_SMOKE === 'ui') {
+      const newChat = Menu.getApplicationMenu()!.getMenuItemById('jarvis.newChat')!;
+      newChat.click(newChat, win, {});
+      await wait(() => panel.openChats.length === 2 && panel.openChats.every(chat => chat.ready), 10_000, 'two chat views connect');
+      const settings = Menu.getApplicationMenu()!.getMenuItemById('jarvis.settings')!;
+      settings.click(settings, win, {});
+      await wait(() => page<boolean>(`!document.querySelector('#modal').hidden && document.querySelectorAll('.setting').length > 10`), 5_000, 'second chat settings route to its frame');
+      await page(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
+      await win.webContents.executeJavaScript(`document.querySelector('#splitChats').click()`);
+      await wait(() => win.webContents.executeJavaScript(`document.querySelectorAll('#chatPanes iframe:not([hidden])').length === 2`), 5_000, 'split shows both native chat views');
+      await shot('5-split-chats');
+      log('PASS two independent chat views, second-pane settings and split layout');
+      log('DONE'); app.exit(0); return;
+    }
+    for (const agent of ['claude', 'codex'] as const) {
+      await panel.handle({ type: 'agent', agent });
+      await panel.handle({ type: 'executionOptions', agent, model: agent === 'claude' ? 'sonnet' : '', provider: '', effort: 'low' });
+      await panel.handle({ type: 'mode', mode: 'ask' });
+      await panel.handle({ type: 'newConversation' });
+      const sending = panel.handle({ type: 'send', text: 'Reply with exactly the word PONG and nothing else. Do not use any tools.' });
+      await wait(() => panel.busy, 10_000, `${agent} turn starts`);
+      // The first turn runs with the window hidden in the tray: work must continue and keep the computer awake.
+      const hidden = !!tray && agent === 'claude';
+      if (hidden) {
+        await hideToTray(`${agent} turn`);
+        await wait(() => background.keepingAwake(), 5_000, 'a busy chat blocks idle sleep');
+      }
+      await Promise.race([sending, new Promise((_, reject) => setTimeout(() => reject(new Error(`${agent} turn did not finish in 2 minutes. Transcript: ${JSON.stringify(panel.transcript).slice(-1500)}`)), 120_000))]);
+      if (hidden) {
+        if (win.isVisible()) throw new Error('The window came back by itself during the turn');
+        await wait(() => !background.keepingAwake(), 5_000, 'idle sleep is allowed again after the turn');
+        await showAgain();
+        log(`PASS ${agent} finished while the window was hidden in the tray; sleep was blocked only during the turn`);
+      }
+      const reply = panel.transcript.filter(entry => entry.kind === 'assistant').map(entry => entry.text).join(' ');
+      const problems = panel.transcript.filter(entry => entry.kind === 'notice').map(entry => entry.text).join(' | ');
+      if (!/PONG/.test(reply)) throw new Error(`${agent} did not answer. ${problems}`);
+      await wait(() => page<boolean>(`[...document.querySelectorAll('.msg.assistant')].some(node => node.textContent.includes('PONG'))`), 5_000, `${agent} reply shows in the window`);
+      log(`PASS ${agent}: "${reply.trim()}"`);
+      await shot(`3-${agent}`);
+    }
+    await panel.handle({ type: 'history' });
+    await wait(() => page<boolean>(`document.querySelectorAll('.historyRow').length >= 2`), 5_000, 'both agents have saved history');
+    await page(`document.querySelector('.historyOpen').click()`);
+    await wait(() => page<boolean>(`document.querySelector('#modal').hidden && document.querySelectorAll('.msg.assistant').length > 0`), 5_000, 'saved history reopens');
+    log('PASS saved chat history browses and reopens');
+
+    // Resolves once a conversation is chosen in the window.
+    const picking = panel.handle({ type: 'pickConversation' });
+    await wait(() => page<boolean>(`document.querySelectorAll('.pickItem').length > 1`), 20_000, 'conversation picker lists conversations');
+    log(`PASS picker lists ${await page<number>(`document.querySelectorAll('.pickItem').length - 1`)} conversation(s)`);
+    await shot('4-picker');
+    await page(`document.querySelectorAll('.pickItem')[1].click()`);
+    await picking;
+    await wait(() => page<boolean>(`document.querySelector('#modal').hidden && document.querySelectorAll('.msg.history').length > 0`), 20_000, 'choosing a conversation loads its history');
+    log('PASS choosing a conversation loads its history');
+    log('DONE');
+    app.exit(0);
+  } catch (error) {
+    console.log(`JARVIS-SMOKE FAIL ${error instanceof Error ? error.message : String(error)}`);
+    await shot('failure').catch(() => {});
+    app.exit(1);
+  }
+}

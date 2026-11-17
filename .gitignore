@@ -1,0 +1,12 @@
+node_modules/
+dist/
+release/
+*.vsix
+.env
+.env.*
+!.env.example
+*.wav
+*.webm
+*.mp3
+coverage/
+.tmp/

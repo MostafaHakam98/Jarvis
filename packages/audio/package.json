@@ -1,0 +1,1 @@
+{ "name": "@jarvis/audio", "version": "0.7.0", "private": true, "type": "module", "exports": { ".": "./src/index.ts", "./native": "./src/native.ts", "./transcribe": "./src/transcribe.ts", "./errors": "./src/errors.ts" } }

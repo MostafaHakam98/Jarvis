@@ -1,0 +1,241 @@
+import { JarvisPanel } from './panel.js';
+import { ClientMessageSchema, WorkspaceClientSchema, type ClientMessage, type HostMessage, type ViewState, type WorkspaceHostMessage } from './protocol.js';
+import type { AgentId } from './agents/types.js';
+import type { Disposable, Memento, Platform, Settings } from './platform.js';
+import type { RemoteRequest } from './chat.js';
+import { ActionFailure } from '@jarvis/audio/errors';
+
+const STATE = 'jarvis.openChats';
+const MAX_CHATS = 8;
+const localSettings: Record<string, string> = {
+  claudeModel: '', codexModel: '', geminiModel: '', geminiEffort: '', claudeEffort: '', codexEffort: '', codexProvider: '',
+  refinePrompts: 'auto', refineWith: 'claude', refineModel: '', refineProvider: '',
+};
+const settingChoices: Record<string, string[]> = {
+  refinePrompts: ['off', 'auto', 'review'], refineWith: ['claude', 'codex', 'gemini', 'same'],
+  claudeEffort: ['', 'low', 'medium', 'high', 'xhigh', 'max'], codexEffort: ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+};
+
+/** Model and enhancement controls belong to a chat. CLI paths, keys and voice configuration remain shared. */
+export function chatScope(base: Platform, id: string) {
+  const prefix = `jarvis.pane.${id}.`;
+  const state = (source: Memento, legacy = false): Memento => ({
+    get: (<T>(key: string, fallback?: T) => source.get<T>(legacy ? key : `${prefix}${key}`) ?? fallback) as Memento['get'],
+    update: (key, value) => source.update(legacy ? key : `${prefix}${key}`, value),
+  });
+  // The original pane keeps the original history/session keys, so existing installations reopen as before.
+  const workspaceState = state(base.workspaceState, id === 'main');
+  const globalState = state(base.globalState, id === 'main');
+  const key = `${prefix}settings`;
+  const valid = (name: string, value: unknown): value is string => typeof value === 'string' && (!settingChoices[name] || settingChoices[name].includes(value));
+  const saved = base.workspaceState.get<Record<string, unknown>>(key, {});
+  const values = Object.fromEntries(Object.entries(localSettings).map(([name, fallback]) => [name, valid(name, saved[name]) ? saved[name] : base.settings.get(name, fallback)]));
+  void base.workspaceState.update(key, values);
+  const listeners = new Set<(affects: (key: string) => boolean) => void>();
+  const settings: Settings = {
+    get: <T>(name: string, fallback: T) => Object.hasOwn(localSettings, name) ? values[name] as T : base.settings.get(name, fallback),
+    async update(name, value) {
+      if (!Object.hasOwn(localSettings, name)) { await base.settings.update(name, value); return; }
+      if (!valid(name, value)) return;
+      values[name] = value;
+      await base.workspaceState.update(key, { ...values });
+      for (const listener of listeners) listener(changed => changed === name);
+    },
+    onDidChange(listener) {
+      listeners.add(listener);
+      const subscription = base.settings.onDidChange(affects => listener(name => !Object.hasOwn(localSettings, name) && affects(name)));
+      return { dispose() { listeners.delete(listener); subscription.dispose(); } };
+    },
+  };
+  return { settings, workspaceState, globalState };
+}
+
+export type ChatPane = Pick<JarvisPanel, 'handle' | 'transcript' | 'busy' | 'queued' | 'queueRunning' | 'holdQueue' | 'archiveId' | 'session' | 'dispose' | 'observe' | 'sendRemote'> & Partial<Pick<JarvisPanel, 'remoteState'>>;
+/** A chat as the desktop's remote control sees it. */
+export interface RemoteChat { id: string; title: string; busy: boolean; waiting: boolean; queued: number; agent?: AgentId; mode?: import('./agents/types.js').Mode }
+type RemoteCommand = Extract<ClientMessage, { type: 'answer' | 'stop' | 'newConversation' | 'agent' | 'mode' }>;
+type Pane = { id: string; panel?: ChatPane; receive(raw: unknown): void; view?: ViewState; title: string; attaching: boolean };
+
+/** One independent panel/adapter pair per pane. Only workspace layout and the archive directory are shared. */
+export class ChatWorkspace {
+  private readonly panes = new Map<string, Pane>();
+  private active = 'main';
+  private split = false;
+  private ready = false;
+  private disposed = false;
+  private accountPane: Pane | undefined;
+  private lastLayout = '';
+  private nextTitle = 0;
+  private readonly subscription;
+  private readonly watchers = new Set<(paneId: string, message: HostMessage) => void>();
+
+  constructor(private readonly base: Platform, private readonly send: (message: WorkspaceHostMessage) => void,
+    private readonly changed: (busy: boolean, recording: boolean) => void = () => {},
+    private readonly createPanel: (platform: Platform, changed: () => void, canOpen: (agent: AgentId, id: string) => boolean) => ChatPane = (platform, changed, canOpen) => new JarvisPanel(platform, changed, canOpen)) {
+    const saved = base.workspaceState.get<{ ids?: string[]; active?: string; split?: boolean }>(STATE);
+    const ids = Array.isArray(saved?.ids) ? [...new Set(saved.ids.filter(id => typeof id === 'string' && /^[a-zA-Z0-9-]{1,40}$/.test(id)))].slice(0, MAX_CHATS) : [];
+    for (const id of ids.length ? ids : ['main']) this.create(id);
+    this.active = saved?.active && this.panes.has(saved.active) ? saved.active : this.panes.keys().next().value!;
+    this.split = saved?.split === true;
+    this.subscription = base.onMessage(raw => { void this.receive(raw); });
+  }
+
+  private create(id = crypto.randomUUID() as string, title?: string) {
+    const listeners = new Set<(raw: unknown) => void>();
+    const number = ++this.nextTitle;
+    const pane: Pane = { id, title: title ?? `Chat ${number}`, attaching: false, receive: raw => { for (const listener of listeners) listener(raw); } };
+    this.panes.set(id, pane);
+    const scope = { ...chatScope(this.base, id), post: (message: HostMessage) => this.publish(pane, message) };
+    const platform = this.base.fork?.(scope) ?? { ...this.base, ...scope };
+    if ('receive' in platform && typeof platform.receive === 'function') {
+      const dispatch = pane.receive;
+      platform.onMessage(dispatch);
+      pane.receive = raw => platform.receive!(raw);
+    }
+    const scoped: Platform = { ...platform, onMessage: listener => { listeners.add(listener); return { dispose: () => listeners.delete(listener) }; } };
+    pane.panel = this.createPanel(scoped, () => this.activity(), (agent, sessionId) => {
+      const other = [...this.panes.values()].find(item => item !== pane && item.panel?.session?.id === sessionId && item.panel?.session?.agent === agent);
+      if (!other) return true;
+      this.activate(other.id); this.toast('That session is already open in another chat.'); return false;
+    });
+    pane.panel.observe(message => { for (const watcher of this.watchers) watcher(pane.id, message); });
+    return id;
+  }
+
+  /** Every chat change and toast of every pane, whether or not the view is loaded. */
+  observe(listener: (paneId: string, message: HostMessage) => void): Disposable {
+    this.watchers.add(listener);
+    return { dispose: () => this.watchers.delete(listener) };
+  }
+  /** Typed access for the desktop's remote control. It goes through the same pane paths the view uses, and never activates a pane. */
+  readonly remote = {
+    chats: (): RemoteChat[] => [...this.panes.values()].map(pane => {
+      const state = pane.panel?.remoteState ?? pane.view?.chat;
+      return { id: pane.id, title: state?.conversation?.title || pane.title, busy: !!pane.panel?.busy, waiting: this.waiting(pane),
+        queued: pane.panel?.queued ?? 0, ...(state?.agent ? { agent: state.agent, mode: state.mode } : {}) };
+    }),
+    /** Opens a chat without switching the desktop to it. Undefined when the chat limit is reached. */
+    create: (title: string): string | undefined => {
+      if (this.disposed || this.panes.size >= MAX_CHATS) return undefined;
+      const id = this.create(undefined, title);
+      this.save(); this.emit();
+      return id;
+    },
+    /** Resolves when the chat's queue is empty again; rejects at once when the request is refused (closed chat, full queue). */
+    send: async (paneId: string, text: string, request: RemoteRequest) => this.remotePanel(paneId, true).sendRemote(text, request),
+    handle: async (paneId: string, message: RemoteCommand) => this.remotePanel(paneId, message.type === 'newConversation').handle(message),
+  };
+  private remotePanel(paneId: string, starts: boolean) {
+    const panel = this.disposed ? undefined : this.panes.get(paneId)?.panel;
+    if (!panel) throw new ActionFailure('That chat is closed.');
+    if (starts && this.accountPane) throw new ActionFailure('An account change is in progress on the desktop. Try again in a moment.');
+    return panel;
+  }
+
+  private publish(pane: Pane, message: HostMessage) {
+    if (this.disposed || !this.panes.has(pane.id)) return;
+    if (message.type === 'account') {
+      if (this.ready) for (const item of this.panes.values()) this.send({ type: 'pane', id: item.id, message });
+      return;
+    }
+    if (message.type === 'view') pane.view = message.state;
+    if (message.type === 'attaching') pane.attaching = message.active;
+    if (message.type === 'entry' && message.entry.kind === 'user') pane.title = message.entry.text.replace(/\s+/g, ' ').slice(0, 60) || pane.title;
+    if (this.ready) this.send({ type: 'pane', id: pane.id, message });
+    if (message.type === 'view' || message.type === 'state' || message.type === 'entry') { this.emit(); this.activity(); }
+  }
+  private activity() { this.changed(this.busy, [...this.panes.values()].some(pane => pane.view?.voice.phase === 'recording')); }
+  /** The chat needs an answer (approval, question, plan) before it can continue. */
+  private waiting(pane: Pane) { return (pane.panel?.remoteState ?? pane.view?.chat)?.status === 'Waiting for you'; }
+  private emit() {
+    if (!this.ready || this.disposed) return;
+    const layout = { type: 'workspace' as const, active: this.active, split: this.split, chats: [...this.panes.values()].map(pane => ({ id: pane.id,
+      title: pane.view?.chat.conversation?.title || pane.title, busy: !!pane.panel?.busy, waiting: this.waiting(pane) })) };
+    const serialized = JSON.stringify(layout);
+    if (serialized !== this.lastLayout) { this.lastLayout = serialized; this.send(layout); }
+  }
+  private save() { void this.base.workspaceState.update(STATE, { ids: [...this.panes.keys()], active: this.active, split: this.split }); }
+  private toast(text: string) { this.send({ type: 'workspaceToast', text }); }
+  private activate(id: string) { if (!this.panes.has(id)) return; this.active = id; this.save(); this.emit(); }
+  private get current() { return this.panes.get(this.active)!; }
+  get transcript() { return this.current.panel?.transcript ?? []; }
+  get openChats() { return [...this.panes.values()].map(pane => ({ id: pane.id, ready: !!pane.view, busy: !!pane.panel?.busy, waiting: this.waiting(pane) })); }
+  get busy() { return [...this.panes.values()].some(pane => pane.panel?.busy); }
+  get activeChatId() { return this.active; }
+  get queued() { return [...this.panes.values()].reduce((total, pane) => total + (pane.panel?.queued ?? 0), 0); }
+  get queueRunning() { return [...this.panes.values()].some(pane => pane.panel?.queueRunning); }
+
+  async receive(raw: unknown) {
+    if (this.disposed) return;
+    const parsed = WorkspaceClientSchema.safeParse(raw);
+    if (!parsed.success) return;
+    const message = parsed.data;
+    switch (message.type) {
+      case 'connectSession':
+        if (!this.panes.has(message.paneId)) return;
+        try { await this.base.connections?.connect(message.paneId, message.channel); }
+        catch (error) { this.toast(error instanceof Error ? error.message : 'Could not connect this chat.'); await this.base.connections?.show(); }
+        return;
+      case 'connections': await this.base.connections?.show(); return;
+      case 'workspaceReady': this.ready = true; this.lastLayout = ''; this.emit(); return;
+      case 'createChat':
+        if (this.panes.size >= MAX_CHATS) { this.toast(`Open up to ${MAX_CHATS} chats. Close an idle chat first.`); return; }
+        this.activate(this.create()); return;
+      case 'activateChat': this.activate(message.id); return;
+      case 'chatLayout': this.split = message.split; this.save(); this.emit(); return;
+      case 'closeChat': {
+        const pane = this.panes.get(message.id);
+        if (!pane || this.panes.size === 1) return;
+        if (pane === this.accountPane) { this.toast('Finish or cancel sign-in before closing this chat.'); return; }
+        if (pane.panel?.busy || pane.panel?.queued || pane.attaching || pane.view?.voice.phase !== 'idle' && pane.view?.voice.phase !== undefined) {
+          this.toast('Stop this chat and finish or remove queued requests and attachments before closing it.'); return;
+        }
+        pane.panel?.dispose(); this.panes.delete(pane.id);
+        if (this.active === pane.id) this.active = this.panes.keys().next().value!;
+        this.save(); this.emit(); this.activity(); return;
+      }
+      case 'pane': {
+        const pane = this.panes.get(message.id);
+        if (!pane) return;
+        const parsed = ClientMessageSchema.safeParse(message.message);
+        if (parsed.success && parsed.data.type === 'account') return this.changeAccount(pane, parsed.data);
+        if (this.accountPane && parsed.success && ['send', 'forceQueued', 'resumeQueue', 'newConversation', 'agent', 'refreshConnection'].includes(parsed.data.type)) {
+          this.toast('Finish or cancel the account change before starting work.'); return;
+        }
+        if (message.message && typeof message.message === 'object' && 'type' in message.message && message.message.type === 'openHistory' && 'id' in message.message) {
+          const archiveId = message.message.id;
+          const other = [...this.panes.values()].find(item => item !== pane && item.panel?.archiveId === archiveId);
+          if (other) { this.activate(other.id); this.toast('That saved chat is already open.'); return; }
+        }
+        pane.receive(message.message); return;
+      }
+    }
+  }
+  // Existing native menus and compatibility commands target the active pane.
+  async handle(message: ClientMessage) {
+    const pane = this.current;
+    if (message.type === 'account') return this.changeAccount(pane, message);
+    if (this.accountPane && ['send', 'forceQueued', 'resumeQueue', 'refreshConnection'].includes(message.type)) { this.toast('Finish or cancel the account change first.'); return; }
+    try { await pane.panel?.handle(message); }
+    catch (error) { this.publish(pane, { type: 'toast', text: error instanceof Error ? error.message : String(error) }); }
+  }
+  private async changeAccount(pane: Pane, message: Extract<ClientMessage, { type: 'account' }>) {
+    if (message.action === 'cancel') { await this.accountPane?.panel?.handle(message); return; }
+    if (this.accountPane) { this.toast('Finish or cancel the current account change first.'); return; }
+    // Paused queues may stay: switching accounts is how people get past a usage limit. They wait for Resume afterwards.
+    if (this.busy || this.queueRunning) { this.toast('Stop active chats and finish or remove queued requests before changing accounts.'); return; }
+    for (const item of this.panes.values()) item.panel?.holdQueue();
+    this.accountPane = pane;
+    try {
+      await pane.panel?.handle(message);
+      await Promise.all([...this.panes.values()].map(item => item.panel?.handle({ type: 'refreshConnection' })));
+    } catch (error) { this.toast(error instanceof Error ? error.message : 'Could not refresh accounts.'); }
+    finally { this.accountPane = undefined; }
+  }
+  toggleVoice() { void this.handle({ type: 'mic' }); }
+  attach(kind: 'selection' | 'file') { void this.handle({ type: 'attach', kind }); }
+  newConversation() { void this.receive({ type: 'createChat' }); }
+  pickConversation() { void this.handle({ type: 'pickConversation' }); }
+  focusComposer() { this.publish(this.current, { type: 'focus' }); }
+  dispose() { this.disposed = true; this.subscription.dispose(); for (const pane of this.panes.values()) pane.panel?.dispose(); this.panes.clear(); }
+}

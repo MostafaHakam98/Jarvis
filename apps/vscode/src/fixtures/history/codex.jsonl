@@ -1,0 +1,8 @@
+{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"fixture-codex","cwd":"/fixture/project","source":"cli"}}
+{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"Excluded instructions"}]}}
+{"type":"event_msg","payload":{"type":"user_message","message":"Explain the Codex fixture"}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Explain the Codex fixture"}]}}
+{"type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"Excluded reasoning"}],"encrypted_content":"excluded"}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"The Codex fixture is a sample app."}]}}
+{"type":"event_msg","payload":{"type":"agent_message","message":"The Codex fixture is a sample app."}}
+{"type":"response_item","payload":{"type":"function_call_output","output":"Excluded tool output"}}

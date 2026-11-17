@@ -1,0 +1,25 @@
+/* The view uses VS Code theme variables. The desktop app defines them, following the system light or dark mode. */
+:root {
+  color-scheme: light dark;
+  --vscode-font-family: system-ui, "Segoe UI", Ubuntu, "Noto Sans", sans-serif;
+  --vscode-font-size: 13.5px;
+  --vscode-editor-font-family: "Cascadia Code", "Ubuntu Mono", Consolas, ui-monospace, monospace;
+  --vscode-foreground: #dce5ef; --vscode-descriptionForeground: #a8b7cb; --vscode-sideBar-background: #151c27; --vscode-editor-background: #192230;
+  --vscode-editorWidget-background: #1d2735; --vscode-input-background: #273446; --vscode-input-border: #3d4f65; --vscode-input-foreground: #dce5ef;
+  --vscode-input-placeholderForeground: #9cacc0; --vscode-button-secondaryBackground: #273446; --vscode-button-secondaryForeground: #dce5ef;
+  --vscode-button-secondaryHoverBackground: #3d4f65; --vscode-focusBorder: #62b4d1; --vscode-widget-border: #273446; --vscode-panel-border: #222e3f;
+  --vscode-textCodeBlock-background: #222e3f; --vscode-textLink-foreground: #4daafc; --vscode-toolbar-hoverBackground: #5a5d5e50;
+  --vscode-list-hoverBackground: #28374a; --vscode-menu-background: #192230; --vscode-menu-foreground: #dce5ef;
+  --vscode-menu-selectionBackground: #62b4d1; --vscode-menu-selectionForeground: #ffffff; --vscode-notifications-background: #192230;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --vscode-foreground: #26364a; --vscode-descriptionForeground: #52647b; --vscode-sideBar-background: #f1f5f9; --vscode-editor-background: #ffffff;
+    --vscode-editorWidget-background: #ffffff; --vscode-input-background: #ffffff; --vscode-input-border: #c4cfde; --vscode-input-foreground: #26364a;
+    --vscode-input-placeholderForeground: #596b80; --vscode-button-secondaryBackground: #dce4ee; --vscode-button-secondaryForeground: #26364a;
+    --vscode-button-secondaryHoverBackground: #dce5ef; --vscode-focusBorder: #246b86; --vscode-widget-border: #dce4ee; --vscode-panel-border: #dce4ee;
+    --vscode-textCodeBlock-background: #eaf0f7; --vscode-textLink-foreground: #246b86; --vscode-toolbar-hoverBackground: #b8b8b850;
+    --vscode-list-hoverBackground: #e4ecf5; --vscode-menu-background: #ffffff; --vscode-menu-foreground: #26364a;
+    --vscode-menu-selectionBackground: #246b86; --vscode-menu-selectionForeground: #ffffff; --vscode-notifications-background: #ffffff;
+  }
+}

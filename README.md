@@ -1,0 +1,68 @@
+# Jarvis
+
+Talk to **Claude Code**, **Codex**, or **Gemini CLI**: speak or type a request, watch the agent work, answer its approvals and questions, and continue the conversation, without opening a terminal. Jarvis comes as a VS Code side panel and as a desktop app for Ubuntu and Windows.
+
+User guides: [VS Code extension](apps/vscode/README.md), [desktop app](apps/desktop/README.md).
+
+## How it works
+
+```
+ Jarvis view (webview)          extension host                         your installed CLIs
+ ─────────────────────────        ───────────────────────────────        ──────────────────────────
+ composer, mic, transcript  ◄──►  JarvisPanel ─ Chat ─┬─ ClaudeAgent ──► Agent SDK ──► claude (your login)
+ approval / question cards        Voice (pw-record or     └─ CodexAgent ──► codex app-server (JSON-RPC, your login)
+                                  browser mic → local multilingual Whisper, optional OpenAI STT)
+```
+
+- **Concurrent chats.** **+ Chat** opens an independent chat; the switcher and **Split** show one or several at once in either host. [ChatWorkspace](apps/vscode/src/workspace.ts) owns one panel/refiner/adapter pair per chat, and mounted child views retain separate drafts, images and scroll positions. Models and enhancement settings are scoped per chat; archives keep their existing format and location.
+- **History and files.** Drop images or text/code files into chat. Browse saved chats, import Claude/Codex session files or Jarvis exports, and export full conversations between hosts. Archives are isolated by workspace.
+- **Shared chat workflow.** Enter queues follow-ups without interrupting a run; Stop pauses the queue. Thinking folds separately from replies. Chat display offers compact spacing and follow-latest controls, and voice approvals are answered inside the active call. See the [workflow guide](apps/vscode/README.md#follow-up-while-it-works).
+- **One flow for both agents.** `Chat` ([apps/vscode/src/chat.ts](apps/vscode/src/chat.ts)) owns the transcript and the turn lifecycle. Each agent implements the same small interface ([agents/types.ts](apps/vscode/src/agents/types.ts)): list conversations, load history, run a turn, and ask the user through the view.
+- **Claude** ([agents/claude.ts](apps/vscode/src/agents/claude.ts)) runs your installed `claude` through the Agent SDK in headless mode with `--resume`. Tool permissions arrive through `canUseTool` and are shown as approval cards. `AskUserQuestion` and `ExitPlanMode` become question and plan cards. Your user, project and local settings and `CLAUDE.md` still apply.
+- **Codex** ([agents/codex.ts](apps/vscode/src/agents/codex.ts)) keeps one `codex app-server` process per panel. Command and file-change approvals arrive as JSON-RPC requests and are answered from the view. If `~/.codex/config.toml` names a model your account cannot use, Jarvis falls back to the account's default model (or `jarvis.codexModel`).
+- **Two hosts, one panel.** `JarvisPanel` ([panel.ts](apps/vscode/src/panel.ts)) talks to its host only through the `Platform` interface ([platform.ts](apps/vscode/src/platform.ts)): settings, state, secrets, file and conversation pickers, and messaging with the view. [extension.ts](apps/vscode/src/extension.ts) implements it with the VS Code API; [apps/desktop/src/platform.ts](apps/desktop/src/platform.ts) with Electron, where the same view bundle runs in a window and brings its own folder button, picker and settings sheet.
+- **Background mode and notifications (desktop app).** A tray icon shows whether chats are idle, working or waiting for you. With **Keep running when closed**, closing the window hides it to the tray while agents keep working, and Jarvis blocks idle sleep while a chat is busy. Completion, failure and approval notifications appear when the window is hidden or unfocused; clicking one opens its chat. See [keep working in the background](apps/desktop/README.md#keep-working-in-the-background).
+- **Jarvis Remote (desktop 0.9.2, VS Code 0.9.2).** Click the Telegram control on a chat in either host. Set up your bot once; later clicks reuse pairing and hand the connection between hosts without competing pollers. Pair your Telegram account in Connections to send text requests or voice notes (transcribed locally), follow progress, receive written answers and short local voice replies, and answer approvals from your phone. Remote on keeps the app in the tray; requests respect an Ask/Auto ceiling and never receive Full access. Approved repository switching, `/agent`, `/mode`, and persistent hourly routines are available from Telegram. Incoming photos/text files, formatted answers, optional local-chat completion/approval pings and one-shot approval reminders are implemented in both hosts. See [Telegram setup and limits](apps/desktop/README.md#phone-remote-with-telegram). Basic text/voice operation is user-confirmed; the [live phone acceptance check](docs/testing-telegram-remote.md) records the remaining scenarios. See [the VS Code and Telegram walkthrough](docs/using-vscode-and-telegram.md).
+- **Conversations are shared** with the CLIs and the official extensions: the picker lists the same sessions for this folder. The last conversation per agent is remembered per workspace.
+- **Voice** ([voice.ts](apps/vscode/src/voice.ts)) records with Linux PipeWire (`pw-record`, with silence detection) or the webview microphone, then transcribes locally with multilingual Whisper. First use prepares an isolated Python environment and downloads the model. Optional OpenAI STT remains available. Voice conversation mode reads replies using browser/system voices and resumes listening after playback; approvals still apply.
+- **Attachments and usage**: image paste/drop/file selection sends native image blocks to each provider. The panel displays existing account connection status and provider-reported quota/token/context usage when available.
+
+## Accounts, Gemini and spoken replies
+
+Click the account name under the provider tabs to open **Accounts**. Sign in, continue in your browser, cancel sign-in, or sign out without opening another extension. To switch identities, sign out first, then sign in. Credentials stay with the installed CLI; Jarvis does not copy them. Account changes refresh all panes and wait until active and queued work is finished. Environment credentials must be changed in the environment.
+
+Install [Gemini CLI](https://geminicli.com/docs/get-started/installation/) with `npm install -g @google/gemini-cli`, then choose **Gemini** and sign in from Accounts. Jarvis uses [ACP](https://geminicli.com/docs/cli/acp-mode/) for streamed answers, thinking, tool approvals, images, model discovery, cancellation and session resume. Plan mode requires the CLI to advertise support; Jarvis refuses to start a plan request otherwise. Gemini chats are saved in Jarvis history; native Gemini session browsing/import, mid-turn steering and tool-free prompt enhancement are not yet supported. Choose Claude or Codex to enhance Gemini requests, or **Send as written**. The real protocol handshake and sign-out were checked against Gemini CLI 0.68.0 using an isolated account fixture; authenticated Gemini model requests were not tested.
+
+**Listen** under an answer reads clean prose and stops on a second click or Escape. Local English speech upgrades to Kokoro in the background (about 115 MB once); Piper handles other languages and fills in until it is ready. `jarvis.replyVoice: "light"` keeps Piper only; `"system"` uses eSpeak. Choose an English voice with `jarvis.kokoroVoice`. Panes share one warm engine, and host playback stops the previous pane's reply. Remote and Windows browser playback retain their existing fallback behavior.
+
+The desktop palette uses slate surfaces and clearer text contrast. Provider accents, responsive account sheets, visible focus, focus containment, and reduced-motion support are shared with the extension; VS Code retains its selected theme. Transitions respond to actions and streamed text does not restart entrance animations.
+
+## Develop
+
+Requirements: Node.js 22+, VS Code 1.106+ (for the extension), and at least one installed agent CLI: `claude`, `codex`, or `gemini` (with ACP support).
+
+```bash
+npm ci
+npm run check              # typecheck, unit tests, build (extension and desktop app)
+npm run test:ui            # the real view bundle in headless Chrome; screenshots in .tmp/ui/
+npm run test:live          # real Claude + Codex turns in a temp folder (uses a little of your plan)
+node scripts/vscode-test.mjs ui # native multi-chat UI, commands and settings migration
+node scripts/vscode-test.mjs   # the extension inside a separate, isolated VS Code window
+npm run test:desktop       # the desktop app with an isolated profile; screenshots in .tmp/desktop/
+npm run package:extension  # apps/vscode/jarvis-<version>.vsix
+code --install-extension apps/vscode/jarvis-0.9.2.vsix
+npm run desktop            # run the desktop app from source
+npm run package:desktop    # AppImage, .deb and Windows zip (installer too on Windows or with Wine) in apps/desktop/release/
+```
+
+Press **F5** for an Extension Development Host. Set `JARVIS_CHROME_PATH` or `JARVIS_CODE_PATH` if Chrome or VS Code live elsewhere (legacy `SAYCRAFT_*` overrides still work).
+
+## What is and is not verified
+
+- Unit tests cover the chat lifecycle, both adapters (fake SDK and scripted Codex server), Markdown safety and audio capture.
+- `test:live` and the VS Code smoke test exercise real Claude Code and Codex logins, approvals, resume, history and plan mode. `test:desktop` runs the desktop app (from source) on Linux with real turns, the settings sheet, the conversation picker, the tray menu, and a Claude turn that finishes while the window is hidden in the tray.
+- Windows support (finding `.exe` and npm `.cmd` installs, the browser microphone, Windows voices) is covered by unit tests for CLI discovery only; the Windows build has not been run on Windows yet.
+- Voice UI lifecycle is tested with simulated input. Local recognition needs the downloaded model and Python; actual microphone quality, dialect accuracy and latency depend on your hardware. Speech output depends on installed voices. See the user guide for limitations.
+- If the same conversation is open in the official Claude panel at the same time, that panel does not live-refresh with turns made here.
+
+The VS Code extension package/view IDs, internal state keys and desktop application ID retain their legacy spelling to preserve upgrades, saved keys, histories and shortcuts. See [compatibility identifiers](apps/vscode/README.md#compatibility-identifiers).

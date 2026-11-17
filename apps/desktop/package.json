@@ -1,0 +1,71 @@
+{
+  "name": "jarvis-desktop",
+  "productName": "Jarvis",
+  "version": "0.9.2",
+  "description": "Talk to Claude Code, Codex or Gemini from a desktop window: speak or type, watch the work, approve changes.",
+  "private": true,
+  "type": "module",
+  "license": "UNLICENSED",
+  "author": {
+    "name": "Moustafa Hakam",
+    "email": "moustafa.hakam@brightskiesinc.com"
+  },
+  "homepage": "https://claude.com/claude-code",
+  "main": "dist/main.cjs",
+  "desktopName": "jarvis.desktop",
+  "devDependencies": {
+    "electron": "44.9.3",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "dev.saycraft.jarvis",
+    "productName": "Jarvis",
+    "directories": {
+      "output": "release",
+      "buildResources": "resources"
+    },
+    "files": [
+      "dist/**/*",
+      "!dist/**/*.map",
+      "package.json",
+      "!**/node_modules/**/*"
+    ],
+    "asar": false,
+    "npmRebuild": false,
+    "artifactName": "Jarvis-${version}-${os}-${arch}.${ext}",
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "icon": "resources/icon.png",
+      "category": "Development",
+      "executableName": "jarvis",
+      "synopsis": "Talk to Claude Code, Codex or Gemini",
+      "desktop": {
+        "entry": {
+          "Name": "Jarvis",
+          "Comment": "Talk to Claude Code, Codex or Gemini",
+          "Keywords": "claude;codex;ai;voice;coding;"
+        }
+      }
+    },
+    "deb": {
+      "artifactName": "jarvis_${version}_${arch}.${ext}"
+    },
+    "win": {
+      "target": [
+        "nsis",
+        "zip"
+      ],
+      "icon": "resources/icon.png",
+      "signExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "Jarvis-Setup-${version}-${arch}.${ext}"
+    }
+  }
+}

@@ -1,0 +1,175 @@
+# Jarvis
+
+Talk to **Claude Code**, **Codex**, or **Gemini CLI** from a side panel in VS Code. Speak or type what you want, watch the agent work, and approve changes, all in one place. No terminal windows.
+
+## Start in one minute
+
+1. Install the CLI for the agent you want: Claude Code, Codex, or Gemini CLI. Click the account name below the provider tabs to sign in from **Accounts**. Existing CLI logins also work.
+2. Open a folder in VS Code, then click **Jarvis** in the status bar or the Jarvis icon in the right sidebar.
+3. Pick **Claude**, **Codex**, or **Gemini** at the top, type a request, and press **Enter**.
+
+To dictate, click the microphone (or press **Ctrl+Alt+Space**). **No speech API key is required.** First use prepares an isolated local Whisper installation and downloads a multilingual model (the default `small` model is roughly 500 MB). On machines with `uv`, Python 3.12 is selected automatically; otherwise Python with `venv` and `pip` is needed. Setup is cancellable and cached across restarts. Talk, then pause: on Linux with PipeWire, the recording stops and the request is sent.
+
+Click **Voice chat** for a hands-free conversation. Jarvis fills the panel with a living orb that follows your voice while you talk, swirls while it thinks and pulses with its own voice while it answers, with captions of what you said and what it is saying. It talks like a colleague on a call: a quick "on it" as soon as you finish, the agent's own "let me check X" lines as they happen, a short update if it has been quiet for a while, then the first few sentences of its answer. Tables, code, lists and file paths stay on screen and are not read aloud. The microphone reopens when it is done; talk over it to cut in.
+
+This is a sequence of recorded turns with spoken replies. It does not connect to Claude or Codex's private native live audio service or provide simultaneous speaking/listening. Local transcription latency depends on your CPU and selected model. Whisper supports many languages, with varying accuracy; code-switching and dialect recognition are imperfect. Set `jarvis.speechLanguage` to an ISO code such as `ar` when automatic detection struggles.
+
+Spoken replies use a natural local voice (Kokoro for English after background setup, Piper for other languages) and play through your computer's speakers (PipeWire, PulseAudio or ALSA), so a reply always plays, however the conversation was started. Arabic and English inside one reply are each read by a native voice. The first voice chat installs the voice engine and downloads about 60 MB per language; until it is ready, the basic eSpeak voice fills in. Set `jarvis.replyVoice` to `system` to always use eSpeak. In remote workspaces, audio plays in the view instead.
+
+When you mix Arabic and English, the speech model may write English words in Arabic letters. The prompt enhancer turns them back into English before the agent sees them. `jarvis.localSpeechModel: "large-v3-turbo"` keeps more of them in English, but takes 4 to 5 times longer on a CPU.
+
+Browser microphone capture requires clicking to end each recording; automatic pause detection uses Linux PipeWire.
+
+## Accounts and Gemini
+
+Click the account name under the provider tabs to open **Accounts**. Sign out, then sign in to switch accounts; use **Continue in browser** if the login page does not open automatically. You can cancel sign-in and retry. Account changes affect the CLI and all panes, and require active and queued work to finish first. Credentials remain with each CLI. Environment-based credentials must be changed in the environment.
+
+Install [Gemini CLI](https://geminicli.com/docs/get-started/installation/) with `npm install -g @google/gemini-cli`, select **Gemini**, then sign in through Accounts. Gemini uses [ACP](https://geminicli.com/docs/cli/acp-mode/) for streaming, thinking, approvals, images, model discovery, cancellation and session resume. Plan mode starts only if the CLI advertises support. Gemini conversations reopen through Jarvis history. Native Gemini session browsing/import, mid-turn steering and tool-free enhancement are not yet supported; use Claude or Codex to enhance requests, or **Send as written**. Real Gemini 0.68.0 handshake and isolated sign-out were verified, but authenticated model turns were not.
+
+**Listen** under an answer reads clean prose, skipping code blocks and tables. Click again or press Escape to stop. English speech upgrades to Kokoro in the background (about 115 MB once), with a choice of `af_heart`, `af_bella`, `bf_emma` or `am_michael` under `jarvis.kokoroVoice`. `jarvis.replyVoice: "light"` uses Piper only, and `"system"` uses eSpeak. Panes share one warm voice worker; starting host playback in another pane stops the previous reply. Windows and remote browser audio keep their existing fallbacks.
+
+## Work in several chats
+
+Click **New chat** in the workspace bar to open another independent chat (up to eight). The **Chats** dropdown switches between open chats and marks chats that are working or waiting for an answer. Hidden chats keep running. **Split** shows open chats side by side; a narrow panel stacks them vertically. Turn Split off to focus on one chat. Clicking inside a pane makes it the target for native commands and shortcuts.
+
+The workspace bar shows the open-chat count and a **New chat** button. Split panes have a clear gutter and a subtle outline on the active pane. Headers and composer controls have more space, with model/skill options in two columns in narrow panes. Short panes keep a usable message list and let you scroll to the rest of the controls. Scrollbars use thin, themed thumbs with transparent tracks. Chat switches, new panes and split layout changes use brief fades and small movements; existing chats stay mounted, and streamed updates do not replay their entrance animation. Reduced-motion preferences disable these effects, including when changed while the app is open.
+
+Each chat has its own transcript, draft, pasted images, queued requests, permission mode, model/effort choices, enhancement settings, scroll position and agent adapters/processes. Scrolling up pauses following only in that pane. Stop affects that pane. The close button closes the selected idle chat; stop generation, finish/remove queued requests and wait for uploads/recording before closing a working chat. Closing a chat keeps its saved history. The plus button inside a chat starts a fresh conversation in that pane; **New chat** keeps the current conversation open.
+
+Open chats and layout reopen per workspace, along with each chat's saved history and draft. Pending image/file payloads remain in memory while switching; as before, restarts and history exports retain their labels rather than reattaching their bytes. Restarts do not restart interrupted agent work. Opening an already-open archive or native session switches to its existing pane, so two panes cannot run the same session concurrently.
+
+Model and enhancement controls apply to their chat. New chats inherit the configured defaults; VS Code's Settings editor sets defaults for new chats. CLI paths, voice configuration and credentials remain shared. Voice workers start on demand. All chats work in the same selected folder, so their file edits use the same working tree. Compatibility IDs, legacy session keys for the original pane, and the Jarvis archive format are unchanged.
+
+## Follow up while it works
+
+Every queued message has a **Send now** button. Use it to steer the active run with that message and its attachments. Codex uses [`turn/steer`](https://developers.openai.com/codex/app-server#steer-an-active-turn), including the active turn ID as a precondition. Claude uses the SDK's [`interrupt()` control](https://code.claude.com/docs/en/agent-sdk/typescript#query-object), waits for query cleanup, and resumes the same session with your update and the work already done. Live updates and Claude continuations are sent as written, without waiting for prompt enhancement, and retain the active run's model and access settings. Other queued messages keep their order.
+
+While delivery is pending, that message cannot be removed or sent twice. Once accepted it leaves the queue and appears in the transcript. If a turn has ended or the installed adapter cannot inject live input, the selected message runs next in the same conversation using the normal queue path. A delivery error retains the message and its attachments in the queue. If a forced continuation fails or is stopped, its request and image bytes stay in the paused queue for explicit retry; it is not automatically resent. Send now on a paused, idle queue starts the selected item first. Stop keeps the remaining queue paused; closing a chat discards pending in-memory requests as before. All queue actions apply only to their owning chat.
+
+**Enter** sends a request or queues a follow-up while the agent is busy; **Shift+Enter** adds a new line. Enter and the microphone never stop the agent. Up to ten requests wait in order above the composer, each with its own attachments, voice flag and permission mode captured when sent. Remove an unwanted request with its × button.
+
+The separate **Stop current request** button cancels the current turn and pauses queued work. Errors and cancelled prompt reviews also pause the queue. Inspect the result, remove unwanted follow-ups, then choose **Resume queue**. Queued requests stay in memory for this panel's lifetime; they are not restored after a restart. Finish or remove queued requests before switching agent, folder or conversation.
+
+During **Voice chat**, approval cards, plans, questions and editable enhanced prompts appear directly below the orb. Answer them there; the voice session stays connected, and listening resumes after the agent finishes and spoken replies end. **Stop current request** is also available inside voice mode. **Esc** ends voice chat without cancelling the agent; outside voice chat it cancels recording or stops the current request.
+
+## Skills and model controls
+
+The lower composer row contains **Skills**, **Model: …**, **Enhance model** and **Effort**.
+
+- **Skills** lists the skills discovered by the selected installed CLI, with descriptions and source paths where available. Type `/` at the start of a request to search them. Use the arrow keys and Enter or Tab to choose; choosing fills the composer without sending. Enter again sends the request. Escape closes suggestions without stopping a run.
+- Claude discovery uses the Agent SDK's `supportedCommands()` and `supportedModels()` in this workspace with user/project/local settings; interactive built-in commands are excluded. Codex discovery uses app-server `skills/list` with `forceReload`, `model/list` and `config/read`. User, project and installed plugin skills are included when the CLI reports them. **Refresh from CLI** rescans; Jarvis does not copy or invent skills.
+- **Model: …** shows the selected execution model. Click it, choose a model from the dropdown and click **Save**. The list comes directly from the installed Claude Code SDK's `supportedModels()` or Codex app-server's `model/list`; **CLI default** uses your CLI configuration. Each chat remembers separate Claude and Codex choices, and changing the agent in the picker restores its saved choice. Codex also lists provider IDs already configured in its `model_providers`; Claude retains its existing native provider/gateway configuration. Saved model IDs stay selectable if absent from the catalog or discovery is unavailable. **Refresh CLI catalogs** rescans. **Use a configured model ID** retains support for custom gateway aliases; Jarvis does not invent model names or assume another provider offers the startup provider's models. Changes apply to new requests in this chat; active runs and queued requests keep their original model, provider, effort and selected skill.
+- **Enhance model** independently selects Claude or Codex, a model and, for Codex, a configured provider. The existing **Enhance / Review / As written** control still determines whether enhancement runs. **Same as execution agent** follows the active agent and keeps the chosen enhancement model/provider. The model is a dropdown populated from that CLI's catalog, with a Default option; previously saved model IDs remain selectable when absent from the catalog. A custom provider shows Default and its saved model because the startup catalog describes only the startup provider.
+- **Effort** offers only levels reported for the chosen model by the CLI. Unknown model aliases or a different provider use default effort until their capabilities are known.
+
+A model catalog is not proof of account access; the actual request validates availability. Native Claude and ChatGPT sign-ins do not exchange model families. Codex needs a compatible configured Responses provider to run a gateway's Sonnet alias. Anthropic does not support routing Claude Code to OpenAI models through a gateway; Jarvis does not install a protocol bridge or invent credentials. See the [Codex provider configuration](https://developers.openai.com/codex/config-advanced/) and [Claude gateway compatibility limits](https://code.claude.com/docs/en/llm-gateway).
+
+After installing an updated VSIX, run **Developer: Reload Window** in the VS Code command palette, then open **Jarvis**.
+
+## Your words become an optimized prompt
+
+Before a request reaches the agent, Jarvis rewrites it into the prompt you would have written with time to polish it: self-corrections applied, filler removed, the goal, constraints and expected result stated, references such as "this file" resolved from the conversation and attachments, and a reply-language line when you spoke another language. Paths, identifiers, numbers and negations ("don't", "only") are kept verbatim, and nothing new is added. Your original words are sent along with the enhanced prompt, so nothing you said is lost.
+
+Choose the behaviour from the **✦** pill in the composer:
+
+| Setting | What happens |
+| --- | --- |
+| Enhance (default) | Enhances and sends. Click **Enhanced by …** under your message to see what was sent. |
+| Review | Shows the enhanced prompt in an editable card: **Send enhanced**, **Send my words** or **Cancel**. |
+| As written | Sends your exact words. |
+
+Short replies (fewer than four words, such as "yes, go on") and slash commands are always sent as written. If enhancing fails, the request is sent as written with a note.
+
+By default **Claude Sonnet** enhances prompts for both agents, using your Claude Code login with no tools and no saved session. Choose it from **Enhance model** in the composer (or the model chooser in desktop settings). Existing `jarvis.refineWith` and `jarvis.refineModel` settings continue to work. Codex enhances in an ephemeral, read-only thread with low reasoning effort, so it never appears in your conversation list. Enhancing adds a few seconds to each request.
+
+## What you see
+
+- **Replies** stream in as the agent writes them, with clear speaker labels and **Copy code** buttons on code blocks.
+- **Thinking** is folded by default, separate from replies. Toggle each section, or use **Chat display → Expand thinking by default**. Only thinking or summaries supplied by the provider are shown; conversation history loaded from a CLI contains replies only.
+- **Chat display** also offers **Compact spacing** and **Follow latest messages**. Your choices and unsent draft are remembered by the view. Scrolling up pauses following; **Jump to latest** takes you back.
+- **Activity cards** group the agent's steps (Read, Run, Edit, Search). While it works you see the latest steps live; once it moves on they fold into one line such as "Read 3 files · Ran 2 commands". Click to open it, then click a step to see its output. Commands are shown relative to your folder.
+- **Approval cards** appear when the agent wants to change something: **Allow**, **Always allow** (for this conversation) or **Deny**.
+- **Questions and plans** from the agent appear as cards you answer in place.
+- **Connection status** confirms the existing signed-in account. Refresh it with **↻** after signing in elsewhere; Jarvis does not copy tokens out of the other extensions.
+- **Usage** shows quota percentages and reset times (hover), token counts, context percentage and estimated API-equivalent cost when the provider supplies them. Cost estimates are not subscription charges. Codex can report quota immediately; Claude reports it during a request when its CLI supports the structured usage API or emits rate-limit events. Missing quota data is labelled unavailable.
+- **Cache** in the usage bar shows the percentage of reported input tokens reused from the provider's prompt cache. Hover for exact read/write counts. Cache writes are included in total input but are not hits; the percentage does not represent subscription quota saved. Claude reports at the end of a turn; Codex reports thread totals as usage updates arrive. The indicator is hidden when cache counts are unavailable (including Gemini's current integration), and resets when changing conversations. It works in every permission mode and for typed or voice requests in desktop and VS Code.
+
+## Choose how much it may do
+
+| Mode | Claude | Codex |
+| --- | --- | --- |
+| Plan only | Reads and proposes a plan; you approve before it works | Read-only, never runs changes |
+| Ask before changes (default) | Asks before every edit and command | Read-only sandbox, asks before anything else |
+| Edit automatically | Edits files without asking, asks before other commands | Can write inside the folder, asks to go beyond it |
+| Full access | Never asks for approval; questions and plan reviews still reach you | No sandbox and no approvals (`danger-full-access`, `never`) |
+
+Pick the mode from the coloured pill in the composer. **Full access** lets the agent run any command and change any file your user account can, including outside the folder and over the network, without asking. Use it in projects you trust; the separate stop button ends the current turn and pauses its queue. Outside voice chat, **Esc** does the same.
+
+Switching to **Full access** during an active run immediately allows its pending command/file permission requests and automatically allows later permission callbacks in that run. Answered cards show **Allowed**, without saving an **Always allow** rule in the CLI. Questions, plan approval and enhancement review still wait for you; expired cards stay expired. The run continues with its existing work and sandbox, which was chosen when it started. Switching back restores prompts for later callbacks from a run that started with approvals. Other chats and requests already captured in the queue keep their own permissions.
+
+## Conversations
+
+Switch between **Claude** and **Codex** at any point and the other one picks up the same conversation: the transcript stays on screen, and your next message carries what was said so far (the latest 16 messages), so you can, for example, plan with Claude and implement with Codex. Switching with an empty panel reopens that agent's own last conversation instead.
+
+
+Jarvis continues the conversation you used last in this folder. Click its title to switch to any earlier conversation (including ones started in the terminal or the official extensions), or click **+** for a new one. History is shown so you know where you left off.
+
+## Saved history and imports
+
+Click the **Chat history** book beside connection status to search and reopen saved chats. Jarvis automatically archives messages, thinking, tool activity and approval results in its local storage, separately for each workspace, and restores the last chat after a restart. Long conversations initially show the latest 400 entries; **Load earlier messages** pages older entries into view. Export retains the full archived transcript.
+
+- **From Claude… / From Codex…** copies a session in this workspace through the installed SDK/app-server's existing session reader. The title picker still resumes native provider conversations directly.
+- **Import chat file…** accepts Claude session `.jsonl`, Codex rollout `.jsonl`, or a Jarvis chat `.json` export, up to 20 MB. It validates the whole file before saving anything. Reimporting an identical file does not create a second archive.
+- **Export** writes a portable versioned Jarvis JSON archive. Import it in either the desktop app or extension to transfer a conversation.
+
+Claude's default native transcripts live under `~/.claude/projects/<encoded-workspace>/*.jsonl`; Codex rollouts live under `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` (or the configured Codex home). Their root `history.jsonl` files are prompt indexes and do not contain complete chats. Older Jarvis versions saved the native session ID rather than a separate transcript; those chats can be found using the matching provider's session picker or rollout file.
+
+File imports copy user/assistant prose, excluding system instructions, tools and sidechains. A Jarvis export also preserves the displayed tool/thinking details and enhancement metadata. Stale approvals expire when reopened. Imports open as context in the current workspace, and only run when you send a new request; they never write to the provider's original session files. Attachment names are retained in Jarvis archives, while image/file payloads are not reattached automatically. Archives are plain JSON in `<host storage>/chats/<workspace hash>/`, with private file permissions where supported.
+
+## Add code context
+
+Click the paperclip to attach the **selected code** or the **current file**, or right-click a selection and choose **Ask Jarvis about selection**.
+
+Drag images or UTF-8 text/code files anywhere into the chat, paste one or several images into the message box, or choose **Images or text files…** from the paperclip. Select several files at once, drop a mixed batch, or add more in later actions before sending. Dropped and picked files follow the same validation and attachment path. Invalid files are reported by name; valid files in the same batch stay attached. Each pending file has its own remove button. Images accumulate even when the clipboard reuses the same filename. Adding a text file with an existing name replaces that text attachment; an invalid replacement leaves the original intact. Folders and unsupported binary files are rejected. PNG, JPEG, WebP and GIF images are sent as native vision inputs to either agent. The same images are passed to prompt enhancement and execution, including when enhancement fails or you choose your original words. Image previews can be removed before sending. Limits: ten attachments, 5 MB per image, 32 KB per uploaded text file. Current-file context continues to reference its workspace path.
+
+## Settings
+
+Settings moved from `saycraft.*` to `jarvis.*` with the rename. Explicit settings are copied before the panel starts, without overwriting values already set under `jarvis.*`. Migration respects the declared scope: application/machine settings migrate at user level; unsupported legacy workspace entries remain untouched and do not block other settings.
+
+
+All optional, under **Settings → Jarvis**: CLI paths (`jarvis.claudePath`, `jarvis.codexPath`), agent models, prompt enhancement (`jarvis.refinePrompts`, `jarvis.refineWith`, `jarvis.refineModel`), microphone, auto-stop on silence, speech provider (`local` by default), local speech model, and speech language (empty detects it automatically). Changing the local speech model replaces its worker automatically; no VS Code restart is required.
+
+OpenAI transcription remains optional: select `openai` as the speech provider and use **Jarvis: Set voice key (OpenAI)**, or an existing `OPENAI_API_KEY` in the extension host environment. Agent subscription sign-ins are not used as credentials for that separate API.
+
+Telegram also supports local-chat completion/approval pings (`jarvis.remoteNotifyLocal`, off by default), one-shot approval reminders (`jarvis.remoteAskReminderMinutes`, zero/off by default), incoming photos/text files and formatted answers. See [Telegram remote](#telegram-remote) for limits and usage. These additions have automated coverage; live phone acceptance remains pending.
+
+## Telegram remote
+
+Click **Telegram** above the chats to connect the selected existing conversation. Configure the bot token and pair your phone once in **Connections**; subsequent connections reuse pairing. One bot controls one Jarvis host at a time. Connecting another idle desktop or VS Code host transfers ownership; active work blocks the move.
+
+Keep the owning VS Code window running and the laptop awake and online when leaving home. Start with `/status`, `/agent codex` and `/mode ask`; `/chats` and `/use <number>` switch the phone's target chat. In Connections approve repository names before using `/folders`, `/open <name>` or `/routine create repo-watch 1h <approved-name> -- Summarize repository status without changing files`. Routine schedules stay with their host/profile.
+
+Local-chat Telegram pings are optional (`jarvis.remoteNotifyLocal`). Approval reminders are off at zero minutes (`jarvis.remoteAskReminderMinutes`). Send photos or supported image documents up to 5 MB, or UTF-8 text/code files up to 32,000 bytes, with the task in the caption. Attachments stay separate from unsent local drafts. Each media message becomes a separate request. Full access is unavailable from Telegram; approval controls respect the phone ceiling. Answers support emphasis, links and code; very long answers arrive as Markdown files.
+
+## Privacy
+
+- Agent requests go through your own Claude Code or Codex installation and account, exactly as if you ran them in a terminal.
+- With local speech, recordings stay in memory on the extension host and are transcribed there. Initial setup downloads Python packages/model weights. Local spoken replies are rendered on the host and played in the view. Browser voices may be provided by your operating system or its speech service.
+- With optional OpenAI speech selected, recordings are sent to OpenAI after you stop speaking. The optional key is kept in VS Code's secret storage.
+- Attached code is sent only when you attach it.
+- Prompt enhancement sends your request, attachments and the last few messages to the enhancing agent (Claude Code or Codex, under your own login) before the main request.
+
+
+## Compatibility identifiers
+
+The public project name, UI, commands and audio workspace package use Jarvis. The VS Code package ID remains `saycraft-local.saycraft-vscode`, and its view IDs and internal state keys retain their original names: changing those would detach existing secret storage, chat archives, downloaded speech models and sidebar layout. New commands use `jarvis.*`; `saycraft.*` command aliases keep existing shortcuts and integrations working. The desktop installer application ID `dev.saycraft.jarvis` is also retained for upgrades. These are compatibility identifiers, not visible branding. Test and evaluation scripts accept `JARVIS_*` environment variables, with the old `SAYCRAFT_*` overrides as fallbacks.
+
+During streaming, scrolling up pauses automatic following until you return to the bottom or use **Jump to latest**. Disabling **Follow latest messages** in the display menu keeps following off even after returning to the bottom.
+
+Your **Last sent** message stays available in a compact, two-line header once its original has scrolled fully above the message list. Click it, or focus it and press **Enter** or **Space**, to scroll smoothly back to the original and move keyboard focus there. Reduced-motion preferences skip the animation. Attachment-only requests show their file names. Queued messages replace the header only after they appear as sent messages.
+
+The header and **Jump to latest** float over the list without resizing it. Each open chat keeps its own navigation and follow state. Streaming, growing queue/composer controls, resized panes and loading older messages preserve the visible paragraph where possible; refreshed history keeps expanded content open. Focus the message list to use **Home**, **End**, **Page Up** and **Page Down**. **End** jumps to the latest output. Scrolling stays within the chat rather than spilling into surrounding split panes.
+
+## Continue from your phone
+
+Telegram is included in the extension. Click the compact **Telegram** button above the chats to continue the selected conversation from your phone, including text, voice notes, approvals and hourly routines. Setup is once per bot; later sessions reuse the saved token and pairing. An explicit click can transfer the bot from desktop or another VS Code window when its work is idle. Keep this VS Code window running while using its connection. **Connections** manages setup, pairing, approved folders and Disconnect. In the source checkout, follow `docs/using-vscode-and-telegram.md` for the complete setup and hourly routine examples.

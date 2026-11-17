@@ -1,0 +1,118 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, stat, mkdir, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { TelegramConnection } from './telegram.js';
+import { LocalConnectionOwner } from './local-owner.js';
+import { JsonFile } from '../../../desktop/src/store.js';
+import type { DesktopState } from '../../../desktop/src/platform.js';
+import { DesktopSettings } from '../../../desktop/src/settings.js';
+import { TELEGRAM_TOKEN_KEY } from '../../../desktop/src/remote/controller.js';
+import { TELEGRAM_CAPABILITIES } from '../../../desktop/src/remote/telegram.js';
+import type { Inbound } from '../../../desktop/src/remote/types.js';
+
+async function host(directory: string, name: string, token?: string) {
+  const root = await mkdtemp(join(tmpdir(), 'j-host-'));
+  const state = new JsonFile<DesktopState>(join(root, 'state.json'), { global: {}, folders: {} });
+  const settings = new DesktopSettings(new JsonFile<Record<string, unknown>>(join(root, 'settings.json'), {}));
+  const secrets = new Map(token ? [[TELEGRAM_TOKEN_KEY, token]] : []);
+  const starts: { signal: AbortSignal; deliver(event: Inbound): Promise<void> | void; offset: { get(): number | undefined; set(n: number): void } }[] = [];
+  const sent: { pane: string; text: string }[] = [];
+  let busy = false;
+  const connection = new TelegramConnection({ state, settings, env: {}, userData: root, changed: () => {},
+    secrets: { get: async key => secrets.get(key), store: async (key, value) => { secrets.set(key, value); }, delete: async key => { secrets.delete(key); }, onDidChange: () => ({ dispose() {} }) },
+    adapter: (_token, offset, health) => ({ channel: 'telegram', capabilities: TELEGRAM_CAPABILITIES, send: async () => {}, call: async <T>() => ({ username: 'fixture' }) as T,
+      start: (deliver, signal) => new Promise(resolve => { starts.push({ deliver, signal, offset }); health(true); signal.addEventListener('abort', () => resolve(), { once: true }); }) }),
+  }, { label: name, directory, busy: () => busy });
+  connection.control.attach({ chats: () => ['one', 'two'].map(id => ({ id, title: id, busy, waiting: false, queued: 0 })), create: () => 'phone',
+    send: async (pane, text) => { sent.push({ pane, text }); }, handle: async () => {} }, '/fixture');
+  return { connection, starts, sent, state, settings, secrets, setBusy(value: boolean) { busy = value; } };
+}
+
+test('one click hands the bot and pairing from desktop to the selected VS Code chat with a single poller', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'j-owner-'));
+  const desktop = await host(directory, 'Desktop', '123:secret'); const editor = await host(directory, 'VS Code');
+  t.after(async () => { desktop.connection.dispose(); editor.connection.dispose(); await Promise.all([desktop.connection.owner.disposed(), editor.connection.owner.disposed()]); });
+  desktop.state.data.global.remotePairing = { userId: '9', chatId: '9', name: 'Fixture', pairedAt: 1 };
+  await desktop.connection.connect('one'); desktop.starts[0]!.offset.set(83);
+  await editor.connection.connect('two');
+  assert.equal(desktop.starts[0]!.signal.aborted, true);
+  assert.equal(desktop.settings.get('remoteEnabled', true), false);
+  assert.equal(editor.starts.length, 1);
+  assert.equal(editor.starts[0]!.offset.get(), 83);
+  assert.equal((await editor.connection.control.sheet()).paired, 'Fixture');
+  assert.equal(editor.secrets.get(TELEGRAM_TOKEN_KEY), '123:secret', 'kept in the receiving secret store');
+  await editor.starts[0]!.deliver({ kind: 'text', from: { channel: 'telegram', userId: '9', chatId: '9' }, text: 'Continue the existing chat' });
+  assert.deepEqual(editor.sent, [{ pane: 'two', text: 'Continue the existing chat' }]);
+  await editor.connection.connect('one');
+  assert.equal(editor.starts.length, 1, 'changing the selected session does not restart polling');
+  await editor.starts[0]!.deliver({ kind: 'text', from: { channel: 'telegram', userId: '9', chatId: '9' }, text: 'Another task' });
+  assert.equal(editor.sent.at(-1)?.pane, 'one');
+  editor.starts[0]!.offset.set(94);
+  await desktop.connection.connect('two');
+  assert.equal(editor.starts[0]!.signal.aborted, true, 'handoff works in both directions');
+  assert.equal(desktop.starts.at(-1)!.offset.get(), 94);
+  const metadata = await readFile(join(directory, 'session.json'), 'utf8');
+  assert.equal(metadata.includes('123:secret'), false, 'shared state contains no bot credential');
+  if (process.platform !== 'win32') assert.equal((await stat(join(directory, 'session.json'))).mode & 0o777, 0o600);
+});
+
+test('automatic startup does not steal a live connection and explicit handoff refuses active work', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'j-owner-'));
+  const desktop = await host(directory, 'Desktop', '123:secret'); const editor = await host(directory, 'VS Code', '123:secret');
+  t.after(async () => { desktop.connection.dispose(); editor.connection.dispose(); await Promise.all([desktop.connection.owner.disposed(), editor.connection.owner.disposed()]); });
+  await desktop.connection.connect('one');
+  await editor.settings.update('remoteEnabled', true); await editor.connection.control.refresh();
+  assert.equal(editor.starts.length, 0);
+  assert.match((await editor.connection.control.sheet()).status, /another Jarvis session/);
+  desktop.setBusy(true);
+  await assert.rejects(editor.connection.connect('two'), /active or queued work/);
+  assert.equal(desktop.starts[0]!.signal.aborted, false);
+  desktop.setBusy(false); await editor.connection.connect('two');
+  assert.equal(desktop.starts[0]!.signal.aborted, true);
+});
+
+test('revoked pairing stays revoked when a saved connection is resumed in another host', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'j-owner-'));
+  const desktop = await host(directory, 'Desktop', '123:secret'); const editor = await host(directory, 'VS Code', '123:secret');
+  t.after(async () => { desktop.connection.dispose(); editor.connection.dispose(); await Promise.all([desktop.connection.owner.disposed(), editor.connection.owner.disposed()]); });
+  desktop.state.data.global.remotePairing = { userId: '9', chatId: '9', pairedAt: 1 };
+  editor.state.data.global.remotePairing = { userId: '9', chatId: '9', pairedAt: 1 };
+  await desktop.connection.connect('one'); await desktop.connection.unpair();
+  await editor.connection.connect('two');
+  assert.equal(editor.connection.control.bridge.pairing, undefined);
+  assert.match((await editor.connection.control.sheet()).code!, /^\d{6}$/);
+});
+
+test('a dead process lock is recovered and saved metadata is scoped to its bot', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'j-owner-'));
+  await mkdir(join(directory, 'owner')); await writeFile(join(directory, 'owner', 'owner.json'), JSON.stringify({ pid: 2147483647, auth: 'stale', label: 'Dead process' }));
+  const owner = new LocalConnectionOwner({ label: 'New process', busy: () => false, snapshot: async () => ({ token: 'new' }), yield: async () => {} }, directory);
+  t.after(() => owner.disposed());
+  assert.equal(await owner.acquire(), true);
+  owner.save({ token: 'old', offset: 12 });
+  assert.equal(owner.load('new'), undefined);
+  assert.equal(owner.load('old')?.offset, 12);
+});
+
+test('Linux connection ownership works with VS Code profile paths longer than the Unix socket limit', { skip: process.platform !== 'linux' }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'j-long-'));
+  const directory = join(root, 'profile'.repeat(20));
+  const owner = new LocalConnectionOwner({ label: 'Long profile', busy: () => false, snapshot: async () => ({ token: 'fixture' }), yield: async () => {} }, directory);
+  t.after(() => owner.disposed());
+  assert.equal(await owner.acquire(), true);
+});
+
+test('simultaneous startup claims exactly one owner and a losing host cannot remove its credentials', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'j-race-'));
+  const create = (label: string) => new LocalConnectionOwner({ label, busy: () => false, snapshot: async () => ({ token: 'fixture' }), yield: async () => {} }, directory);
+  const a = create('A'); const b = create('B');
+  t.after(() => Promise.all([a.disposed(), b.disposed()]));
+  const results = await Promise.all([a.acquire(), b.acquire()]);
+  assert.equal(results.filter(Boolean).length, 1);
+  const losing = results[0] ? b : a;
+  losing.release();
+  const owner = JSON.parse(await readFile(join(directory, 'owner', 'owner.json'), 'utf8'));
+  assert.equal(owner.label, results[0] ? 'A' : 'B');
+});

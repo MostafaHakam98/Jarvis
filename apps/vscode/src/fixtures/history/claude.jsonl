@@ -1,0 +1,7 @@
+{"type":"queue-operation","operation":"enqueue","sessionId":"fixture-claude"}
+{"type":"user","uuid":"u1","sessionId":"fixture-claude","cwd":"/fixture/project","message":{"role":"user","content":"Explain the fixture project"}}
+{"type":"assistant","uuid":"a1","sessionId":"fixture-claude","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Excluded reasoning"},{"type":"text","text":"The fixture has two modules."},{"type":"tool_use","name":"Read","input":{}}]}}
+{"type":"assistant","uuid":"a1","sessionId":"fixture-claude","message":{"role":"assistant","content":[{"type":"text","text":"Duplicate record"}]}}
+{"type":"user","uuid":"tool1","sessionId":"fixture-claude","message":{"role":"user","content":[{"type":"tool_result","content":"Excluded tool output"}]}}
+{"type":"assistant","uuid":"side","sessionId":"fixture-claude","isSidechain":true,"message":{"role":"assistant","content":[{"type":"text","text":"Excluded sidechain"}]}}
+{"type":"user","uuid":"u2","sessionId":"fixture-claude","message":{"role":"user","content":[{"type":"text","text":"شكراً, add tests next"}]}}

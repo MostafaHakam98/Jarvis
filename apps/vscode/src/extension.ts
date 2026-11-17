@@ -1,0 +1,210 @@
+import * as vscode from 'vscode';
+import { ExtensionTelegram } from './connections/vscode.js';
+import { ChatWorkspace } from './workspace.js';
+import { VOICE_KEY } from './voice.js';
+import { renderWorkspace } from './view.js';
+import { MAX_IMAGE_BYTES, readSelectedFiles } from './attachments.js';
+import type { EditorContext, Platform, PickItem, Secrets } from './platform.js';
+
+/** Saycraft became Jarvis: copy settings people chose under saycraft.* once. The old values are left in place. */
+async function migrateSettings(context: vscode.ExtensionContext) {
+  const properties = context.extension.packageJSON.contributes.configuration.properties as Record<string, { scope?: string }>;
+  const keys = Object.keys(properties).filter(key => key.startsWith('jarvis.')).map(key => key.slice(7));
+  const global = !context.globalState.get('jarvis.migrated.v2');
+  const workspace = !context.workspaceState.get('jarvis.migrated.v2');
+  if (!global && !workspace) return;
+  const migrate = async (scope?: vscode.Uri) => {
+    const before = vscode.workspace.getConfiguration('saycraft', scope); const after = vscode.workspace.getConfiguration('jarvis', scope);
+    for (const key of keys) {
+      const old = before.inspect(key); const now = after.inspect(key);
+      const settingScope = properties[`jarvis.${key}`]?.scope ?? 'window';
+      // Application/machine settings cannot be written to a workspace; invalid old entries stay untouched.
+      const inWorkspace = settingScope !== 'application' && settingScope !== 'machine';
+      const inFolder = ['resource', 'language-overridable', 'machine-overridable'].includes(settingScope);
+      if (scope && workspace) {
+        if (inFolder && old?.workspaceFolderValue !== undefined && now?.workspaceFolderValue === undefined) await after.update(key, old.workspaceFolderValue, vscode.ConfigurationTarget.WorkspaceFolder);
+      } else if (!scope) {
+        if (global && old?.globalValue !== undefined && now?.globalValue === undefined) await after.update(key, old.globalValue, vscode.ConfigurationTarget.Global);
+        if (workspace && inWorkspace && old?.workspaceValue !== undefined && now?.workspaceValue === undefined && vscode.workspace.workspaceFolders) await after.update(key, old.workspaceValue, vscode.ConfigurationTarget.Workspace);
+      }
+    }
+  };
+  await migrate();
+  for (const folder of vscode.workspace.workspaceFolders ?? []) await migrate(folder.uri);
+  await context.globalState.update('jarvis.migrated.v2', true);
+  await context.workspaceState.update('jarvis.migrated.v2', true);
+}
+
+export async function setVoiceKey(secrets: Secrets): Promise<boolean> {
+  if (await secrets.get(VOICE_KEY)) {
+    const action = await vscode.window.showQuickPick(['Replace voice key', 'Remove voice key'], { title: 'Jarvis voice key' });
+    if (action === 'Remove voice key') { await secrets.delete(VOICE_KEY); return false; }
+    if (!action) return true;
+  }
+  const key = await vscode.window.showInputBox({
+    title: 'Jarvis voice: OpenAI API key', password: true, ignoreFocusOut: true, placeHolder: 'sk-...',
+    prompt: 'Voice uses OpenAI speech-to-text. The key is kept in VS Code secret storage and only used to transcribe your recordings. Typing works without a key.',
+  });
+  if (!key?.trim()) return false;
+  await secrets.store(VOICE_KEY, key.trim());
+  return true;
+}
+
+function editorContext(editor: vscode.TextEditor | undefined): EditorContext | undefined {
+  if (!editor || editor.document.uri.scheme !== 'file') return undefined;
+  const { selection, document } = editor;
+  return { path: vscode.workspace.asRelativePath(document.uri, false), languageId: document.languageId,
+    ...(selection.isEmpty ? {} : { selection: { text: document.getText(selection), startLine: selection.start.line + 1, endLine: selection.end.line + 1 } }) };
+}
+
+/** Jarvis inside a VS Code webview view. */
+function vscodePlatform(context: vscode.ExtensionContext, view: vscode.WebviewView, editor: () => vscode.TextEditor | undefined): Platform {
+  const config = () => vscode.workspace.getConfiguration('jarvis');
+  const folder = vscode.workspace.workspaceFolders?.[0];
+  view.webview.options = { enableScripts: true, localResourceRoots: [vscode.Uri.joinPath(context.extensionUri, 'dist')] };
+  view.webview.html = renderWorkspace({
+    nonce: crypto.randomUUID().replaceAll('-', ''), cspSource: view.webview.cspSource,
+    script: view.webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, 'dist', 'webview.js')).toString(),
+    style: view.webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, 'dist', 'style.css')).toString(),
+  });
+  return {
+    folder: folder ? { name: folder.name, path: folder.uri.fsPath } : undefined,
+    storage: context.globalStorageUri.fsPath,
+    resource: name => vscode.Uri.joinPath(context.extensionUri, 'resources', name).fsPath,
+    remote: !!vscode.env.remoteName,
+    settings: {
+      get: <T>(key: string, fallback: T) => config().get<T>(key, fallback),
+      update: (key, value) => config().update(key, value, vscode.ConfigurationTarget.Global),
+      onDidChange: listener => vscode.workspace.onDidChangeConfiguration(event => {
+        if (event.affectsConfiguration('jarvis')) listener(key => event.affectsConfiguration(`jarvis.${key}`));
+      }),
+    },
+    workspaceState: context.workspaceState,
+    globalState: context.globalState,
+    secrets: context.secrets,
+    post: message => void view.webview.postMessage(message),
+    onMessage: listener => view.webview.onDidReceiveMessage(listener),
+    onHidden: listener => view.onDidChangeVisibility(() => { if (!view.visible) listener(); }),
+    copy: text => Promise.resolve(vscode.env.clipboard.writeText(text)),
+    openExternal: async url => { await vscode.env.openExternal(vscode.Uri.parse(url)); },
+    openFile: async ({ path, kind, line }) => {
+      const uri = vscode.Uri.file(path);
+      const inWorkspace = !!vscode.workspace.getWorkspaceFolder(uri);
+      if (kind === 'text') {
+        const at = line ? new vscode.Position(line - 1, 0) : undefined;
+        await vscode.window.showTextDocument(uri, { preview: true, ...(at ? { selection: new vscode.Range(at, at) } : {}) });
+      } else if (kind === 'image') await vscode.commands.executeCommand('vscode.open', uri);
+      // Folders and binary files (archives, executables) are revealed, never run. Remote files have no local OS folder to show.
+      else if (inWorkspace) await vscode.commands.executeCommand('revealInExplorer', uri);
+      else if (!vscode.env.remoteName) await vscode.commands.executeCommand('revealFileInOS', uri);
+      else await vscode.commands.executeCommand('vscode.open', uri);
+    },
+    async pick<T>(options: Parameters<Platform['pick']>[0]) {
+      type Item = vscode.QuickPickItem & { item: PickItem<T> };
+      const pick = vscode.window.createQuickPick<Item>();
+      pick.title = options.title; pick.placeholder = options.placeholder; pick.busy = true;
+      const toItem = (item: PickItem<T>): Item => ({ label: item.label, ...(item.description ? { description: item.description } : {}), item });
+      const fresh = { ...toItem(options.first as PickItem<T>), label: `$(add) ${options.first.label}` };
+      pick.items = [fresh];
+      pick.show();
+      const chosen = new Promise<Item | undefined>(resolve => {
+        pick.onDidAccept(() => resolve(pick.selectedItems[0]));
+        pick.onDidHide(() => resolve(undefined));
+      });
+      let done = false;
+      void options.load().then(loaded => {
+        if (done) return;
+        pick.items = [fresh, ...(loaded.items as PickItem<T>[]).map(toItem)];
+        if (loaded.placeholder) pick.placeholder = loaded.placeholder;
+        pick.busy = false;
+      });
+      const result = await chosen;
+      done = true; pick.dispose();
+      return result?.item;
+    },
+    async saveFile(name, bytes) {
+      const uri = await vscode.window.showSaveDialog({ defaultUri: vscode.Uri.file(name), filters: { 'Jarvis chat': ['json'] } });
+      if (uri) await vscode.workspace.fs.writeFile(uri, bytes);
+    },
+    async chooseFiles(purpose = 'attachments') {
+      const files = await vscode.window.showOpenDialog({ canSelectMany: true, openLabel: purpose === 'history' ? 'Import chat' : 'Attach', filters: purpose === 'history' ? { 'Chat history': ['json', 'jsonl'] } : { 'Images and text': ['png', 'jpg', 'jpeg', 'webp', 'gif', 'txt', 'md', 'ts', 'tsx', 'js', 'json', 'py', 'log', 'css', 'html'] } });
+      return readSelectedFiles((files ?? []).map(uri => ({ name: uri.path.split('/').at(-1) || 'Attachment',
+        size: async () => (await vscode.workspace.fs.stat(uri)).size, read: async () => vscode.workspace.fs.readFile(uri) })),
+      purpose === 'history' ? 20 * 1024 * 1024 : MAX_IMAGE_BYTES,
+      purpose === 'history' ? 'Chat imports must be 20 MB or smaller.' : 'Attachments must be 5 MB or smaller.');
+    },
+    editor: () => editorContext(editor()),
+    openSettings: async () => { await vscode.commands.executeCommand('workbench.action.openSettings', 'jarvis'); },
+    voiceKey: async () => { await setVoiceKey(context.secrets); },
+    progress: (title, task, cancel) => Promise.resolve(vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title, cancellable: true },
+      async (_progress, token) => { const subscription = token.onCancellationRequested(cancel); try { return await task(); } finally { subscription.dispose(); } })),
+  };
+}
+
+/** The returned handle is used by the in-editor smoke test (scripts/vscode-smoke.cjs). */
+export async function activate(context: vscode.ExtensionContext): Promise<{ panel(): ChatWorkspace | undefined; phone(): ExtensionTelegram | undefined }> {
+  try { await migrateSettings(context); }
+  catch (error) { console.warn('Jarvis could not migrate legacy settings:', error); }
+  let panel: ChatWorkspace | undefined;
+  let telegram: ExtensionTelegram | undefined;
+  let sourceEditor = vscode.window.activeTextEditor;
+  const status = vscode.window.createStatusBarItem('saycraft', vscode.StatusBarAlignment.Right, 110);
+  status.name = 'Jarvis'; status.command = 'jarvis.record';
+  const idle = () => { status.text = '$(mic) Jarvis'; status.tooltip = 'Talk to your coding agent (Ctrl+Alt+Space)'; };
+  idle(); status.show();
+
+  let viewCreated: (() => void) | undefined;
+  // Focusing the view creates it asynchronously the first time; wait for it so the first shortcut press works.
+  const open = async (): Promise<ChatWorkspace | undefined> => {
+    const ready = panel ? Promise.resolve() : new Promise<void>(resolve => { viewCreated = resolve; setTimeout(resolve, 5000); });
+    await vscode.commands.executeCommand('saycraft.voice.focus');
+    await ready;
+    return panel;
+  };
+  context.subscriptions.push(
+    status,
+    vscode.window.onDidChangeActiveTextEditor(editor => { if (editor?.document.uri.scheme === 'file') sourceEditor = editor; }),
+    vscode.window.registerWebviewViewProvider('saycraft.voice', {
+      resolveWebviewView(view) {
+        telegram?.dispose(); panel?.dispose();
+        const platform = vscodePlatform(context, view, () => vscode.window.activeTextEditor ?? sourceEditor);
+        platform.connections = { connect: async pane => { await telegram?.connect(pane); }, show: async () => { await telegram?.show(); } };
+        const created = new ChatWorkspace(platform, message => { void view.webview.postMessage(message); }, (busy, recording) => {
+          if (recording) { status.text = '$(record) Listening…'; status.tooltip = 'Click to stop'; }
+          else if (busy) { status.text = '$(sync~spin) Jarvis'; status.tooltip = 'Working. Open Jarvis to follow along.'; }
+          else idle();
+        });
+        panel = created;
+        const phone = new ExtensionTelegram(context, platform, created, message => { void view.webview.postMessage(message); });
+        telegram = phone;
+        const phoneMessages = view.webview.onDidReceiveMessage(raw => { void phone.receive(raw); });
+        viewCreated?.(); viewCreated = undefined;
+        view.onDidDispose(() => { phoneMessages.dispose(); phone.dispose(); if (telegram === phone) telegram = undefined; created.dispose(); if (panel === created) { panel = undefined; idle(); } });
+      },
+    }, { webviewOptions: { retainContextWhenHidden: true } }),
+    vscode.commands.registerCommand('jarvis.connectTelegram', async () => { const workspace = await open(); if (workspace) { try { await telegram?.connect(workspace.activeChatId); } catch (error) { void vscode.window.showErrorMessage(error instanceof Error ? error.message : 'Could not connect Telegram.'); await telegram?.show(); } } }),
+    vscode.commands.registerCommand('jarvis.connections', async () => { await open(); await telegram?.show(); }),
+    vscode.commands.registerCommand('jarvis.open', async () => (await open())?.focusComposer()),
+    vscode.commands.registerCommand('jarvis.record', async () => (await open())?.toggleVoice()),
+    vscode.commands.registerCommand('jarvis.askSelection', async () => {
+      const editor = vscode.window.activeTextEditor;
+      if (editor) sourceEditor = editor;
+      const view = await open();
+      view?.attach('selection'); view?.focusComposer();
+    }),
+    vscode.commands.registerCommand('jarvis.attachFile', async () => {
+      const view = await open();
+      view?.attach('file'); view?.focusComposer();
+    }),
+    vscode.commands.registerCommand('jarvis.newConversation', async () => (await open())?.newConversation()),
+    vscode.commands.registerCommand('jarvis.pickConversation', async () => (await open())?.pickConversation()),
+    vscode.commands.registerCommand('jarvis.setVoiceKey', () => setVoiceKey(context.secrets)),
+    { dispose: () => { telegram?.dispose(); panel?.dispose(); } },
+  );
+  // Keep existing user keybindings and integrations working after the command rename.
+  for (const command of ['open', 'record', 'askSelection', 'attachFile', 'newConversation', 'pickConversation', 'setVoiceKey']) {
+    context.subscriptions.push(vscode.commands.registerCommand(`saycraft.${command}`, (...args: unknown[]) => vscode.commands.executeCommand(`jarvis.${command}`, ...args)));
+  }
+  return { panel: () => panel, phone: () => telegram };
+}
+export function deactivate() {}

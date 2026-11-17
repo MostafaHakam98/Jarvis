@@ -1,0 +1,6 @@
+src/**
+media/**
+node_modules/**
+**/*.map
+**/*.test.*
+*.vsix

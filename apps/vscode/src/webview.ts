@@ -1,0 +1,1586 @@
+import { AGENT_IDS, AGENT_NAMES } from './agents/types.js';
+import { modelChoices, modelEfforts } from './composer-options.js';
+import { MicrophoneRecorder, captureErrorReason } from '@jarvis/audio';
+import type { AccountState, ClientMessage, DesktopClientMessage, DesktopHostMessage, HostMessage, RemoteSheet, SettingField, ViewState } from './protocol.js';
+import type { Entry } from './chat.js';
+import type { Answer, Ask, Mode, AgentId, SkillChoice, AgentCatalog, Effort } from './agents/types.js';
+import type { RefineMode } from './refine.js';
+import { escapeHtml, renderMarkdown } from './markdown.js';
+import { icon, type icons } from './view.js';
+import { SpeechOutput } from './speech-output.js';
+import { answerLanguage, readAloudText, spokenPart } from './speech-text.js';
+import { Orb, type OrbState } from './orb.js';
+import { doing, summarize } from './activity.js';
+import { enter, exit, rows, visible } from './motion.js';
+
+type SavedView = { draft?: string; skill?: string; display?: { thinking: boolean; compact: boolean; follow: boolean; wide?: boolean } };
+declare function acquireVsCodeApi(): { postMessage(message: unknown): void; getState(): SavedView | undefined; setState(state: SavedView): void };
+const vscode = acquireVsCodeApi();
+const saved = vscode.getState();
+const display = { thinking: false, compact: false, follow: true, wide: true, ...saved?.display };
+const persist = () => vscode.setState({ draft: input.value, display, ...(selectedSkill ? { skill: selectedSkill } : {}) });
+const post = (message: ClientMessage | DesktopClientMessage) => vscode.postMessage(message);
+/** The desktop app: no editor around the view, so it brings its own folder button, picker and settings. */
+const desktop = document.body.dataset.app === 'desktop';
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const element = (tag: string, className?: string, html?: string) => {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (html !== undefined) node.innerHTML = html;
+  return node;
+};
+
+const log = $('log'); const list = $('entries'); const input = $<HTMLTextAreaElement>('input');
+const sendButton = $<HTMLButtonElement>('send'); const mic = $<HTMLButtonElement>('mic');
+const statusLine = $('status'); const statusText = $('statusText');
+const toast = $('toast');
+const menus = { attach: $('attachMenu'), mode: $('modeMenu'), refine: $('refineMenu'), options: $('optionsMenu') };
+
+let view: ViewState | undefined;
+let selectedSkill = saved?.skill;
+let skillIndex = 0;
+let slashDismissed = false;
+let matches: SkillChoice[] = [];
+let entries: Entry[] = [];
+const nodes = new Map<string, HTMLElement>();
+const expanded = new Set<string>();
+const thinkingChoice = new Map<string, boolean>();
+let voiceAskKey = '';
+let toastTimer: ReturnType<typeof setTimeout> | undefined;
+let attachmentToast = false;
+let live = false;
+let muted = false;
+let speaking = false;
+let voiceGeneration = 0;
+let pendingAttachments = 0;
+let hostAttaching = false;
+let uploads = Promise.resolve();
+const speech = new SpeechOutput(post);
+const orb = new Orb($<HTMLCanvasElement>('orb'));
+speech.onPart = (text, envelope) => {
+  orb.speak(envelope); $('vmLine').textContent = text; $('vmLine').classList.remove('you');
+  if (reading && !reading.playing) { reading.playing = true; paintListen(reading.id); }
+};
+// Any click or key press in the view lets it play audio later (VS Code views block audio that no gesture started).
+for (const kind of ['pointerdown', 'keydown'] as const) document.addEventListener(kind, () => speech.unlock(), { capture: true });
+const greeting = () => { const hour = new Date().getHours(); return hour < 5 ? 'Up late' : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'; };
+
+function endLive() {
+  live = false; speaking = false; talking = false; turnOpen = false; wantMic = false; sayQueue.length = 0; voiceGeneration++;
+  speech.stop(); post({ type: 'cancelVoice' }); renderView();
+}
+
+// ---- Voice chat: what Jarvis says out loud ------------------------------------------------
+// A turn sounds like a colleague on a call: a quick "on it", the agent's own "let me check X" lines as they arrive,
+// a short update when it has been quiet for a while, then the opening of its answer. Details stay on screen.
+
+const spoken = new Set<string>();
+const sayQueue: string[] = [];
+let talking = false;
+let turnOpen = false;
+/** The turn is over; open the microphone as soon as Jarvis has finished speaking and the agent is idle. */
+let wantMic = false;
+let lastSaid = 0;
+const QUIET_MS = 12_000;
+const arabic = () => (view?.voice.language ?? '').startsWith('ar');
+const pick = (options: string[]) => options[Math.floor(Math.random() * options.length)]!;
+const acknowledgement = () => pick(arabic() ? ['تمام، ثانية واحدة.', 'ماشي، هبص عليها.', 'حاضر، لحظة.'] : ['Okay, one moment.', 'Sure, let me look.', 'On it.']);
+function progress(tool: Extract<Entry, { kind: 'tool' }>): string {
+  const file = (tool.detail ?? '').split(/[\\/]/).at(-1)?.split(':')[0] ?? '';
+  const ar = arabic();
+  if (/^Read/.test(tool.title) && file) return ar ? `ببص على ${file}.` : `Looking at ${file}.`;
+  if (/^(Edit|Write)/.test(tool.title) && file) return ar ? `بعدّل في ${file}.` : `Editing ${file}.`;
+  if (/^Run/.test(tool.title)) return /\btest/.test(tool.detail ?? '') ? (ar ? 'بشغّل الـ tests.' : 'Running the tests.') : (ar ? 'بشغّل أمر سريع.' : 'Running a quick command.');
+  if (/^(Search|Find|List)/.test(tool.title)) return ar ? 'بدوّر في الكود.' : 'Searching the code.';
+  if (/^(Web|Fetch)/.test(tool.title)) return ar ? 'بدوّر على النت.' : 'Checking online.';
+  return ar ? 'لسه شغال عليها.' : 'Still working on it.';
+}
+function say(text: string) {
+  if (!live || muted || !text.trim()) return;
+  sayQueue.push(text); void pump();
+}
+async function pump() {
+  if (talking || !sayQueue.length || !live || !view) return;
+  const text = sayQueue.shift()!;
+  talking = true; speaking = true; lastSaid = Date.now(); renderView();
+  const generation = voiceGeneration;
+  try { await speech.speak(text, view.voice.language || 'en'); } catch (error) {
+    if (generation === voiceGeneration) { endLive(); showToast(error instanceof Error ? error.message : 'Spoken replies are unavailable.'); }
+    return;
+  }
+  if (generation !== voiceGeneration) return;
+  talking = false; speaking = false; lastSaid = Date.now(); renderView();
+  if (sayQueue.length) void pump(); else listenAgain();
+}
+/** After the answer has been spoken, the microphone opens again for your reply. */
+function listenAgain() {
+  if (!wantMic || !live || turnOpen || talking || sayQueue.length || !view || view.chat.busy || view.voice.phase !== 'idle' || document.hidden) return;
+  wantMic = false;
+  post({ type: 'mic' });
+}
+/** Speaks assistant messages of the current turn that are finished and not yet spoken. */
+function speakFinished(includeLast: boolean) {
+  let start = entries.length - 1;
+  while (start >= 0 && entries[start]?.kind !== 'user') start--;
+  const replies = entries.slice(start + 1).filter((entry): entry is Extract<Entry, { kind: 'assistant' }> => entry.kind === 'assistant' && !spoken.has(entry.id));
+  for (const [index, reply] of replies.entries()) {
+    if (!includeLast && index === replies.length - 1 && entries.at(-1)?.id === reply.id) break;
+    spoken.add(reply.id);
+    say(spokenPart(reply.text));
+  }
+}
+function voiceEntry(entry: Entry) {
+  if (!live) return;
+  if (entry.kind === 'tool' && entry.status === 'running') {
+    speakFinished(false);
+    if (!talking && !sayQueue.length && Date.now() - lastSaid > QUIET_MS) say(progress(entry));
+  } else if (entry.kind === 'done' || (entry.kind === 'notice' && entry.tone === 'info')) {
+    turnOpen = false; wantMic = true;
+    speakFinished(true);
+    listenAgain();
+  }
+}
+// ---- Read aloud: a Listen button under each answer --------------------------------------------
+// The whole answer is read as clean prose by the same voice as voice chat. One answer plays at a time.
+
+let reading: { id: string; playing: boolean } | undefined;
+let readGeneration = 0;
+/** Idle shows a quiet speaker; preparing and playing show words, so the state is clear without colour. */
+function paintListen(id: string, button = nodes.get(id)?.querySelector<HTMLButtonElement>('.listen') ?? undefined) {
+  if (!button) return;
+  const state = reading?.id !== id ? 'idle' : reading.playing ? 'playing' : 'preparing';
+  button.dataset.state = state;
+  button.querySelector('.listenLabel')!.textContent = state === 'idle' ? 'Listen' : state === 'preparing' ? 'Preparing voice…' : 'Stop';
+  button.title = state === 'idle' ? 'Read this reply aloud' : 'Stop reading aloud (Esc)';
+  button.closest('.msg')?.classList.toggle('reading', state !== 'idle');
+}
+function stopReading() {
+  if (!reading) return;
+  const { id } = reading;
+  readGeneration++; reading = undefined; speech.stop(); paintListen(id);
+}
+async function readAloud(id: string) {
+  if (reading?.id === id) { stopReading(); return; }
+  const entry = entries.find(item => item.id === id);
+  if (entry?.kind !== 'assistant' || !view || live) return;
+  stopReading();
+  const language = answerLanguage(entry.text, view.voice.language);
+  const text = readAloudText(entry.text, language);
+  if (!text) { showToast('There is no text to read aloud in this reply.'); return; }
+  const generation = ++readGeneration;
+  reading = { id, playing: false }; paintListen(id);
+  try { await speech.speak(text, language, true); } catch (error) {
+    if (generation === readGeneration) showToast(error instanceof Error ? error.message : 'Could not read this reply aloud.');
+  } finally {
+    if (generation === readGeneration) { reading = undefined; paintListen(id); }
+  }
+}
+
+const label = () => AGENT_NAMES[view?.chat.agent ?? 'claude'];
+const nearBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight <= 2;
+let followPaused = false;
+let lastScrollTop = log.scrollTop;
+type ReadingAnchor = { key: string; part?: number; offset: number; entryOffset: number; top: number };
+let readingAnchor: ReadingAnchor | undefined;
+let messageNavigation: { id: string; target: number } | undefined;
+let navigationFrame = 0;
+const pinned = $<HTMLButtonElement>('pinnedMessage');
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+
+/** Follow a visible paragraph across streamed replacements and width/layout changes. */
+function captureReadingAnchor(): ReadingAnchor | undefined {
+  if (!log.clientHeight) return;
+  const bounds = log.getBoundingClientRect();
+  const top = bounds.top;
+  const node = [...list.querySelectorAll<HTMLElement>('[data-scroll-key]')].find(node => {
+    const rect = node.getBoundingClientRect(); return rect.height > 0 && rect.bottom > top && rect.top < bounds.bottom;
+  });
+  if (!node) return;
+  const parts = [...(node.querySelector('.markdown')?.children ?? [])] as HTMLElement[];
+  const part = parts.findIndex(part => { const rect = part.getBoundingClientRect(); return rect.height > 0 && rect.bottom > top; });
+  const target = part >= 0 ? parts[part]! : node;
+  return { key: node.dataset.scrollKey!, ...(part >= 0 ? { part } : {}), offset: target.getBoundingClientRect().top - bounds.top,
+    entryOffset: node.getBoundingClientRect().top - bounds.top, top: log.scrollTop };
+}
+function restoreReadingAnchor(anchor: ReadingAnchor | undefined) {
+  if (!anchor) return;
+  const node = list.querySelector<HTMLElement>(`[data-scroll-key="${CSS.escape(anchor.key)}"]`);
+  const part = anchor.part !== undefined ? node?.querySelector('.markdown')?.children[anchor.part] : undefined;
+  const target = part?.getClientRects().length ? part : node;
+  const offset = target === part ? anchor.offset : anchor.entryOffset;
+  const top = target?.getClientRects().length ? log.scrollTop + target.getBoundingClientRect().top - log.getBoundingClientRect().top - offset : anchor.top;
+  // Even a no-op assignment can cancel native wheel/keyboard smooth scrolling during a stream.
+  if (Math.abs(log.scrollTop - top) > .5) log.scrollTop = top;
+}
+function cancelMessageNavigation() {
+  if (!messageNavigation) return;
+  messageNavigation = undefined; cancelAnimationFrame(navigationFrame);
+  // Stop an in-progress smooth scroll before a wheel, touch or keyboard action takes over.
+  log.scrollTo({ top: log.scrollTop, behavior: 'auto' });
+}
+function finishMessageNavigation() {
+  messageNavigation = undefined; cancelAnimationFrame(navigationFrame);
+  lastScrollTop = log.scrollTop; followPaused = !nearBottom(); updateLatest();
+}
+function scrollToSentMessage() {
+  const entry = [...entries].reverse().find(entry => entry.kind === 'user');
+  const node = entry && nodes.get(entry.id);
+  if (!entry || !node) return;
+  cancelMessageNavigation(); followPaused = true;
+  const target = Math.max(0, Math.min(log.scrollHeight - log.clientHeight, log.scrollTop + node.getBoundingClientRect().top - log.getBoundingClientRect().top - 16));
+  messageNavigation = { id: entry.id, target };
+  node.focus({ preventScroll: true });
+  log.scrollTo({ top: target, behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+  const finish = () => {
+    const navigation = messageNavigation;
+    if (!navigation) return;
+    const targetNode = nodes.get(navigation.id);
+    if (targetNode && log.clientHeight) {
+      const target = Math.max(0, Math.min(log.scrollHeight - log.clientHeight, log.scrollTop + targetNode.getBoundingClientRect().top - log.getBoundingClientRect().top - 16));
+      if (Math.abs(target - navigation.target) > 2) { navigation.target = target; log.scrollTo({ top: target, behavior: reducedMotion.matches ? 'auto' : 'smooth' }); }
+    }
+    if (!targetNode || Math.abs(log.scrollTop - navigation.target) <= 2) {
+      finishMessageNavigation(); return;
+    }
+    navigationFrame = requestAnimationFrame(finish);
+  };
+  navigationFrame = requestAnimationFrame(finish);
+}
+function jumpToLatest() {
+  cancelMessageNavigation();
+  followPaused = false;
+  log.scrollTo({ top: log.scrollHeight, behavior: 'instant' });
+  // Revealing the reserved last-sent row reduces the viewport. Settle at the new
+  // bottom in the same action, including when Follow latest is turned off.
+  updateLatest();
+  log.scrollTop = log.scrollHeight;
+  lastScrollTop = log.scrollTop;
+  updateLatest();
+  log.focus({ preventScroll: true });
+}
+function keepBottom(update: () => void) {
+  if (!log.clientHeight) { update(); return; }
+  const stick = display.follow && !followPaused && !messageNavigation;
+  const anchor = !stick && !messageNavigation ? captureReadingAnchor() : undefined;
+  update();
+  if (stick) log.scrollTop = log.scrollHeight;
+  else if (!messageNavigation) restoreReadingAnchor(anchor);
+  lastScrollTop = log.scrollTop;
+  updateLatest();
+}
+function updateLatest() {
+  if (!log.clientHeight) return;
+  $('latest').hidden = !entries.length || nearBottom();
+  const entry = [...entries].reverse().find((entry): entry is Extract<Entry, { kind: 'user' }> => entry.kind === 'user');
+  const original = entry && nodes.get(entry.id)?.querySelector<HTMLElement>('.msg.user');
+  const show = !!original && original.getBoundingClientRect().bottom <= log.getBoundingClientRect().top + 1;
+  if (entry) {
+    const text = [entry.text, ...entry.attachments].filter(Boolean).join(' · ').replace(/\s+/g, ' ').trim() || 'Message with attachments';
+    const preview = text.length > 400 ? `${text.slice(0, 400)}…` : text;
+    if ($('pinnedPreview').textContent !== preview) $('pinnedPreview').textContent = preview;
+    pinned.dataset.messageId = entry.id;
+    pinned.title = `Jump to your last sent message: ${preview}`;
+    pinned.setAttribute('aria-label', `Jump to your last sent message: ${preview.slice(0, 160)}`);
+  } else delete pinned.dataset.messageId;
+  pinned.hidden = !show;
+  // The last-sent bar sits outside the scrolling messages, so it never covers their text.
+  const scrollPadding = '';
+  if (log.style.scrollPaddingBlockStart !== scrollPadding) log.style.scrollPaddingBlockStart = scrollPadding;
+  if (!messageNavigation) readingAnchor = followPaused || !display.follow ? captureReadingAnchor() : undefined;
+}
+function showToast(text: string, attachment = false) {
+  toast.textContent = attachment && attachmentToast && !toast.hidden ? `${toast.textContent}\n${text}` : text;
+  attachmentToast = attachment; visible(toast, true);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { visible(toast, false); }, 6000);
+}
+function closeMenus(except?: HTMLElement) {
+  for (const menu of Object.values(menus)) if (menu !== except) { visible(menu, false); menu.previousElementSibling?.setAttribute('aria-expanded', 'false'); }
+}
+/** Opened from the keyboard, a menu moves focus to its first item; arrow keys move between items. */
+function toggleMenu(menu: HTMLElement, keyboard = false) {
+  closeMenus(menu); visible(menu, menu.hidden); menu.previousElementSibling?.setAttribute('aria-expanded', String(!menu.hidden));
+  if (keyboard && !menu.hidden) menu.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+}
+for (const menu of Object.values(menus)) menu.addEventListener('keydown', event => {
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+  const items = [...menu.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
+  const at = items.indexOf(document.activeElement as HTMLButtonElement);
+  event.preventDefault();
+  items[(at + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
+});
+
+// ---- Entries -----------------------------------------------------------------------------
+
+/** Unified-diff style text with added and removed lines coloured. */
+function renderDiff(text: string): string {
+  return text.split('\n').map(line => {
+    const escaped = escapeHtml(line);
+    if (/^\+(?!\+\+)/.test(line)) return `<span class="add">${escaped}</span>`;
+    if (/^-(?!--)/.test(line)) return `<span class="del">${escaped}</span>`;
+    if (line.startsWith('@@')) return `<span class="hunk">${escaped}</span>`;
+    return escaped;
+  }).join('\n');
+}
+const isEdit = (title: string) => /^(Edit|Write)/.test(title);
+
+const toolKinds: [RegExp, keyof typeof icons, string][] = [
+  [/^Read/, 'file', 'blue'], [/^(Edit|Write)/, 'pencil', 'amber'], [/^Run/, 'terminal', 'violet'],
+  [/^(Search|Find|List)/, 'search', 'cyan'], [/^(Web|Fetch)/, 'globe', 'teal'], [/^Delegate/, 'bot', 'pink'],
+  [/^(Update to-do|Plan)/, 'list', 'green'],
+];
+const toolKind = (title: string) => toolKinds.find(([pattern]) => pattern.test(title)) ?? [/./, 'bolt', 'gray'] as const;
+
+function statusWord(entry: Extract<Entry, { kind: 'ask' }>): string {
+  if (entry.state === 'expired') return 'No longer needed';
+  const answer = entry.answer;
+  if (!answer) return '';
+  if (answer.kind === 'permission') return answer.decision === 'deny' ? 'Denied' : answer.decision === 'always' ? 'Allowed for this conversation' : 'Allowed';
+  if (answer.kind === 'plan') return answer.approve ? 'Plan approved' : 'Kept planning';
+  if (answer.kind === 'refine') return answer.send === 'refined' ? 'Sent the enhanced prompt' : answer.send === 'original' ? 'Sent your original words' : 'Not sent';
+  return `Answered: ${answer.answers.filter(Boolean).join(' · ') || 'skipped'}`;
+}
+function answer(id: string, value: Answer) { post({ type: 'answer', id, answer: value }); }
+
+function renderAsk(entry: Extract<Entry, { kind: 'ask' }>): HTMLElement {
+  const ask: Ask = entry.ask;
+  const tone = ask.kind === 'permission' ? 'amber' : ask.kind === 'plan' ? 'blue' : ask.kind === 'refine' ? 'violet' : 'pink';
+  const card = element('div', `ask ${entry.state} tone-${tone}`);
+  const head = (glyph: keyof typeof icons, text: string, extra = '') => card.append(element('div', 'askHead', `<span class="askIcon">${icon(glyph)}</span><span class="askLabel">${text}</span>${extra}`));
+  const actions = element('div', 'askActions');
+  const button = (text: string, kind: 'primary' | 'secondary' | 'danger' | 'ghost', act: () => void, glyph?: keyof typeof icons) => {
+    const node = element('button', kind, `${glyph ? icon(glyph) : ''}<span>${escapeHtml(text)}</span>`);
+    node.addEventListener('click', act); actions.append(node); return node;
+  };
+  if (ask.kind === 'permission') {
+    head('shield', `${label()} wants to`);
+    card.append(element('div', 'askTitle', escapeHtml(ask.title)));
+    if (ask.detail) card.append(element('pre', 'askDetail', isEdit(ask.title) ? renderDiff(ask.detail) : escapeHtml(ask.detail)));
+    button('Allow', 'primary', () => answer(entry.id, { kind: 'permission', decision: 'allow' }), 'check');
+    if (ask.canAlways) button('Always allow', 'secondary', () => answer(entry.id, { kind: 'permission', decision: 'always' }));
+    button('Deny', 'danger', () => answer(entry.id, { kind: 'permission', decision: 'deny' }), 'x');
+  } else if (ask.kind === 'plan') {
+    head('map', 'Plan ready. Start working on it?');
+    card.append(element('div', 'markdown plan', renderMarkdown(ask.plan || '_No plan text._')));
+    button('Start working', 'primary', () => answer(entry.id, { kind: 'plan', approve: true }), 'check');
+    button('Keep planning', 'secondary', () => answer(entry.id, { kind: 'plan', approve: false }));
+  } else if (ask.kind === 'refine') {
+    head('sparkle', 'Enhanced prompt', `<span class="askBy">${escapeHtml(ask.by)}</span>`);
+    const editor = document.createElement('textarea');
+    editor.className = 'refineEditor'; editor.value = ask.refined; editor.dir = 'auto'; editor.disabled = entry.state !== 'pending';
+    editor.rows = Math.min(14, Math.max(4, ask.refined.split('\n').length + 1));
+    card.append(editor, element('div', 'original', `<span>You said</span>${escapeHtml(ask.original)}`));
+    (card.querySelector('.original') as HTMLElement).dir = 'auto';
+    button('Send enhanced', 'primary', () => answer(entry.id, { kind: 'refine', send: 'refined', ...(editor.value.trim() !== ask.refined.trim() ? { text: editor.value } : {}) }), 'sparkle');
+    button('Send my words', 'secondary', () => answer(entry.id, { kind: 'refine', send: 'original' }));
+    button('Cancel', 'ghost', () => answer(entry.id, { kind: 'refine', send: 'cancel' }));
+  } else {
+    head('help', `${label()} has ${ask.questions.length > 1 ? 'questions' : 'a question'}`);
+    const chosen = ask.questions.map(() => new Set<string>());
+    const others: HTMLInputElement[] = [];
+    ask.questions.forEach((question, index) => {
+      const block = element('div', 'question');
+      block.append(element('div', 'questionText', `${question.header ? `<span class="tag">${escapeHtml(question.header)}</span>` : ''}${escapeHtml(question.question)}`));
+      const options = element('div', 'options');
+      for (const option of question.options) {
+        const node = element('button', 'option', `<strong>${escapeHtml(option.label)}</strong>${option.description ? `<span>${escapeHtml(option.description)}</span>` : ''}`);
+        node.addEventListener('click', () => {
+          const set = chosen[index]!;
+          if (!question.multiSelect) { set.clear(); options.querySelectorAll('.option').forEach(item => item.classList.remove('chosen')); }
+          if (set.has(option.label)) { set.delete(option.label); node.classList.remove('chosen'); } else { set.add(option.label); node.classList.add('chosen'); }
+        });
+        options.append(node);
+      }
+      const other = document.createElement('input');
+      other.placeholder = question.options.length ? 'Or type your own answer' : 'Type your answer';
+      others.push(other);
+      block.append(options, other);
+      card.append(block);
+    });
+    button('Answer', 'primary', () => answer(entry.id, { kind: 'questions', answers: ask.questions.map((_, index) => [...chosen[index]!, others[index]!.value.trim()].filter(Boolean).join(', ')) }), 'check');
+  }
+  if (entry.state === 'pending') card.append(actions);
+  else card.append(element('div', 'askResult', `${icon(entry.state === 'expired' || entry.answer?.kind === 'refine' && entry.answer.send === 'cancel' || entry.answer?.kind === 'permission' && entry.answer.decision === 'deny' ? 'x' : 'check')}<span>${escapeHtml(statusWord(entry))}</span>`));
+  return card;
+}
+function toggle(id: string, head: HTMLElement, body: HTMLElement) {
+  body.hidden = !expanded.has(id);
+  head.setAttribute('aria-expanded', String(!body.hidden));
+  head.addEventListener('click', () => keepBottom(() => {
+    body.hidden = !body.hidden;
+    if (!body.hidden) enter(body);
+    if (body.hidden) expanded.delete(id); else expanded.add(id);
+    head.setAttribute('aria-expanded', String(!body.hidden));
+  }));
+}
+function renderEntry(entry: Entry): HTMLElement {
+  switch (entry.kind) {
+    case 'user': {
+      const wrap = element('div', `turn${entry.history ? ' history' : ''}`);
+      wrap.tabIndex = -1; wrap.setAttribute('role', 'group'); wrap.setAttribute('aria-label', 'Your sent message');
+      const node = element('div', 'msg user');
+      node.dir = 'auto';
+      // A request sent from the phone says so, so remote actions are visible at the desktop.
+      node.append(element('div', 'messageRole', entry.via ? `You · from ${escapeHtml(entry.via === 'telegram' ? 'Telegram' : entry.via)}` : 'You'));
+      if (entry.text) node.append(element('div', 'text', escapeHtml(entry.text)));
+      if (entry.attachments.length) node.append(element('div', 'chips', entry.attachments.map(item => `<span class="chip">${escapeHtml(item)}</span>`).join('')));
+      wrap.append(node);
+      if (entry.refined) {
+        const head = element('button', 'enhanced', `${icon('sparkle')}<span>Enhanced${entry.refinedBy ? ` by ${escapeHtml(entry.refinedBy)}` : ''}</span>${icon('chevron')}`);
+        head.title = 'Show the optimized prompt that was sent';
+        const body = element('div', 'enhancedText', escapeHtml(entry.refined));
+        body.dir = 'auto';
+        toggle(`${entry.id}:refined`, head, body);
+        wrap.append(head, body);
+      }
+      return wrap;
+    }
+    case 'thinking': {
+      const node = element('section', 'thinking');
+      const open = thinkingChoice.get(entry.id) ?? display.thinking;
+      const head = element('button', 'thinkingHead', `${icon('sparkle')}<span>Thinking${entry.text ? '' : '…'}</span>${icon('chevron')}`);
+      const body = element('div', 'thinkingText markdown', entry.text ? renderMarkdown(entry.text) : 'Waiting for a reasoning summary…');
+      body.dir = 'auto'; body.hidden = !open;
+      head.setAttribute('aria-expanded', String(open));
+      head.addEventListener('click', () => keepBottom(() => { body.hidden = !body.hidden; if (!body.hidden) enter(body); thinkingChoice.set(entry.id, !body.hidden); head.setAttribute('aria-expanded', String(!body.hidden)); }));
+      node.append(head, body); return node;
+    }
+    case 'assistant': {
+      const node = element('div', `msg assistant${entry.history ? ' history' : ''}`);
+      node.dir = 'auto';
+      node.append(element('div', 'messageRole', 'Assistant'), element('div', 'markdown', renderMarkdown(entry.text)));
+      node.querySelectorAll('pre').forEach(pre => {
+        const code = pre.querySelector('code'); if (!code) return;
+        const button = element('button', 'codeCopy', 'Copy code'); button.setAttribute('aria-label', 'Copy code block');
+        button.addEventListener('click', () => { post({ type: 'copy', text: code.textContent ?? '' }); showToast('Code copied'); }); pre.append(button);
+      });
+      const listen = element('button', 'msgAction listen', `<span class="listenIcon" aria-hidden="true">${icon('speaker')}<span class="bars"><i></i><i></i><i></i></span></span><span class="listenLabel">Listen</span>`) as HTMLButtonElement;
+      listen.dataset.entry = entry.id;
+      listen.addEventListener('click', () => { void readAloud(entry.id); });
+      const copy = element('button', 'msgAction copy', icon('copy'));
+      copy.title = 'Copy this reply'; copy.setAttribute('aria-label', 'Copy this reply');
+      copy.addEventListener('click', () => post({ type: 'copy', text: entry.text }));
+      const actions = element('div', 'msgActions'); actions.append(listen, copy);
+      node.append(actions); paintListen(entry.id, listen);
+      return node;
+    }
+    case 'tool': {
+      const [, glyph, tone] = toolKind(entry.title);
+      const node = element('div', `tool is-${entry.status} tone-${tone}`);
+      node.dataset.id = entry.id;
+      const state = entry.status === 'running' ? '<span class="spinner" aria-label="Running"></span>' : icon(entry.status === 'done' ? 'check' : 'x');
+      const head = element('button', 'toolHead', `<span class="toolIcon">${icon(glyph)}</span><span class="toolTitle">${escapeHtml(entry.title)}</span><span class="toolDetail">${escapeHtml(entry.detail ?? '')}</span><span class="toolState">${state}</span>`);
+      head.setAttribute('aria-expanded', String(expanded.has(entry.id)));
+      node.append(head);
+      if (entry.output) {
+        const output = element('pre', 'toolOutput', isEdit(entry.title) ? renderDiff(entry.output) : escapeHtml(entry.output));
+        head.classList.add('expandable');
+        toggle(entry.id, head, output);
+        node.append(output);
+      }
+      return node;
+    }
+    case 'ask': return renderAsk(entry);
+    case 'notice': return element('div', `notice ${entry.tone}`, `${icon(entry.tone === 'error' ? 'alert' : 'info')}<span>${escapeHtml(entry.text)}</span>`);
+    case 'done': return element('div', 'turnDone', `<span class="doneBadge">${icon('check')}${escapeHtml(entry.text)}</span>`);
+    case 'divider': return element('div', 'divider', `<span>${escapeHtml(entry.text)}</span>`);
+  }
+}
+function upsert(entry: Entry) {
+  const index = entries.findIndex(item => item.id === entry.id);
+  if (index >= 0) entries[index] = entry; else entries.push(entry);
+  const node = renderEntry(entry);
+  node.dataset.scrollKey = entry.id;
+  const old = nodes.get(entry.id);
+  if (old?.classList.contains('streaming')) node.classList.add('streaming');
+  const focused = old === document.activeElement;
+  if (old) old.replaceWith(node); else { place(entry, node); enter(node); }
+  if (focused) node.focus({ preventScroll: true });
+  nodes.set(entry.id, node);
+  const group = node.closest<HTMLElement>('.activity');
+  if (group) refreshGroup(group);
+}
+function resetEntries(next: Entry[]) {
+  cancelMessageNavigation();
+  const anchor = captureReadingAnchor();
+  const focusedKey = (document.activeElement as HTMLElement | null)?.dataset.scrollKey;
+  const oldHeight = log.scrollHeight; const oldTop = log.scrollTop;
+  const previousFirst = entries[0]; const matchingFirst = next.find(entry => entry.id === previousFirst?.id);
+  // Different saved chats can reuse e1/e2 IDs; do not carry their reading state into another request.
+  const sameConversation = !!matchingFirst && matchingFirst.kind === previousFirst?.kind
+    && (previousFirst.kind !== 'user' || matchingFirst.kind === 'user' && matchingFirst.text === previousFirst.text);
+  const prepended = sameConversation && next.length > entries.length && next.at(-1)?.id === entries.at(-1)?.id;
+  pendingText.clear();
+  if (!sameConversation && !prepended) stopReading();
+  entries = [...next]; nodes.clear(); list.replaceChildren(); voiceAskKey = '';
+  if (!sameConversation && !prepended) { expanded.clear(); thinkingChoice.clear(); groupChoice.clear(); readingAnchor = undefined; }
+  for (const entry of entries) { const node = renderEntry(entry); node.dataset.scrollKey = entry.id; nodes.set(entry.id, node); place(entry, node); }
+  renderView();
+  if (!sameConversation && !prepended) followPaused = false;
+  log.scrollTop = !entries.length ? 0 : prepended ? oldTop + log.scrollHeight - oldHeight : sameConversation && (followPaused || !display.follow) ? oldTop : log.scrollHeight;
+  if (prepended || sameConversation && (followPaused || !display.follow)) restoreReadingAnchor(anchor);
+  if (sameConversation && focusedKey) nodes.get(focusedKey)?.focus({ preventScroll: true });
+  lastScrollTop = log.scrollTop; updateLatest();
+}
+// ---- Activity: consecutive tool calls fold into one card --------------------------------------
+
+/** The user's open or closed choice per card, keyed by its first step. Untouched cards follow the work. */
+const groupChoice = new Map<string, boolean>();
+const SHOWN_WHILE_WORKING = 4;
+function place(entry: Entry, node: HTMLElement) {
+  if (entry.kind !== 'tool') { list.append(node); return; }
+  let group = list.lastElementChild as HTMLElement | null;
+  if (!group?.classList.contains('activity')) {
+    const card = element('div', 'activity'); card.dataset.group = entry.id;
+    card.dataset.scrollKey = `activity:${entry.id}`;
+    const head = element('button', 'activityHead');
+    head.addEventListener('click', () => keepBottom(() => { groupChoice.set(card.dataset.group!, !card.classList.contains('open')); refreshGroup(card); }));
+    card.append(head, element('div', 'activityItems'));
+    list.append(card); group = card;
+  }
+  group.querySelector('.activityItems')!.append(node);
+}
+/** Open while it is the latest thing happening; folded into a one-line summary once the agent moves on. */
+function refreshGroup(group: HTMLElement) {
+  const items = [...group.querySelectorAll<HTMLElement>(':scope > .activityItems > .tool')];
+  const tools = items.flatMap(node => { const entry = entries.find(item => item.id === node.dataset.id); return entry?.kind === 'tool' ? [entry] : []; });
+  const choice = groupChoice.get(group.dataset.group!);
+  const open = choice ?? (group === list.lastElementChild && !!view?.chat.busy);
+  group.classList.toggle('open', open);
+  items.forEach((node, index) => { node.hidden = !open || (choice === undefined && index < items.length - SHOWN_WHILE_WORKING); });
+  const running = [...tools].reverse().find(tool => tool.status === 'running');
+  const failed = tools.filter(tool => tool.status === 'error').length;
+  const head = group.querySelector<HTMLElement>('.activityHead')!;
+  head.setAttribute('aria-expanded', String(open));
+  head.innerHTML = `<span class="activityIcon">${running ? '<span class="spinner"></span>' : icon('check')}</span>`
+    + `<span class="activityText">${escapeHtml(running ? `${doing(running.title)} ${running.detail ?? ''}` : summarize(tools.map(tool => tool.title)))}</span>`
+    + `${failed ? `<span class="activityFailed">${failed} failed</span>` : ''}<span class="activityCount">${tools.length} step${tools.length === 1 ? '' : 's'}</span>${icon('chevron')}`;
+  group.classList.toggle('running', !!running);
+}
+const pendingText = new Set<string>();
+let frame = 0;
+function appendText(id: string, delta: string) {
+  const entry = entries.find(item => item.id === id);
+  if (entry?.kind !== 'assistant' && entry?.kind !== 'thinking') return;
+  entry.text += delta; pendingText.add(id);
+  frame ||= requestAnimationFrame(() => {
+    frame = 0;
+    keepBottom(() => { for (const key of pendingText) { const item = entries.find(value => value.id === key); if (item) upsert(item); } });
+    pendingText.clear();
+  });
+}
+
+// ---- View state --------------------------------------------------------------------------
+
+const modes: Record<Mode, { label: string; tone: string; empty: string }> = {
+  plan: { label: 'Plan only', tone: 'blue', empty: 'It reads your code and proposes a plan without changing anything.' },
+  ask: { label: 'Ask first', tone: 'green', empty: 'It works in this folder and asks before changing anything.' },
+  auto: { label: 'Auto-edit', tone: 'amber', empty: 'It edits files in this folder without asking, and still asks before most commands.' },
+  full: { label: 'Full access', tone: 'red', empty: 'Full access: it edits and runs anything without asking. Press Esc to stop it.' },
+};
+const refines: Record<RefineMode, string> = { auto: 'Enhance', review: 'Review', off: 'As written' };
+const compact = (value: number) => value >= 1e6 ? `${(value / 1e6).toFixed(1)}M` : value >= 1e3 ? `${(value / 1e3).toFixed(value >= 1e4 ? 0 : 1)}k` : String(value);
+function meter(name: string, percent: number, value: string, title?: string): HTMLElement {
+  const part = element('span', `meter${percent >= 80 ? ' high' : percent >= 50 ? ' warn' : ''}`);
+  const bar = element('span', 'bar'); const fill = document.createElement('i');
+  // Set through the CSSOM: the view's content security policy blocks inline style attributes.
+  fill.style.width = `${Math.max(0, Math.min(100, percent))}%`; bar.append(fill);
+  part.append(element('span', 'meterLabel', `${escapeHtml(name)}: `), bar, element('span', 'meterValue', escapeHtml(value)));
+  if (title) part.title = title;
+  return part;
+}
+
+function renderView() {
+  keepBottom(renderViewContent);
+}
+function renderViewContent() {
+  if (!view) return;
+  const { chat, voice } = view;
+  document.body.dataset.tint = chat.agent;
+  document.body.classList.toggle('compact', display.compact);
+  document.body.classList.toggle('wide', display.wide);
+  menus.options.querySelectorAll<HTMLElement>('[data-display]').forEach(item => item.setAttribute('aria-checked', String(display[item.dataset.display as keyof typeof display])));
+  // Talking over Jarvis cuts it off, like on a call.
+  if (voice.phase === 'recording' && speaking) { voiceGeneration++; speech.stop(); speaking = false; talking = false; sayQueue.length = 0; }
+  const connection = view.agents[chat.agent];
+  const account = $('connection');
+  account.textContent = connection.problem ? `${label()} needs attention` : connection.connection ?? `${label()} login`;
+  account.classList.toggle('problem', !!connection.problem);
+  const usage = { ...connection.usage, ...chat.usage };
+  const quotaGroup = element('div', 'usageGroup usageQuota');
+  const detailGroup = element('div', 'usageGroup usageDetails');
+  const usageParts: HTMLElement[] = [];
+  for (const window of usage.windows ?? []) {
+    quotaGroup.append(meter(window.label, window.usedPercent, `${Math.round(window.usedPercent)}% used`, window.resetsAt ? `Resets ${new Date(window.resetsAt * 1000).toLocaleString()}` : undefined));
+  }
+  if (usage.contextPercent !== undefined) detailGroup.append(meter('Context', usage.contextPercent, `${Math.round(usage.contextPercent)}%`, 'How full the conversation context is'));
+  if (usage.inputTokens !== undefined || usage.outputTokens !== undefined) {
+    const part = element('span', 'stat', `${compact(usage.inputTokens ?? 0)} in / ${compact(usage.outputTokens ?? 0)} out`);
+    part.title = `Tokens: ${(usage.inputTokens ?? 0).toLocaleString()} in / ${(usage.outputTokens ?? 0).toLocaleString()} out`; detailGroup.append(part);
+  }
+  if (usage.cache && usage.cache.inputTokens > 0) {
+    const { inputTokens, readTokens, writeTokens } = usage.cache;
+    const percent = Math.round(100 * readTokens / inputTokens);
+    const part = meter('Cache', percent, `${percent}% reused`);
+    part.classList.remove('high', 'warn'); part.classList.add('cacheStat');
+    part.title = `Prompt cache: ${readTokens.toLocaleString()} of ${inputTokens.toLocaleString()} input tokens reused (${label()}'s latest usage report).${writeTokens !== undefined ? ` ${writeTokens.toLocaleString()} tokens written to cache; writes are not hits.` : ''} This is token reuse, not subscription quota saved.`;
+    detailGroup.prepend(part);
+  }
+  if (usage.costUsd !== undefined) { const part = element('span', 'stat', `≈ $${usage.costUsd.toFixed(3)}`); part.title = 'Estimated API cost: a provider estimate, not a subscription charge or billing statement'; detailGroup.append(part); }
+  if (quotaGroup.childElementCount) usageParts.push(quotaGroup);
+  if (detailGroup.childElementCount) usageParts.push(detailGroup);
+  if (!usageParts.length) usageParts.push(element('span', 'stat', 'Plan usage unavailable'));
+  $('usage').replaceChildren(...usageParts);
+  paintAccounts();
+  const agentReady = view.agents[chat.agent].ready && !accountState?.busy;
+  const hasFolder = !!view.workspace;
+  const hasWork = chat.busy || !!chat.queue?.length;
+  document.querySelectorAll<HTMLButtonElement>('.agents [data-agent]').forEach(button => {
+    const active = button.dataset.agent === chat.agent;
+    button.setAttribute('aria-checked', String(active)); button.classList.toggle('active', active);
+    button.disabled = hasWork && !active; button.tabIndex = active ? 0 : -1;
+  });
+  $('conversationTitle').textContent = chat.conversation?.title ?? 'New conversation';
+  if (desktop) {
+    $('folderName').textContent = view.workspace ?? 'Open folder';
+    ($('folder') as HTMLButtonElement).disabled = hasWork;
+    $('openFolder').hidden = hasFolder;
+  }
+  ($('conversation') as HTMLButtonElement).disabled = hasWork || !hasFolder;
+  ($('new') as HTMLButtonElement).disabled = hasWork || !hasFolder;
+
+  const mode = modes[chat.mode];
+  const modeButton = $('modeButton');
+  modeButton.className = `pill tone-${mode.tone}`; $('modeLabel').textContent = mode.label;
+  menus.mode.querySelectorAll<HTMLElement>('[data-mode]').forEach(item => item.setAttribute('aria-checked', String(item.dataset.mode === chat.mode)));
+  const refine = view.refine;
+  const refineButton = $('refineButton');
+  refineButton.classList.toggle('off', refine.mode === 'off');
+  $('refineLabel').textContent = refines[refine.mode];
+  refineButton.setAttribute('aria-label', `Prompt enhancement: ${refines[refine.mode]}`);
+  refineButton.title = refine.mode === 'off' ? 'Requests are sent exactly as written' : `Requests are enhanced into an optimized prompt by ${refine.by}${refine.mode === 'review' ? ', and you review it before sending' : ''}`;
+  menus.refine.querySelectorAll<HTMLElement>('[data-refine]').forEach(item => item.setAttribute('aria-checked', String(item.dataset.refine === refine.mode)));
+
+  const setup = $('setup');
+  const problem = !hasFolder ? undefined : view.agents[chat.agent].problem;
+  setup.hidden = !problem;
+  if (problem) setup.innerHTML = `<div class="setupHead">${icon('alert')}<strong>${label()} is not ready</strong></div><p>${escapeHtml(problem)}</p><button id="openSettings" class="secondary">Open Jarvis settings</button>`;
+
+  const empty = !entries.length;
+  $('empty').hidden = !empty;
+  $('emptyTitle').textContent = hasFolder ? `${greeting()}. What are we working on?` : 'Open a folder to start';
+  $('emptyText').textContent = !hasFolder ? `Jarvis runs ${label()} inside a ${desktop ? 'project' : 'workspace'} folder.` : `Say it the way you would to a teammate, in any language. ${mode.empty}`;
+  const emptyRefine = $('emptyRefine');
+  emptyRefine.hidden = !hasFolder || refine.mode === 'off';
+  emptyRefine.querySelector('span')!.textContent = `${refine.by} turns your words into an optimized prompt${refine.mode === 'review' ? ' for you to review' : ''}`;
+  document.querySelector<HTMLElement>('.starters')!.hidden = !hasFolder;
+  ($('bigMic') as HTMLButtonElement).hidden = !hasFolder;
+
+  const recording = voice.phase === 'recording'; const transcribing = voice.phase === 'transcribing' || voice.phase === 'preparing';
+  mic.classList.toggle('recording', recording); mic.classList.toggle('working', transcribing);
+  $('bigMic').classList.toggle('recording', recording);
+  mic.title = recording ? 'Done talking' : transcribing ? 'Writing down what you said…' : speaking ? 'Interrupt and speak' : 'Speak in your language (Ctrl+Alt+Space)';
+  mic.disabled = transcribing;
+  input.placeholder = recording ? (voice.stopsOnSilence ? 'Listening… pause when you are done' : 'Listening… click the mic when you are done') : transcribing ? 'Writing down what you said…' : chat.busy ? 'Add a follow-up to the queue…' : `Ask ${label()}…`;
+  input.disabled = !hasFolder;
+
+  const queued = chat.queue ?? [];
+  sendButton.innerHTML = icon('send');
+  sendButton.title = chat.busy || queued.length ? 'Queue follow-up (Enter)' : 'Send (Enter)';
+  sendButton.setAttribute('aria-label', chat.busy || queued.length ? 'Queue follow-up' : 'Send');
+  sendButton.disabled = !hasFolder || !agentReady || (pendingAttachments > 0 || hostAttaching) || queued.length >= 10;
+  $('stop').hidden = !chat.busy;
+  $('earlier').hidden = !chat.earlierMessages;
+  $('earlier').textContent = `Load earlier messages (${chat.earlierMessages ?? 0})`;
+  ($('history') as HTMLButtonElement).disabled = hasWork || !hasFolder;
+  $('queue').classList.toggle('paused', !!chat.queuePaused);
+  const resumes = chat.queuePaused && chat.queueResumesAt ? new Date(chat.queueResumesAt) : undefined;
+  const resumeAt = resumes && (resumes.toDateString() === new Date().toDateString()
+    ? resumes.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : resumes.toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }));
+  const waitingForEdit = !chat.busy && !chat.queuePaused && !!queued[0]?.editing;
+  $('queueTitle').textContent = `${queued.length} queued${resumeAt ? ` · usage limit, resumes ${resumeAt}` : chat.queuePaused ? ' · paused' : waitingForEdit ? ' · waiting for your edit' : ''}`;
+  $('resumeQueue').hidden = !chat.queuePaused || chat.busy;
+  // Re-rendering a row replaces it; keep the caret in the queue editor across state updates.
+  const focused = document.activeElement instanceof HTMLTextAreaElement && document.activeElement.closest('.queueEditor')
+    ? { key: document.activeElement.closest<HTMLElement>('.queueItem')?.dataset.key, start: document.activeElement.selectionStart, end: document.activeElement.selectionEnd } : undefined;
+  rows($('queueItems'), queued.map(item => ({ ...item, sending: chat.queueSending === item.id, canForce: !chat.queueSending })),
+    item => item.editing ? queueEditor(item) : queueRow(item),
+    (before, after) => queueRowKey(before) === queueRowKey(after));
+  if (focused?.key) {
+    const area = [...$('queueItems').querySelectorAll<HTMLElement>('.queueItem')].find(node => node.dataset.key === focused.key)?.querySelector('textarea');
+    if (area && document.activeElement !== area) { area.focus(); area.setSelectionRange(focused.start, focused.end); }
+  }
+  for (const key of queueDrafts.keys()) if (!queued.some(item => item.id === key && item.editing)) queueDrafts.delete(key);
+  $('queue').hidden = !queued.length;
+
+  const status = voice.phase === 'preparing' ? 'Warming up the microphone…' : recording ? 'Listening' : transcribing ? 'Got it, writing it down…' : speaking ? 'Speaking · tap the mic to cut in' : chat.busy ? chat.status ?? 'Working…' : undefined;
+  visible(statusLine, !!status && !live, false); // Voice mode says the same thing.
+  statusLine.className = `status${recording ? ' listening' : chat.enhancing ? ' enhancing' : chat.status === 'Waiting for you' ? ' waiting' : ''}`;
+  statusText.textContent = status ?? '';
+
+  const chips = $('attachments');
+  rows(chips, chat.attachments, item => {
+    const chip = element('span', 'chip removable', `${item.preview ? `<img src="${escapeHtml(item.preview)}" alt="${escapeHtml(item.label)}">` : ''}<span>${escapeHtml(item.label)}</span><button aria-label="Remove ${escapeHtml(item.label)}">${icon('x')}</button>`);
+    chip.querySelector('button')!.addEventListener('click', () => post({ type: 'detach', id: item.id }));
+    return chip;
+  }, (before, after) => before.label === after.label && before.preview === after.preview);
+  $('autoSend').setAttribute('aria-checked', String(view.autoSend));
+  $('liveLabel').textContent = live ? 'End voice chat' : 'Voice chat';
+  $('live').title = live ? 'End the voice conversation (Esc)' : 'Talk back and forth: replies are read aloud and the mic reopens';
+  $('live').setAttribute('aria-pressed', String(live));
+  ($('live') as HTMLButtonElement).disabled = !hasFolder || !agentReady;
+  $('mute').setAttribute('aria-checked', String(muted));
+  speech.host = !!voice.hostAudio;
+  listenAgain();
+  renderVoiceMode(recording, transcribing);
+  renderComposerOptions();
+  list.querySelectorAll<HTMLElement>(':scope > .activity').forEach(refreshGroup);
+  const latest = entries.at(-1);
+  const streaming = chat.busy && latest && (latest.kind === 'assistant' || latest.kind === 'thinking') ? nodes.get(latest.id) : undefined;
+  list.querySelectorAll('.streaming').forEach(node => { if (node !== streaming) node.classList.remove('streaming'); });
+  streaming?.classList.add('streaming');
+}
+/** Voice chat fills the view: a living orb, plain words for what is happening, and big, simple controls. */
+function renderVoiceMode(recording: boolean, transcribing: boolean) {
+  const mode = $('voiceMode');
+  visible(mode, live, false);
+  const pending = entries.filter((entry): entry is Extract<Entry, { kind: 'ask' }> => entry.kind === 'ask' && entry.state === 'pending');
+  const key = pending.map(entry => entry.id).join(',');
+  if (key !== voiceAskKey) { $('voiceAsks').replaceChildren(...pending.map(renderAsk)); voiceAskKey = key; }
+  $('voiceAsks').hidden = !pending.length;
+  mode.classList.toggle('hasAsks', !!pending.length);
+  if (!live || !view) { orb.stop(); return; }
+  const { chat } = view;
+  const [state, title, caption] = recording ? ['listening', "I'm listening", 'Take your time. Pause when you are done.']
+    : transcribing ? ['thinking', 'Mm-hmm…', ' ']
+    : speaking ? ['speaking', '', 'Tap the mic to cut in']
+    : chat.status === 'Waiting for you' ? ['waiting', 'I need your OK on something', 'Review and answer below. Voice chat stays connected.']
+    : chat.enhancing ? ['thinking', 'Let me make sure I got that', ' ']
+    : chat.busy ? ['thinking', `${label()} is on it`, chat.status ?? '']
+    : ['idle', 'Your turn', muted ? 'Replies are muted, so they stay in the chat' : 'Tap the mic and just talk'];
+  mode.dataset.state = state; orb.state = state as OrbState;
+  $('callState').textContent = title; $('callCaption').textContent = caption;
+  $('vmAgent').textContent = `with ${label()}`;
+  $('callMute').innerHTML = icon(muted ? 'muted' : 'speaker'); $('callMute').setAttribute('aria-pressed', String(muted));
+  $('callMic').classList.toggle('active', recording);
+  $('callStop').hidden = !chat.busy;
+  orb.start();
+}
+
+// ---- Composer ----------------------------------------------------------------------------
+
+function send(voice = false) {
+  if (!view) return;
+  const text = input.value;
+  if (!text.trim() && !view.chat.attachments.length) { input.focus(); return; }
+  if ((view.chat.queue?.length ?? 0) >= 10) { showToast('The queue is full. Remove a queued request first.'); return; }
+  if (pendingAttachments || hostAttaching) { showToast('Wait for attachments to finish loading.'); return; }
+  if (speaking) { voiceGeneration++; speech.stop(); speaking = false; talking = false; sayQueue.length = 0; }
+  if (view.voice.phase === 'recording') post({ type: 'cancelVoice' });
+  post({ type: 'send', text, ...(selectedSkill && matchesSelectedSkill(text) ? { skill: selectedSkill } : {}), ...(voice || live ? { voice: true } : {}) });
+  if (live) { turnOpen = true; wantMic = false; lastSaid = Date.now(); say(acknowledgement()); }
+  input.value = ''; selectedSkill = undefined; slashDismissed = false; renderSkillSuggestions(); resize(); persist();
+}
+function resize() { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 220)}px`; }
+input.value = saved?.draft ?? '';
+resize();
+input.addEventListener('input', () => { slashDismissed = false; skillIndex = 0; if (!matchesSelectedSkill(input.value)) selectedSkill = undefined; resize(); renderSkillSuggestions(); persist(); });
+input.addEventListener('keydown', event => {
+  if (event.isComposing) return;
+  if (!$('skillSuggestions').hidden) {
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); slashDismissed = true; renderSkillSuggestions(); return; }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); skillIndex = Math.max(0, Math.min(matches.length - 1, skillIndex + (event.key === 'ArrowDown' ? 1 : -1))); renderSkillSuggestions(); return; }
+    if ((event.key === 'Enter' && !event.shiftKey || event.key === 'Tab') && matches[skillIndex]) { event.preventDefault(); useSkill(matches[skillIndex]!); return; }
+  }
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); send(); }
+});
+sendButton.addEventListener('click', () => send());
+$('stop').addEventListener('click', () => post({ type: 'stop' }));
+$('resumeQueue').addEventListener('click', () => post({ type: 'resumeQueue' }));
+$('latest').addEventListener('click', jumpToLatest);
+pinned.addEventListener('click', scrollToSentMessage);
+log.addEventListener('wheel', event => {
+  cancelMessageNavigation();
+  if (event.deltaY < 0 && log.scrollHeight > log.clientHeight + 2) followPaused = true;
+  else if (event.deltaY > 0 && nearBottom()) followPaused = false;
+}, { passive: true });
+log.addEventListener('pointerdown', cancelMessageNavigation, { passive: true });
+log.addEventListener('touchstart', cancelMessageNavigation, { passive: true });
+log.addEventListener('keydown', event => {
+  if (event.target !== log) return;
+  cancelMessageNavigation();
+  if (event.key === 'Home') { event.preventDefault(); log.scrollTo({ top: 0, behavior: 'instant' }); followPaused = !nearBottom(); lastScrollTop = log.scrollTop; updateLatest(); return; }
+  if (event.key === 'End') { event.preventDefault(); jumpToLatest(); return; }
+  if (log.scrollHeight > log.clientHeight + 2 && (['ArrowUp', 'PageUp'].includes(event.key) || event.key === ' ' && event.shiftKey)) followPaused = true;
+});
+log.addEventListener('scroll', () => {
+  if (!log.clientHeight) return;
+  if (messageNavigation) { lastScrollTop = log.scrollTop; updateLatest(); return; }
+  if (nearBottom()) followPaused = false;
+  else if (log.scrollTop < lastScrollTop) followPaused = true;
+  lastScrollTop = log.scrollTop;
+  updateLatest();
+});
+log.addEventListener('scrollend', () => {
+  if (!messageNavigation) return;
+  // A queued scrollend from Jump to latest must not end a newer smooth jump
+  // while it is still at the bottom and accidentally turn following back on.
+  if (!log.clientHeight) cancelMessageNavigation();
+  else if (Math.abs(log.scrollTop - messageNavigation.target) <= 2) finishMessageNavigation();
+});
+// Footer/queue growth, resized panes and late content layout must preserve the reading position.
+const layoutObserver = new ResizeObserver(() => {
+  if (!log.clientHeight || messageNavigation) return;
+  if (display.follow && !followPaused) log.scrollTop = log.scrollHeight;
+  else restoreReadingAnchor(readingAnchor);
+  lastScrollTop = log.scrollTop; updateLatest();
+});
+layoutObserver.observe(log); layoutObserver.observe(list);
+mic.addEventListener('click', () => {
+  speech.unlock();
+  if (speaking) { voiceGeneration++; speech.stop(); speaking = false; talking = false; sayQueue.length = 0; renderView(); }
+  post({ type: 'mic' });
+});
+$('live').addEventListener('click', () => {
+  if (live) { endLive(); return; }
+  stopReading();
+  speech.unlock();
+  live = true; voiceGeneration++; post({ type: 'warmVoice' });
+  $('vmLine').textContent = ''; renderView();
+  if (!view?.chat.busy && view?.voice.phase === 'idle') post({ type: 'mic' });
+});
+const toggleMute = () => { muted = !muted; if (muted) speech.stop(); renderView(); };
+$('mute').addEventListener('click', toggleMute);
+$('callMute').addEventListener('click', toggleMute);
+$('callEnd').addEventListener('click', () => endLive());
+$('callStop').addEventListener('click', () => post({ type: 'stop' }));
+$('callMic').addEventListener('click', () => {
+  if (speaking) { voiceGeneration++; speech.stop(); speaking = false; talking = false; sayQueue.length = 0; renderView(); }
+  post({ type: 'mic' });
+});
+$('earlier').addEventListener('click', () => post({ type: 'loadEarlier' }));
+$('history').addEventListener('click', () => post({ type: 'history' }));
+$('refreshConnection').addEventListener('click', () => post({ type: 'refreshConnection' }));
+$('bigMic').addEventListener('click', () => { speech.unlock(); post({ type: 'mic' }); });
+$('autoSend').addEventListener('click', () => { if (view) post({ type: 'autoSend', value: !view.autoSend }); });
+$('conversation').addEventListener('click', () => { if (live) endLive(); post({ type: 'pickConversation' }); });
+$('new').addEventListener('click', () => { if (live) endLive(); post({ type: 'newConversation' }); });
+$('settings').addEventListener('click', () => post({ type: 'settings' }));
+$('setup').addEventListener('click', event => { if ((event.target as HTMLElement).id === 'openSettings') post({ type: 'settings' }); });
+document.querySelectorAll<HTMLButtonElement>('.agents [data-agent]').forEach(button => button.addEventListener('click', () => { if (live) endLive(); post({ type: 'agent', agent: button.dataset.agent as AgentId }); }));
+document.querySelectorAll<HTMLButtonElement>('[data-starter]').forEach(button => button.addEventListener('click', () => { input.value = button.dataset.starter!; resize(); input.focus(); }));
+$('attach').addEventListener('click', event => { event.stopPropagation(); toggleMenu(menus.attach); });
+$('modeButton').addEventListener('click', event => { event.stopPropagation(); toggleMenu(menus.mode); });
+$('refineButton').addEventListener('click', event => { event.stopPropagation(); toggleMenu(menus.refine); });
+$('optionsButton').addEventListener('click', event => { event.stopPropagation(); toggleMenu(menus.options, event.detail === 0); });
+menus.options.querySelectorAll<HTMLButtonElement>('[data-display]').forEach(button => button.addEventListener('click', () => keepBottom(() => {
+  const key = button.dataset.display as keyof typeof display; display[key] = !display[key];
+  if (key === 'thinking') { thinkingChoice.clear(); for (const entry of entries.filter(item => item.kind === 'thinking')) upsert(entry); }
+  persist(); renderView(); if (key === 'follow' && display.follow && nearBottom()) followPaused = false;
+})));
+menus.attach.querySelectorAll<HTMLButtonElement>('[data-attach]').forEach(button => button.addEventListener('click', () => { closeMenus(); if (button.dataset.attach === 'browse' && view?.workspace) { hostAttaching = true; renderView(); } post({ type: 'attach', kind: button.dataset.attach as 'selection' | 'file' | 'browse' }); }));
+menus.mode.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach(button => button.addEventListener('click', () => { closeMenus(); post({ type: 'mode', mode: button.dataset.mode as Mode }); }));
+menus.refine.querySelectorAll<HTMLButtonElement>('[data-refine]').forEach(button => button.addEventListener('click', () => { closeMenus(); post({ type: 'refine', mode: button.dataset.refine as RefineMode }); }));
+input.addEventListener('paste', event => {
+  const data = event.clipboardData;
+  const files = [...(data?.files ?? [])];
+  const images = (files.length ? files : [...(data?.items ?? [])].flatMap(item => item.kind === 'file' ? item.getAsFile() ?? [] : [])).filter(file => file.type.startsWith('image/'));
+  if (!images.length) return;
+  event.preventDefault();
+  // A clipboard may contain text alongside images; retain both without pasting HTML.
+  const text = data?.getData('text/plain');
+  if (text) { input.setRangeText(text, input.selectionStart, input.selectionEnd, 'end'); resize(); persist(); }
+  queueFiles(images, true);
+});
+type QueueRow = NonNullable<ViewState['chat']['queue']>[number] & { sending: boolean; canForce: boolean };
+/** Unsaved text in the queue editor, by queued request ID. */
+const queueDrafts = new Map<string, string>();
+/** Image previews never change for an ID, so rows compare attachment IDs rather than megabytes of image data. */
+const queueRowKey = (item: QueueRow) => JSON.stringify({ ...item, files: item.files?.map(file => [file.id, file.label]) });
+const queueSummary = (item: QueueRow) => item.text || item.attachments.join(', ');
+function queueRow(item: QueueRow): HTMLElement {
+  const row = element('li', 'queueItem');
+  const text = element('button', 'queueText', escapeHtml(queueSummary(item))) as HTMLButtonElement;
+  text.title = ['Click to edit this queued request', item.text, ...item.attachments, `Mode: ${modes[item.mode].label}`].filter(Boolean).join('\n');
+  text.setAttribute('aria-label', `Queued request: ${queueSummary(item)}. Click to edit.`);
+  text.disabled = item.sending;
+  text.addEventListener('click', () => post({ type: 'editQueued', id: item.id }));
+  row.append(text);
+  if (item.text && item.attachments.length) {
+    const files = element('span', 'queueFiles', `${icon('clip')}${item.attachments.length}`);
+    files.title = item.attachments.join('\n'); files.setAttribute('aria-label', `${item.attachments.length} attached`);
+    row.append(files);
+  }
+  const now = element('button', 'queueNow secondary', item.sending ? 'Sending…' : 'Send now') as HTMLButtonElement;
+  now.setAttribute('aria-label', `Send queued request now: ${queueSummary(item)}`);
+  now.title = 'Steer the active run using its current model and access. If live delivery is unavailable, run this message next.';
+  now.disabled = !item.canForce;
+  now.addEventListener('click', () => post({ type: 'forceQueued', id: item.id }));
+  const edit = element('button', 'secondary queueEdit', `${icon('pencil')}<span>Edit</span>`) as HTMLButtonElement;
+  edit.title = 'Edit text and attachments'; edit.setAttribute('aria-label', `Edit queued request: ${queueSummary(item)}`);
+  edit.disabled = item.sending;
+  edit.addEventListener('click', () => post({ type: 'editQueued', id: item.id }));
+  const remove = element('button', 'icon small', icon('x')); remove.setAttribute('aria-label', `Remove queued request: ${queueSummary(item)}`);
+  (remove as HTMLButtonElement).disabled = item.sending;
+  remove.addEventListener('click', () => post({ type: 'removeQueued', id: item.id }));
+  row.append(now, edit, remove); return row;
+}
+/** Shows an attachment of a queued request: the image itself, or the text that will be sent. */
+function viewAttachment(file: NonNullable<QueueRow['files']>[number]) {
+  const body = file.preview
+    ? Object.assign(document.createElement('img'), { src: file.preview, alt: file.label, className: 'attachmentView' })
+    : element('pre', 'attachmentText', escapeHtml(file.detail || 'No preview for this attachment.'));
+  openSheet(file.label, [body], () => {});
+}
+function queueEditor(item: QueueRow): HTMLElement {
+  const row = element('li', 'queueItem editing');
+  const box = element('div', 'queueEditor');
+  const area = document.createElement('textarea');
+  area.value = queueDrafts.get(item.id) ?? item.text;
+  area.rows = Math.min(8, Math.max(2, area.value.split('\n').length));
+  area.placeholder = 'Queued request'; area.setAttribute('aria-label', 'Edit queued request');
+  const save = () => {
+    if (pendingAttachments > 0 || hostAttaching) { showToast('Wait for the attachments to finish loading.'); return; }
+    post({ type: 'saveQueued', id: item.id, text: queueDrafts.get(item.id) ?? area.value });
+  };
+  const cancel = () => { queueDrafts.delete(item.id); post({ type: 'cancelQueued', id: item.id }); };
+  area.addEventListener('input', () => { queueDrafts.set(item.id, area.value); area.rows = Math.min(8, Math.max(2, area.value.split('\n').length)); });
+  area.addEventListener('keydown', event => {
+    // Keep Esc from reaching the global handler, which stops the running request.
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancel(); }
+    else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); save(); }
+  });
+  area.addEventListener('paste', event => {
+    const images = [...(event.clipboardData?.files ?? [])].filter(file => file.type.startsWith('image/'));
+    if (!images.length) return;
+    event.preventDefault();
+    const text = event.clipboardData?.getData('text/plain');
+    if (text) { area.setRangeText(text, area.selectionStart, area.selectionEnd, 'end'); queueDrafts.set(item.id, area.value); }
+    queueFiles(images, true, item.id);
+  });
+  box.addEventListener('dragover', event => { if (event.dataTransfer?.types.includes('Files')) { event.preventDefault(); event.stopPropagation(); box.classList.add('dragging'); } });
+  box.addEventListener('dragleave', event => { if (!box.contains(event.relatedTarget as Node | null)) box.classList.remove('dragging'); });
+  box.addEventListener('drop', event => {
+    event.preventDefault(); event.stopPropagation(); box.classList.remove('dragging'); dropArea.classList.remove('dragging');
+    const files = [...(event.dataTransfer?.files ?? [])];
+    if (files.length) queueFiles(files, false, item.id);
+  });
+  const chips = element('div', 'chips');
+  for (const file of item.files ?? []) {
+    const chip = element('span', 'chip removable');
+    const open = element('button', 'chipOpen', `${file.preview ? `<img src="${escapeHtml(file.preview)}" alt="">` : icon('file')}<span>${escapeHtml(file.label)}</span>`);
+    open.title = `View ${file.label}`; open.setAttribute('aria-label', `View attachment ${file.label}`);
+    open.addEventListener('click', () => viewAttachment(file));
+    const remove = element('button', '', icon('x')); remove.setAttribute('aria-label', `Remove attachment ${file.label}`);
+    remove.addEventListener('click', () => post({ type: 'detach', id: file.id, queued: item.id }));
+    chip.append(open, remove); chips.append(chip);
+  }
+  const actions = element('div', 'queueEditorActions');
+  const add = element('button', 'chipButton', `${icon('clip')}<span>Add files</span>`);
+  add.title = 'Attach images or text files. You can also paste or drop images here.';
+  add.addEventListener('click', () => post({ type: 'attach', kind: 'browse', queued: item.id }));
+  const cancelButton = element('button', 'secondary', 'Cancel'); cancelButton.title = 'Discard changes (Esc)';
+  cancelButton.addEventListener('click', cancel);
+  const saveButton = element('button', 'primary', 'Save'); saveButton.title = 'Save changes (Ctrl+Enter)';
+  saveButton.addEventListener('click', save);
+  actions.append(add, element('span', 'grow'), cancelButton, saveButton);
+  box.append(area, chips, actions);
+  row.append(box);
+  return row;
+}
+async function attachImage(file: File, queued?: string) {
+  if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type)) { showToast('Paste a PNG, JPEG, WebP or GIF, or use the paperclip for text files.'); return; }
+  if (file.size > 5 * 1024 * 1024) { showToast(`${file.name}: Images must be 5 MB or smaller.`, true); return; }
+  try { post({ type: 'image', name: file.name || `Screenshot-${Date.now()}.png`, mimeType: file.type, base64: await toBase64(file), ...(queued ? { queued } : {}) }); }
+  catch { showToast('Could not attach this image.'); }
+}
+async function attachDropped(file: File, queued?: string) {
+  if (file.size > 5 * 1024 * 1024) { showToast(`${file.name}: Attachments must be 5 MB or smaller.`, true); return; }
+  try { post({ type: 'file', name: file.name, base64: await toBase64(file), ...(queued ? { queued } : {}) }); }
+  catch { showToast(`Could not read ${file.name}.`, true); }
+}
+/** Keep Send blocked for the entire batch, including later drops/pastes, and preserve file order. */
+function queueFiles(files: File[], imagesOnly = false, queued?: string) {
+  pendingAttachments += files.length; renderView();
+  uploads = uploads.then(async () => {
+    for (const file of files) {
+      try { await (imagesOnly ? attachImage(file, queued) : attachDropped(file, queued)); }
+      catch { showToast(`Could not attach ${file.name}.`, true); }
+      finally { pendingAttachments--; renderView(); }
+    }
+  });
+}
+const dropArea = document.querySelector<HTMLElement>('.app')!;
+dropArea.addEventListener('dragover', event => {
+  if (!event.dataTransfer?.types.includes('Files')) return;
+  event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; dropArea.classList.add('dragging');
+});
+dropArea.addEventListener('dragleave', event => { if (!dropArea.contains(event.relatedTarget as Node | null)) dropArea.classList.remove('dragging'); });
+dropArea.addEventListener('drop', event => {
+  event.preventDefault(); dropArea.classList.remove('dragging');
+  const items = [...(event.dataTransfer?.items ?? [])].filter(item => item.kind === 'file');
+  const files = items.length ? items.flatMap(item => {
+    const entry = item.webkitGetAsEntry?.();
+    if (entry?.isDirectory) { showToast(`${entry.name}: Drop individual files rather than folders.`, true); return []; }
+    const file = item.getAsFile(); return file ? [file] : [];
+  }) : [...(event.dataTransfer?.files ?? [])];
+  if (!files.length) { showToast('Drop file contents here, or attach files with the paperclip.'); return; }
+  // The host enforces the existing count limit per file, so duplicates and valid files still get a chance.
+  queueFiles(files);
+});
+document.addEventListener('click', event => {
+  const link = (event.target as Element).closest<HTMLAnchorElement>('a[href]');
+  if (link) {
+    event.preventDefault();
+    // Local paths carry the target as written in the reply; the host resolves it against the workspace.
+    if (link.dataset.file) post({ type: 'openFile', path: link.dataset.file });
+    else if (/^https?:\/\//.test(link.href)) post({ type: 'openExternal', url: link.href });
+  }
+  closeMenus(); if (event.target !== input && !(event.target as HTMLElement).closest('#skillSuggestions')) { slashDismissed = true; renderSkillSuggestions(); }
+});
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape') return;
+  if (closeSheet) { closeSheet(); return; }
+  if (!view) return;
+  const open = Object.values(menus).find(menu => !menu.hidden);
+  if (open) { closeMenus(); (open.previousElementSibling as HTMLElement | null)?.focus(); return; }
+  if (reading) { stopReading(); return; }
+  if (live || speaking) { endLive(); return; }
+  if (view.voice.phase !== 'idle') post({ type: 'cancelVoice' });
+  else if (view.chat.busy) post({ type: 'stop' });
+});
+document.addEventListener('visibilitychange', () => { if (document.hidden && live) endLive(); });
+window.addEventListener('pagehide', () => { speech.stop(); post({ type: 'cancelVoice' }); });
+
+// ---- Browser microphone (used when system capture is not available) ----------------------
+
+const recorder = new MicrophoneRecorder((_message, reason) => post({ type: 'captureFailed', reason: reason ?? 'capture' }));
+async function toBase64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = '';
+  for (let index = 0; index < bytes.length; index += 0x8000) binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
+  return btoa(binary);
+}
+function capture(action: 'start' | 'stop' | 'cancel') {
+  if (action === 'cancel') { recorder.cancel(); return; }
+  if (action === 'start') { recorder.start().catch(error => post({ type: 'captureFailed', reason: captureErrorReason(error) })); return; }
+  recorder.stop().then(async blob => post({ type: 'audio', base64: await toBase64(blob), mimeType: blob.type }))
+    .catch(error => post({ type: 'captureFailed', reason: captureErrorReason(error) }));
+}
+
+// ---- Desktop: folder, picker and settings sheets -------------------------------------------
+
+const modal = $('modal');
+const sheet = modal?.querySelector<HTMLElement>('.sheet');
+let closeSheet: (() => void) | undefined;
+function openSheet(title: string, body: HTMLElement[], onClose: () => void) {
+  if (!modal || !sheet) return;
+  closeSheet?.();
+  sheet.classList.toggle('connectionsSheet', title === 'Connections');
+  const returnFocus = document.activeElement as HTMLElement | null;
+  const siblings = [...modal.parentElement!.children].filter(node => node !== modal) as HTMLElement[];
+  const previous = siblings.map(node => node.inert);
+  for (const node of siblings) node.inert = true;
+  closeSheet = () => {
+    exit(modal); modal.hidden = true; sheet.replaceChildren(); closeSheet = undefined;
+    siblings.forEach((node, index) => { node.inert = previous[index]!; });
+    onClose(); if (returnFocus?.isConnected) returnFocus.focus();
+  };
+  const close = element('button', 'icon', icon('x')); close.title = 'Close (Esc)'; close.setAttribute('aria-label', 'Close');
+  close.addEventListener('click', () => closeSheet?.());
+  const head = element('div', 'sheetHead', `<strong id="sheetTitle">${escapeHtml(title)}</strong>`); head.append(close);
+  sheet.replaceChildren(head, ...body);
+  // Fade the scrim in place. Moving the whole viewport-sized overlay creates
+  // scrollable overflow behind the dialog during its opening animation.
+  modal.hidden = false; enter(modal); enter(sheet, true);
+  queueMicrotask(() => { if (!sheet.contains(document.activeElement)) sheet.querySelector<HTMLElement>('button, input, select, summary, [tabindex="0"]')?.focus(); });
+}
+modal?.addEventListener('click', event => { if (event.target === modal) closeSheet?.(); });
+modal?.addEventListener('keydown', event => {
+  if (event.key !== 'Tab' || !sheet) return;
+  const controls = [...sheet.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex="0"]')]
+    .filter(node => node.getClientRects().length > 0 && !node.closest('[hidden]'));
+  const first = controls[0], last = controls.at(-1);
+  if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+  else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+});
+
+let accountState: AccountState | undefined;
+let accountRows: Map<AgentId, { status: HTMLElement; login: HTMLButtonElement; logout: HTMLButtonElement }> | undefined;
+let accountNotice: HTMLElement | undefined;
+let accountBrowser: HTMLButtonElement | undefined;
+let accountCancel: HTMLButtonElement | undefined;
+function paintAccounts() {
+  if (!accountRows || !view) return;
+  for (const [id, row] of accountRows) {
+    const state = view.agents[id];
+    row.status.textContent = accountState?.busy && accountState.agent === id ? (accountState.action === 'login' ? 'Waiting for sign-in…' : 'Signing out…')
+      : state.ready ? state.connection || 'Connected' : state.problem || 'Not connected';
+    row.status.classList.toggle('connected', state.ready);
+    row.login.disabled = row.logout.disabled = !!accountState?.busy || view.chat.busy || !!view.chat.queue?.length;
+    row.logout.hidden = !state.ready;
+    row.login.textContent = state.ready ? 'Sign in again' : 'Sign in';
+  }
+  if (accountNotice) {
+    accountNotice.textContent = accountState?.error || (accountState?.busy ? 'Complete sign-in in your browser. You can close this sheet and return here.'
+      : accountState ? accountState.action === 'logout' ? `${AGENT_NAMES[accountState.agent]} signed out.` : `${AGENT_NAMES[accountState.agent]} sign-in completed.`
+      : 'Accounts are shared with your installed agents and all open chats. Sign out, then sign in to switch accounts.');
+    accountNotice.classList.toggle('problem', !!accountState?.error);
+  }
+  if (accountBrowser) accountBrowser.hidden = !accountState?.busy || !accountState.url;
+  if (accountCancel) accountCancel.hidden = !accountState?.busy || accountState.action !== 'login';
+}
+function showAccounts() {
+  const body = element('div', 'accounts');
+  accountRows = new Map();
+  for (const id of AGENT_IDS) {
+    const row = element('section', 'accountRow'); row.dataset.provider = id;
+    const mark = element('span', 'accountMark', icon(id === 'gemini' ? 'sparkle' : id === 'codex' ? 'terminal' : 'bot'));
+    const info = element('div', 'accountInfo'); const status = element('p', 'accountStatus');
+    info.append(element('strong', '', AGENT_NAMES[id]), status);
+    const actions = element('div', 'accountActions');
+    const login = element('button', 'secondary') as HTMLButtonElement;
+    const logout = element('button', 'accountSignout', 'Sign out') as HTMLButtonElement;
+    login.dataset.login = id; logout.dataset.logout = id;
+    login.addEventListener('click', () => post({ type: 'account', agent: id, action: 'login' }));
+    logout.addEventListener('click', () => post({ type: 'account', agent: id, action: 'logout' }));
+    actions.append(login, logout); row.append(mark, info, actions); body.append(row); accountRows.set(id, { status, login, logout });
+  }
+  accountNotice = element('p', 'accountNotice'); accountNotice.setAttribute('role', 'status');
+  accountBrowser = element('button', 'primary', 'Continue in browser') as HTMLButtonElement;
+  accountBrowser.addEventListener('click', () => { if (accountState?.url) post({ type: 'openExternal', url: accountState.url }); });
+  accountCancel = element('button', 'secondary', 'Cancel sign-in') as HTMLButtonElement;
+  accountCancel.addEventListener('click', () => { if (accountState) post({ type: 'account', agent: accountState.agent, action: 'cancel' }); });
+  const actions = element('div', 'accountFooter'); actions.append(accountCancel, accountBrowser); body.append(accountNotice, actions);
+  const trigger = $('connection');
+  openSheet('Accounts', [body], () => { accountRows = undefined; trigger.setAttribute('aria-expanded', 'false'); });
+  trigger.setAttribute('aria-expanded', 'true'); paintAccounts();
+}
+$('connection').addEventListener('click', showAccounts);
+document.querySelector('.agents')!.addEventListener('keydown', event => {
+  const key = (event as KeyboardEvent).key;
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) return;
+  const buttons = [...document.querySelectorAll<HTMLButtonElement>('.agents button:not(:disabled)')];
+  const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+  const next = key === 'Home' ? buttons[0] : key === 'End' ? buttons.at(-1) : buttons[(at + (key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length];
+  event.preventDefault(); next?.focus(); next?.click();
+});
+
+const blankCatalog = (): AgentCatalog => ({ skills: [], models: [], providers: [] });
+const activeCatalog = () => view?.composer?.catalogs[view.chat.agent] ?? blankCatalog();
+function matchesSelectedSkill(text: string): boolean {
+  const skill = activeCatalog().skills.find(item => item.id === selectedSkill);
+  return !!skill && /^\/([^\s]+)(?:\s|$)/.exec(text.trimStart())?.[1] === skill.name;
+}
+function renderSkillSuggestions() {
+  const popup = $('skillSuggestions');
+  const prefix = /^\s*\/([^\s/]*)$/.exec(input.value.slice(0, input.selectionStart ?? input.value.length));
+  const open = !!prefix && !slashDismissed;
+  visible(popup, open); input.setAttribute('aria-expanded', String(open));
+  input.removeAttribute('aria-activedescendant');
+  if (!open) { popup.replaceChildren(); matches = []; return; }
+  matches = activeCatalog().skills.filter(skill => `${skill.name} ${skill.description}`.toLowerCase().includes((prefix[1] ?? '').toLowerCase()));
+  skillIndex = Math.max(0, Math.min(skillIndex, matches.length - 1));
+  popup.replaceChildren(...matches.map((skill, index) => {
+    const button = element('button', 'skillOption', `<strong>/${escapeHtml(skill.name)}</strong><small>${escapeHtml(skill.description)}</small>`);
+    button.id = `skill-option-${index}`; button.setAttribute('role', 'option'); button.setAttribute('aria-selected', String(index === skillIndex));
+    button.title = skill.path ?? skill.scope ?? skill.description;
+    button.addEventListener('mousedown', event => event.preventDefault());
+    button.addEventListener('click', () => useSkill(skill)); return button;
+  }));
+  if (!matches.length) popup.append(element('p', 'pickEmpty', escapeHtml(view?.composer?.loading ? 'Loading skills from your CLI…' : activeCatalog().problem || 'No matching skills. Use Skills to refresh discovery.')));
+  if (matches[skillIndex]) {
+    input.setAttribute('aria-activedescendant', `skill-option-${skillIndex}`);
+    popup.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+  }
+}
+function useSkill(skill: SkillChoice) {
+  const end = input.selectionStart ?? input.value.length;
+  const prefix = /^\s*\/[^\s/]*$/.test(input.value.slice(0, end));
+  input.value = prefix ? `/${skill.name} ${input.value.slice(end).trimStart()}` : `/${skill.name} ${input.value.replace(/^\s*\/[^\s]*\s*/, '')}`;
+  selectedSkill = skill.id; slashDismissed = true; closeSheet?.(); input.focus();
+  input.setSelectionRange(input.value.length, input.value.length); resize(); renderSkillSuggestions(); persist();
+}
+let skillBrowser: { filter: HTMLInputElement; list: HTMLElement; status: HTMLElement; key?: string } | undefined;
+function renderSkillBrowser() {
+  if (!skillBrowser) return;
+  const browser = skillBrowser;
+  const catalog = activeCatalog();
+  const key = JSON.stringify([catalog, view?.composer?.loading, browser.filter.value]);
+  if (key === browser.key) return;
+  browser.key = key;
+  const skills = catalog.skills.filter(skill => `${skill.name} ${skill.description}`.toLowerCase().includes(browser.filter.value.toLowerCase()));
+  browser.list.replaceChildren(...skills.map(skill => {
+    const button = element('button', 'skillOption', `<strong>/${escapeHtml(skill.name)}</strong><small>${escapeHtml(skill.description)}</small><small>${escapeHtml(skill.path ?? skill.scope ?? '')}</small>`);
+    button.title = skill.path ?? skill.description; button.addEventListener('click', () => useSkill(skill)); return button;
+  }));
+  browser.status.textContent = view?.composer?.loading ? 'Loading skills from your CLI…' : catalog.problem || (skills.length ? `${skills.length} skills reported by ${label()}` : 'No skills reported by this CLI.');
+}
+function showSkills() {
+  const filter = document.createElement('input'); filter.className = 'pickFilter'; filter.placeholder = 'Search available skills'; filter.setAttribute('aria-label', 'Search skills');
+  const list = element('div', 'pickList'); const status = element('p', 'pickEmpty');
+  const refresh = element('button', 'secondary', 'Refresh from CLI'); refresh.addEventListener('click', () => post({ type: 'refreshCatalog' }));
+  const actions = element('div', 'historyActions'); actions.append(refresh);
+  openSheet(`${label()} skills`, [actions, filter, list, status], () => { skillBrowser = undefined; $('skillsButton').setAttribute('aria-expanded', 'false'); });
+  $('skillsButton').setAttribute('aria-expanded', 'true');
+  skillBrowser = { filter, list, status }; filter.addEventListener('input', renderSkillBrowser); renderSkillBrowser(); filter.focus();
+}
+function renderComposerOptions() {
+  const execution = view?.composer?.execution[view.chat.agent];
+  $('skillsLabel').textContent = `Skills${view?.composer ? ` (${activeCatalog().skills.length})` : ''}`;
+  const chosen = activeCatalog().models.find(model => model.id === execution?.model || model.aliases?.includes(execution?.model || ''));
+  const modelName = chosen?.label || execution?.model || 'CLI default';
+  $('runModelLabel').textContent = `Model: ${modelName}`;
+  $('runModelButton').title = `Change ${label()} model for this chat: ${modelName}`;
+  $('runModelButton').setAttribute('aria-label', `Change ${label()} model: ${modelName}`);
+  $('effortLabel').textContent = `Effort: ${execution?.effort || 'default'}`;
+  const efforts = execution?.provider && execution.provider !== activeCatalog().defaultProvider ? [] : modelEfforts(activeCatalog(), execution?.model ?? '');
+  ($('effortButton') as HTMLButtonElement).disabled = !efforts.length;
+  for (const id of ['skillsButton', 'runModelButton', 'enhancerModelButton']) ($<HTMLButtonElement>(id)).disabled = !view?.workspace;
+  $('enhancerModelButton').title = `Prompt enhancement: ${view?.refine.by ?? 'CLI default'}`;
+  $('enhancerModelLabel').textContent = view?.refine.by ? `Now: ${view.refine.by}` : 'Who rewrites your prompt before sending.';
+  renderSkillSuggestions(); renderSkillBrowser();
+}
+function showModelOptions(enhancer = false, focusEffort = false) {
+  if (!view) return;
+  const body = element('div', 'settings modelOptions');
+  const select = (title: string, name: string) => {
+    const block = element('label', 'composerField'); block.append(element('span', '', escapeHtml(title)));
+    const control = document.createElement('select'); control.setAttribute('aria-label', title); control.id = name; block.append(control); body.append(block); return control;
+  };
+  const fill = (control: HTMLSelectElement, items: { id: string; label: string }[]) => control.replaceChildren(...items.map(item => {
+    const option = document.createElement('option'); option.value = item.id; option.textContent = item.label; return option;
+  }));
+  const agent = select(enhancer ? 'Enhancement agent' : 'Execution agent', 'optionAgent');
+  fill(agent, [...(enhancer ? [{ id: 'same', label: 'Same as execution agent' }] : []), ...AGENT_IDS.filter(id => !enhancer || id !== 'gemini').map(id => ({ id, label: AGENT_NAMES[id] }))]);
+  agent.value = enhancer ? view.composer?.enhance.agent ?? 'claude' : view.chat.agent;
+  agent.disabled = !enhancer && (view.chat.busy || !!view.chat.queue?.length);
+  const provider = select('Provider', 'optionProvider');
+  const modelBlock = element('label', 'composerField'); modelBlock.append(element('span', '', 'Model'));
+  const model = document.createElement('select'); model.id = 'optionModel'; model.setAttribute('aria-label', 'Model');
+  modelBlock.append(model); body.append(modelBlock);
+  // Retain the existing custom-provider escape hatch, while ordinary selection needs no typed IDs.
+  const custom = document.createElement('input'); custom.id = 'optionCustomModel'; custom.setAttribute('aria-label', 'Configured model ID'); custom.placeholder = 'Model ID configured in your provider';
+  const customBlock = element('label', 'composerField'); customBlock.hidden = true;
+  customBlock.append(element('span', '', 'Configured model ID'), custom);
+  const customToggle = element('button', 'customModelToggle', 'Use a configured model ID');
+  customToggle.setAttribute('type', 'button'); customToggle.setAttribute('aria-expanded', 'false'); customToggle.setAttribute('aria-controls', custom.id);
+  if (!enhancer) body.append(customToggle, customBlock);
+  let useCustom = false;
+  const selectedModel = () => useCustom ? custom.value.trim() : model.value;
+  const effort = enhancer ? undefined : select('Reasoning effort', 'optionEffort');
+  const note = element('p', 'optionNote'); body.append(note);
+  const effectiveAgent = () => (agent.value === 'same' ? view!.chat.agent : agent.value) as AgentId;
+  const updateModelChoices = () => {
+    const catalog = view?.composer?.catalogs[effectiveAgent()] ?? blankCatalog();
+    const savedModel = model.value;
+    fill(model, modelChoices(catalog, savedModel, provider.value, enhancer && effectiveAgent() === 'claude' ? 'Default (Sonnet)' : 'CLI default'));
+    model.value = savedModel;
+  };
+  const updateEffort = (value = '') => {
+    if (!effort) return;
+    const catalog = view?.composer?.catalogs[effectiveAgent()] ?? blankCatalog();
+    const values = provider.value && provider.value !== catalog.defaultProvider ? [] : modelEfforts(catalog, selectedModel());
+    fill(effort, [{ id: '', label: 'Default' }, ...values.map(id => ({ id, label: id }))]);
+    effort.value = values.includes(value as Effort) ? value : ''; effort.disabled = !values.length;
+  };
+  const update = (initial = false) => {
+    const id = effectiveAgent(); const catalog = view?.composer?.catalogs[id] ?? blankCatalog();
+    const config = enhancer ? view?.composer?.enhance : view?.composer?.execution[id];
+    fill(provider, [{ id: '', label: id === 'claude' ? 'Configured Claude provider' : 'CLI default provider' }, ...(id === 'codex' ? catalog.providers : [])]);
+    const restore = initial || !enhancer;
+    provider.value = restore ? config?.provider ?? '' : ''; provider.disabled = id !== 'codex';
+    useCustom = false; customBlock.hidden = true; model.disabled = false;
+    customToggle.textContent = 'Use a configured model ID'; customToggle.setAttribute('aria-expanded', 'false');
+    fill(model, modelChoices(catalog, restore ? config?.model ?? '' : '', provider.value, enhancer && id === 'claude' ? 'Default (Sonnet)' : 'CLI default'));
+    model.value = restore ? config?.model ?? '' : '';
+    updateModelChoices();
+    note.textContent = enhancer ? 'Choose a model reported by the selected CLI. Previously saved model IDs remain selectable. Same as execution agent follows the agent while keeping these enhancement settings.'
+      : `${id === 'claude' ? 'Models from your installed Claude Code.' : id === 'gemini' ? 'Models from your installed Gemini CLI.' : 'Models from your Codex CLI’s startup provider.'} Applies to new requests in this chat; active and already queued requests keep their model.`;
+    if (!enhancer && provider.value && provider.value !== catalog.defaultProvider) note.textContent += ' This provider’s model list is unavailable; choose a saved model or enter its configured ID.';
+    if (view?.composer?.loading) note.textContent += ' Refreshing CLI catalogs…';
+    if (catalog.problem) note.textContent += ` ${catalog.problem}`;
+    updateEffort(!enhancer ? view?.composer?.execution[id].effort : '');
+  };
+  customToggle.addEventListener('click', () => {
+    useCustom = !useCustom; customBlock.hidden = !useCustom; model.disabled = useCustom;
+    customToggle.setAttribute('aria-expanded', String(useCustom)); customToggle.textContent = useCustom ? 'Choose from CLI models' : 'Use a configured model ID';
+    if (useCustom) custom.value = model.value;
+    updateEffort(effort?.value); (useCustom ? custom : model).focus();
+  });
+  agent.addEventListener('change', () => update()); model.addEventListener('change', () => updateEffort(effort?.value)); custom.addEventListener('input', () => updateEffort(effort?.value));
+  provider.addEventListener('change', () => { model.value = ''; custom.value = ''; updateModelChoices(); updateEffort(); });
+  update(true);
+  const save = element('button', 'primary', 'Save'); save.id = 'saveModelOptions';
+  save.addEventListener('click', () => {
+    if (enhancer) post({ type: 'enhancerOptions', agent: agent.value as AgentId | 'same', provider: provider.value, model: model.value.trim() });
+    else post({ type: 'executionOptions', agent: effectiveAgent(), model: selectedModel(), provider: provider.value, effort: (effort?.value ?? '') as Effort | '', ...(effectiveAgent() !== view!.chat.agent ? { activate: true } : {}) });
+    closeSheet?.();
+  });
+  const refresh = element('button', 'secondary', 'Refresh CLI catalogs'); refresh.addEventListener('click', () => { closeSheet?.(); post({ type: 'refreshCatalog' }); });
+  const actions = element('div', 'settingButtons'); actions.append(refresh, save); body.append(actions);
+  const trigger = $(enhancer ? 'enhancerModelButton' : focusEffort ? 'effortButton' : 'runModelButton');
+  openSheet(enhancer ? 'Enhancement model' : 'Model for this chat', [body], () => { trigger.setAttribute('aria-expanded', 'false'); input.focus(); });
+  trigger.setAttribute('aria-expanded', 'true');
+  if (focusEffort) effort?.focus(); else model.focus();
+}
+$('skillsButton').addEventListener('click', showSkills);
+$('runModelButton').addEventListener('click', () => showModelOptions());
+$('enhancerModelButton').addEventListener('click', () => showModelOptions(true));
+$('effortButton').addEventListener('click', () => showModelOptions(false, true));
+
+
+function showHistory(message: Extract<HostMessage, { type: 'history' }>) {
+  const actions = element('div', 'historyActions');
+  for (const [title, action] of [
+    ['Import chat file…', () => post({ type: 'importHistory' })],
+    ['From Claude…', () => { closeSheet?.(); post({ type: 'importNative', agent: 'claude' }); }],
+    ['From Codex…', () => { closeSheet?.(); post({ type: 'importNative', agent: 'codex' }); }],
+  ] as const) {
+    const button = element('button', 'secondary', escapeHtml(title)); button.addEventListener('click', action); actions.append(button);
+  }
+  const filter = document.createElement('input'); filter.className = 'pickFilter'; filter.placeholder = 'Search chats'; filter.setAttribute('aria-label', 'Search chats');
+  const rows = element('div', 'pickList historyList');
+  const empty = element('p', 'pickEmpty');
+  const render = () => {
+    const matching = message.items.filter(item => `${item.title} ${item.source} ${item.agent}`.toLowerCase().includes(filter.value.toLowerCase()));
+    rows.replaceChildren(...matching.map(item => {
+      const row = element('div', 'historyRow');
+      const open = element('button', 'historyOpen', `<strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(item.source)} · ${item.messages} messages · ${escapeHtml(new Date(item.updatedAt).toLocaleString())}</small>`);
+      open.addEventListener('click', () => { post({ type: 'openHistory', id: item.id }); closeSheet?.(); });
+      const save = element('button', 'secondary', 'Export'); save.setAttribute('aria-label', `Export ${item.title}`);
+      save.addEventListener('click', () => post({ type: 'exportHistory', id: item.id })); row.append(open, save); return row;
+    }));
+    empty.textContent = matching.length ? '' : message.items.length ? 'No chats match your search.' : 'No saved chats yet. Start a conversation or import one.';
+  };
+  filter.addEventListener('input', render);
+  openSheet('Chat history', [actions, filter, rows, empty], () => {}); render(); filter.focus();
+}
+
+let picker: { id: string; filter: HTMLInputElement; list: HTMLElement; items: { label: string; description?: string }[]; empty: HTMLElement } | undefined;
+function showPicker(message: Extract<DesktopHostMessage, { type: 'picker' }>) {
+  if (picker?.id !== message.id) {
+    const filter = document.createElement('input'); filter.className = 'pickFilter'; filter.placeholder = message.placeholder; filter.dir = 'auto';
+    const list = element('div', 'pickList'); list.setAttribute('role', 'listbox');
+    const empty = element('p', 'pickEmpty');
+    const id = message.id;
+    let answered = false;
+    const choose = (index: number | null) => { if (answered) return; answered = true; post({ type: 'picked', id, index }); closeSheet?.(); };
+    picker = { id, filter, list, items: [], empty };
+    openSheet(message.title, [filter, list, empty], () => { if (picker?.id === id) picker = undefined; choose(null); });
+    filter.addEventListener('input', () => renderPicker());
+    filter.addEventListener('keydown', event => {
+      if (event.key === 'Enter') { const first = list.querySelector<HTMLButtonElement>('button:not([hidden])'); if (first) choose(Number(first.dataset.index)); }
+      if (event.key === 'ArrowDown') { event.preventDefault(); list.querySelector<HTMLButtonElement>('button:not([hidden])')?.focus(); }
+    });
+    list.addEventListener('click', event => { const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-index]'); if (button) choose(Number(button.dataset.index)); });
+    list.addEventListener('keydown', event => {
+      const buttons = [...list.querySelectorAll<HTMLButtonElement>('button:not([hidden])')];
+      const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+      if (event.key === 'ArrowDown') { event.preventDefault(); buttons[Math.min(buttons.length - 1, at + 1)]?.focus(); }
+      if (event.key === 'ArrowUp') { event.preventDefault(); if (at <= 0) filter.focus(); else buttons[at - 1]?.focus(); }
+    });
+    setTimeout(() => filter.focus());
+  }
+  picker!.items = message.items;
+  picker!.filter.placeholder = message.placeholder;
+  picker!.list.classList.toggle('loading', message.loading);
+  renderPicker();
+}
+function renderPicker() {
+  if (!picker) return;
+  const query = picker.filter.value.trim().toLowerCase();
+  picker.list.replaceChildren(...picker.items.map((item, index) => {
+    const button = element('button', `pickItem${index === 0 ? ' first' : ''}`, `${index === 0 ? icon('plus') : ''}<span class="pickLabel">${escapeHtml(item.label)}</span>${item.description ? `<span class="pickMeta">${escapeHtml(item.description)}</span>` : ''}`);
+    button.dataset.index = String(index); button.setAttribute('role', 'option');
+    button.hidden = !!query && index > 0 && !`${item.label} ${item.description ?? ''}`.toLowerCase().includes(query);
+    return button;
+  }));
+  picker.empty.textContent = picker.list.classList.contains('loading') ? 'Loading conversations…' : '';
+}
+
+function showSettings(message: Extract<DesktopHostMessage, { type: 'settingsForm' }>) {
+  const control = (field: SettingField): HTMLElement => {
+    const save = (value: string | number | boolean) => post({ type: 'setting', key: field.key, value });
+    if (field.key === 'refineModel') {
+      const button = element('button', 'secondary'); button.textContent = String(field.value || 'Choose model…'); button.setAttribute('aria-label', field.title);
+      button.addEventListener('click', () => showModelOptions(true));
+      return button;
+    }
+    if (field.type === 'boolean') {
+      const label = element('label', 'toggle', '<input type="checkbox"><span class="switch" aria-hidden="true"></span>');
+      const box = label.querySelector('input')!; box.checked = field.value === true; box.setAttribute('aria-label', field.title);
+      box.addEventListener('change', () => save(box.checked));
+      return label;
+    }
+    if (field.options) {
+      const select = document.createElement('select'); select.setAttribute('aria-label', field.title);
+      for (const option of field.options) { const node = document.createElement('option'); node.value = option.value; node.textContent = option.label; if (option.description) node.title = option.description; select.append(node); }
+      select.value = String(field.value);
+      select.addEventListener('change', () => save(select.value));
+      return select;
+    }
+    const input = document.createElement('input'); input.setAttribute('aria-label', field.title); input.dir = 'auto';
+    input.type = field.type === 'number' ? 'number' : 'text'; input.value = String(field.value);
+    if (field.min !== undefined) input.min = String(field.min);
+    if (field.max !== undefined) input.max = String(field.max);
+    input.addEventListener('change', () => save(field.type === 'number' ? Number(input.value) : input.value.trim()));
+    return input;
+  };
+  const rows = message.fields.map(field => {
+    const row = element('div', 'setting', `<div class="settingText"><strong>${escapeHtml(field.title)}</strong><small>${escapeHtml(field.description)}</small></div>`);
+    row.append(control(field));
+    return row;
+  });
+  const key = element('div', 'setting', `<div class="settingText"><strong>Voice key (OpenAI)</strong><small>Only needed when the speech provider is OpenAI. ${message.voiceKey ? 'A key is saved.' : 'No key saved.'} It is stored encrypted on this computer.</small></div>`);
+  const keyInput = document.createElement('input'); keyInput.type = 'password'; keyInput.placeholder = message.voiceKey ? 'Paste a new key to replace it' : 'sk-...'; keyInput.setAttribute('aria-label', 'OpenAI voice key');
+  const keyButtons = element('div', 'settingButtons');
+  const saveKey = element('button', 'secondary', 'Save key'); saveKey.addEventListener('click', () => { if (keyInput.value.trim()) post({ type: 'saveVoiceKey', key: keyInput.value.trim() }); });
+  keyButtons.append(saveKey);
+  if (message.voiceKey) { const remove = element('button', 'ghost', 'Remove'); remove.addEventListener('click', () => post({ type: 'saveVoiceKey', key: '' })); keyButtons.append(remove); }
+  const keyControl = element('div', 'settingKey'); keyControl.append(keyInput, keyButtons); key.append(keyControl);
+  const scroll = element('div', 'settings'); scroll.append(...rows, key, ...(message.remote ? [remoteSetting(message.remote)] : []));
+  const scrollTop = sheet?.querySelector('.settings')?.scrollTop ?? 0;
+  openSheet('Jarvis settings', [scroll], () => {});
+  scroll.scrollTop = scrollTop;
+}
+/** Shared connection setup, with credentials kept separate from everyday session controls. */
+function remoteSetting(remote: RemoteSheet): HTMLElement {
+  const row = element('section', 'connectionPanel'); row.id = 'remoteSetting';
+  const state = remote.connected ? remote.paired ? 'Connected' : 'Ready to pair' : remote.on ? 'Reconnecting' : 'Not connected';
+  const tone = remote.connected ? remote.paired ? 'green' : 'amber' : remote.on ? 'red' : 'gray';
+  row.append(element('div', 'connectionOverview', `<span class="connectionProviderIcon">${icon('telegram')}</span><div class="connectionProvider"><strong>Telegram</strong><small>Continue your chat from your phone.</small></div><span class="remoteState tone-${tone}"><span class="remoteDot" aria-hidden="true"></span>${state}</span>`));
+  if (remote.status) row.append(element('p', 'connectionStatus', escapeHtml(remote.status)));
+  const button = (label: string, style: string, message: () => DesktopClientMessage | ClientMessage | undefined) => {
+    const node = element('button', style, label);
+    node.addEventListener('click', () => { const value = message(); if (value) post(value); });
+    return node;
+  };
+  if (remote.token === 'none') {
+    const reuse = element('div', 'connectionReuse', '<p>Already connected in another Jarvis window?</p>');
+    reuse.append(button('Connect existing bot', 'secondary', () => ({ type: 'remoteConnect' }))); row.append(reuse);
+  }
+  if (remote.paired) {
+    const identity = element('div', 'connectionIdentity', `${icon('check')}<span>Paired with ${escapeHtml(remote.paired)}</span>`);
+    const actions = element('div', 'connectionActions');
+    actions.append(button('Connect this chat', 'primary', () => ({ type: 'remoteConnect' })));
+    if (remote.on) actions.append(button('Disconnect', 'secondary', () => ({ type: 'remoteDisconnect' })));
+    identity.append(button('Unpair', 'ghost connectionDanger', () => ({ type: 'remoteUnpair' })));
+    row.append(identity, actions);
+  } else if (remote.token !== 'none') {
+    const pair = element('section', 'connectionPairing', '<strong>Pair your phone</strong><p>Open your bot in Telegram and send this one-time command. It expires in 10 minutes.</p>');
+    if (remote.code) {
+      const command = element('div', 'connectionCode', `<code>/start ${escapeHtml(remote.code)}</code>`);
+      command.append(button('Copy command', 'secondary', () => ({ type: 'copy', text: `/start ${remote.code}` })));
+      pair.append(command);
+    } else pair.append(element('p', '', 'Generate a pairing code to get started.'));
+    const actions = element('div', 'connectionActions');
+    if (remote.pairUrl) actions.append(button('Open Telegram to pair', 'primary', () => ({ type: 'openExternal', url: remote.pairUrl! })));
+    actions.append(button(remote.code ? 'New code' : 'Pair phone', remote.code ? 'ghost' : 'primary', () => ({ type: 'remotePair' })));
+    pair.append(actions); row.append(pair);
+  }
+  const credentials = element(remote.token === 'none' ? 'section' : 'details', 'connectionCredentials');
+  credentials.dataset.section = 'credentials';
+  if (credentials instanceof HTMLDetailsElement) {
+    credentials.open = !remote.paired;
+    credentials.append(element('summary', '', `Bot token <span>${remote.token === 'environment' ? 'From environment' : 'Saved securely'}</span>`));
+  } else credentials.append(element('strong', '', 'Connect a new bot'));
+  const tokenBody = element('div', 'connectionTokenBody');
+  if (remote.token === 'none') {
+    const create = element('div', 'connectionSetupStep', '<span class="connectionStepNumber">1</span><div><strong>Create your bot</strong><p>In Telegram, ask @BotFather to create a bot with /newbot.</p></div>');
+    create.lastElementChild!.append(button('Open BotFather', 'connectionTextLink', () => ({ type: 'openExternal', url: 'https://t.me/BotFather' })));
+    tokenBody.append(create);
+  }
+  const entry = element('div', remote.token === 'none' ? 'connectionSetupStep' : 'connectionTokenEntry', `${remote.token === 'none' ? '<span class="connectionStepNumber">2</span>' : ''}<div class="connectionTokenFields"><label for="remoteToken">${remote.token === 'none' ? 'Save the bot token' : 'Replace the bot token'}</label><p>${remote.token === 'environment' ? 'The environment token takes precedence over a saved token.' : 'Stored securely on this computer. You only need to do this once.'}</p></div>`);
+  const input = document.createElement('input'); input.type = 'password'; input.id = 'remoteToken'; input.autocomplete = 'off'; input.spellcheck = false; input.setAttribute('aria-label', 'Telegram bot token');
+  input.placeholder = remote.token === 'none' ? 'Paste the token from BotFather' : 'Paste a replacement token';
+  const tokenRow = element('div', 'connectionTokenRow'); tokenRow.append(input, button('Save token', 'primary', () => input.value.trim() ? { type: 'saveRemoteToken', key: input.value.trim() } : undefined));
+  entry.querySelector('.connectionTokenFields')!.append(tokenRow);
+  if (remote.token === 'saved') entry.querySelector('.connectionTokenFields')!.append(button('Remove token', 'ghost connectionDanger', () => ({ type: 'saveRemoteToken', key: '' })));
+  tokenBody.append(entry); credentials.append(tokenBody);
+  if (!remote.paired) row.append(credentials);
+  if (remote.repositories) {
+    const approved = element('section', 'remoteRepositories');
+    const head = element('div', 'connectionSectionHead', `<strong>${icon('folder')}Approved repositories <span class="connectionCount">${remote.repositories.length}</span></strong>`);
+    if (remote.canAllowFolder && !remote.currentRepository) head.append(button('Allow current folder', 'secondary', () => ({ type: 'remoteAllowFolder' })));
+    approved.append(head, element('p', 'connectionHint', 'Only these folders can be opened remotely or used for routines.'));
+    const repositories = element('div', 'connectionRepositoryList');
+    for (const repository of remote.repositories) {
+      const item = element('div', 'remoteRepository', `${icon('folder')}<span><strong>${escapeHtml(repository.name)}</strong><small title="${escapeHtml(repository.path)}">${escapeHtml(repository.path)}</small></span>`);
+      const revoke = button('Revoke', 'ghost connectionRevoke', () => ({ type: 'remoteRevokeFolder', name: repository.name }));
+      revoke.setAttribute('aria-label', `Revoke ${repository.name}`);
+      item.append(revoke); repositories.append(item);
+    }
+    if (!remote.repositories.length) repositories.append(element('p', 'connectionEmpty', 'No folders approved yet. Allow the current folder to use /open and /routine.'));
+    approved.append(repositories); row.append(approved);
+  }
+  if (remote.paired) row.append(credentials);
+  return row;
+}
+function showConnections(remote: RemoteSheet) {
+  const body = element('div', 'connectionsBody');
+  body.append(remoteSetting(remote), element('footer', 'connectionFuture', '<strong>More ways to connect</strong><p>WhatsApp and the Jarvis app are not available yet.</p>'));
+  openSheet('Connections', [body], () => {});
+}
+
+if (desktop) {
+  const openFolder = () => { if (live) endLive(); post({ type: 'openFolder' }); };
+  $('folder').addEventListener('click', openFolder);
+  $('openFolder').addEventListener('click', openFolder);
+}
+
+// ---- Host messages -----------------------------------------------------------------------
+
+window.addEventListener('message', (event: MessageEvent<HostMessage>) => {
+  const message = event.data;
+  switch (message.type) {
+    case 'attaching': hostAttaching = message.active; renderView(); break;
+    case 'account': accountState = message.state; paintAccounts(); renderView(); break;
+    case 'view': view = message.state; renderView(); break;
+    case 'state': if (view) { view.chat = message.state; renderView(); } break;
+    case 'entries': resetEntries(message.entries); break;
+    case 'entry':
+      keepBottom(() => upsert(message.entry));
+      voiceEntry(message.entry);
+      if (live && message.entry.kind === 'notice' && message.entry.tone === 'error') endLive();
+      renderView(); break;
+    case 'append': appendText(message.id, message.delta); break;
+    case 'toast': showToast(message.text, message.attachment); break;
+    case 'focus': input.focus(); break;
+    case 'capture': capture(message.action); break;
+    case 'speech': speech.receive(message.id, message.base64, message.error, message.done); break;
+    case 'speaking': speech.part(message.id, message.text, message.envelope); break;
+    case 'level': orb.listen(message.value); break;
+    case 'history': showHistory(message); break;
+    case 'picker': showPicker(message); break;
+    case 'settingsForm': showSettings(message); break;
+    case 'connectionsForm': showConnections(message.remote); break;
+    case 'remoteSheet': {
+      // Only while the settings sheet shows it; a token being typed survives the update.
+      const row = sheet?.querySelector('#remoteSetting');
+      if (!row) break;
+      const typed = row.querySelector('input');
+      const focused = document.activeElement === typed;
+      const selection = typed ? [typed.selectionStart, typed.selectionEnd] : [];
+      const scroller = row.closest('.connectionsBody, .settings');
+      const scrollTop = scroller?.scrollTop ?? 0;
+      const expanded = new Map([...row.querySelectorAll('details')].map(node => [node.dataset.section, node.open]));
+      const next = remoteSetting(message.remote);
+      const input = next.querySelector('input')!;
+      input.value = typed?.value ?? '';
+      for (const detail of next.querySelectorAll('details')) if (expanded.has(detail.dataset.section)) detail.open = expanded.get(detail.dataset.section)!;
+      row.replaceWith(next);
+      if (focused) { input.focus({ preventScroll: true }); input.setSelectionRange(selection[0] ?? 0, selection[1] ?? 0); }
+      if (scroller) scroller.scrollTop = scrollTop;
+      break;
+    }
+    case 'transcript': {
+      if (live) { $('vmLine').textContent = message.text; $('vmLine').classList.add('you'); }
+      input.value = input.value.trim() ? `${input.value.trimEnd()} ${message.text}` : message.text;
+      resize(); persist();
+      if ((message.send || live) && view && view.agents[view.chat.agent].ready) send(live);
+      else input.focus();
+      break;
+    }
+  }
+});
+post({ type: 'ready' });

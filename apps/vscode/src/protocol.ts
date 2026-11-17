@@ -1,0 +1,149 @@
+import { z } from 'zod';
+import type { ChatPatch, ChatState } from './chat.js';
+import type { AgentId, Usage, AgentCatalog, RunOptions } from './agents/types.js';
+import type { CaptureFailure } from '@jarvis/audio';
+import type { RefineMode } from './refine.js';
+
+export type VoicePhase = 'idle' | 'preparing' | 'recording' | 'transcribing';
+export interface AccountState { agent: AgentId; busy: boolean; action: 'login' | 'logout'; url?: string; error?: string }
+export interface ViewState {
+  composer?: { catalogs: Record<AgentId, AgentCatalog>; loading: boolean; execution: Record<AgentId, RunOptions>; enhance: { agent: AgentId | 'same'; model: string; provider: string } };
+  workspace?: string;
+  chat: ChatState;
+  agents: Record<AgentId, { ready: boolean; problem?: string; connection?: string; usage?: Usage }>;
+  /** hostAudio: replies play through the computer's speakers, so the view never needs a click to unlock audio. */
+  voice: { phase: VoicePhase; startedAt?: number; hasKey: boolean; stopsOnSilence: boolean; language?: string; hostAudio?: boolean };
+  autoSend: boolean;
+  /** How requests are enhanced before sending, and which model does it ("Claude · sonnet"). */
+  refine: { mode: RefineMode; by: string };
+}
+export type HostMessage =
+  | { type: 'account'; state: AccountState }
+  | { type: 'view'; state: ViewState }
+  | { type: 'attaching'; active: boolean }
+  | ChatPatch
+  | { type: 'transcript'; text: string; send: boolean }
+  | { type: 'capture'; action: 'start' | 'stop' | 'cancel' }
+  | { type: 'toast'; text: string; attachment?: boolean }
+  /** done: the host finished playing. base64: audio for the view to play (remote workspaces). */
+  | { type: 'speech'; id: string; base64?: string; error?: string; done?: boolean }
+  /** The sentence about to play and its loudness every 1/30 s, for captions and the voice visualization. */
+  | { type: 'speaking'; id: string; text: string; envelope: number[] }
+  /** Microphone loudness while recording, 0 to 1. */
+  | { type: 'level'; value: number }
+  | { type: 'focus' }
+  | { type: 'history'; items: { id: string; title: string; agent: AgentId; updatedAt: number; source: string; messages: number }[] }
+  | DesktopHostMessage;
+
+/** A setting as the desktop app's settings sheet shows it. VS Code has its own settings editor. */
+export interface SettingField {
+  key: string; title: string; description: string; type: 'string' | 'number' | 'boolean';
+  value: string | number | boolean; options?: { value: string; label: string; description?: string }[]; min?: number; max?: number;
+}
+/**
+ * The phone remote (Telegram) as the desktop settings sheet shows it. token: where the bot token comes from.
+ * code: the pairing code to send as "/start <code>", while one is valid. status: one line on what the remote is doing.
+ * on: the remote is switched on. connected: it is on and Telegram answered its last request.
+ */
+export interface RemoteSheet { token: 'saved' | 'environment' | 'none'; on: boolean; connected: boolean; paired?: string; code?: string; codeExpiresAt?: number; status: string;
+  pairUrl?: string; sessionId?: string | undefined; repositories?: { name: string; path: string }[]; canAllowFolder?: boolean; currentRepository?: string }
+/** Only the desktop app sends these: VS Code provides a quick pick and a settings editor itself. */
+export type DesktopHostMessage =
+  | { type: 'connectionsForm'; remote: RemoteSheet }
+  | { type: 'picker'; id: string; title: string; placeholder: string; items: { label: string; description?: string }[]; loading: boolean }
+  | { type: 'settingsForm'; fields: SettingField[]; voiceKey: boolean; remote?: RemoteSheet }
+  /** The phone remote changed: an open settings sheet updates its Telegram row. */
+  | { type: 'remoteSheet'; remote: RemoteSheet };
+
+export const AnswerSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('permission'), decision: z.enum(['allow', 'always', 'deny']) }),
+  z.object({ kind: z.literal('plan'), approve: z.boolean() }),
+  z.object({ kind: z.literal('questions'), answers: z.array(z.string().max(4000)).max(10) }),
+  z.object({ kind: z.literal('refine'), send: z.enum(['refined', 'original', 'cancel']), text: z.string().max(100_000).optional() }),
+]);
+const CaptureFailureSchema = z.enum(['capture', 'denied', 'unavailable', 'device', 'empty', 'limit', 'systemUnavailable', 'systemAccess']) satisfies z.ZodType<CaptureFailure>;
+export const ClientMessageSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('account'), agent: z.enum(['claude', 'codex', 'gemini']), action: z.enum(['login', 'logout', 'cancel']) }),
+  z.object({ type: z.literal('ready') }),
+  z.object({ type: z.literal('send'), text: z.string().max(100_000), voice: z.boolean().optional(), skill: z.string().max(4000).optional() }),
+  z.object({ type: z.literal('stop') }),
+  z.object({ type: z.literal('removeQueued'), id: z.string().max(40) }),
+  z.object({ type: z.literal('forceQueued'), id: z.string().max(40) }),
+  /** Open a queued request for editing; the queue waits for it until it is saved or the edit is cancelled. */
+  z.object({ type: z.literal('editQueued'), id: z.string().max(40) }),
+  z.object({ type: z.literal('saveQueued'), id: z.string().max(40), text: z.string().max(100_000) }),
+  z.object({ type: z.literal('cancelQueued'), id: z.string().max(40) }),
+  z.object({ type: z.literal('resumeQueue') }),
+  z.object({ type: z.literal('answer'), id: z.string().max(40), answer: AnswerSchema }),
+  z.object({ type: z.literal('agent'), agent: z.enum(['claude', 'codex', 'gemini']) }),
+  z.object({ type: z.literal('mode'), mode: z.enum(['ask', 'auto', 'full', 'plan']) }),
+  z.object({ type: z.literal('refine'), mode: z.enum(['off', 'auto', 'review']) }),
+  z.object({ type: z.literal('refreshCatalog') }),
+  z.object({ type: z.literal('executionOptions'), activate: z.boolean().optional(), agent: z.enum(['claude', 'codex', 'gemini']), model: z.string().max(200), provider: z.string().max(200), effort: z.enum(['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']) }),
+  z.object({ type: z.literal('enhancerOptions'), agent: z.enum(['claude', 'codex', 'gemini', 'same']), model: z.string().max(200), provider: z.string().max(200) }),
+  z.object({ type: z.literal('pickConversation') }),
+  z.object({ type: z.literal('newConversation') }),
+  // queued: add to (or remove from) the queued request being edited instead of the composer.
+  z.object({ type: z.literal('attach'), kind: z.enum(['selection', 'file', 'browse']), queued: z.string().max(40).optional() }),
+  z.object({ type: z.literal('file'), name: z.string().min(1).max(200), base64: z.string().max(7_000_000), queued: z.string().max(40).optional() }),
+  z.object({ type: z.literal('history') }),
+  z.object({ type: z.literal('loadEarlier') }),
+  z.object({ type: z.literal('openHistory'), id: z.string().max(80) }),
+  z.object({ type: z.literal('importHistory') }),
+  z.object({ type: z.literal('importNative'), agent: z.enum(['claude', 'codex', 'gemini']) }),
+  z.object({ type: z.literal('exportHistory'), id: z.string().max(80) }),
+  z.object({ type: z.literal('image'), name: z.string().min(1).max(200), mimeType: z.string().max(80), base64: z.string().max(7_000_000), queued: z.string().max(40).optional() }),
+  z.object({ type: z.literal('refreshConnection') }),
+  z.object({ type: z.literal('speak'), id: z.string().max(40), text: z.string().max(8000), language: z.string().max(20) }),
+  z.object({ type: z.literal('warmVoice') }),
+  z.object({ type: z.literal('cancelSpeech') }),
+  z.object({ type: z.literal('detach'), id: z.string().max(40), queued: z.string().max(40).optional() }),
+  z.object({ type: z.literal('mic') }),
+  z.object({ type: z.literal('cancelVoice') }),
+  z.object({ type: z.literal('audio'), base64: z.string().max(17_000_000), mimeType: z.string().max(80) }),
+  z.object({ type: z.literal('captureFailed'), reason: CaptureFailureSchema }),
+  z.object({ type: z.literal('autoSend'), value: z.boolean() }),
+  z.object({ type: z.literal('copy'), text: z.string().max(500_000) }),
+  z.object({ type: z.literal('openExternal'), url: z.string().max(4000).regex(/^https?:\/\//) }),
+  /** A local path an agent linked to; the host resolves it against the workspace. */
+  z.object({ type: z.literal('openFile'), path: z.string().min(1).max(4000) }),
+  z.object({ type: z.literal('settings') }),
+  z.object({ type: z.literal('voiceKey') }),
+]);
+export type ClientMessage = z.infer<typeof ClientMessageSchema>;
+
+/** The workspace routes opaque pane messages; each pane validates its own existing protocol. */
+export const WorkspaceClientSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('connectSession'), channel: z.literal('telegram'), paneId: z.string().min(1).max(40) }),
+  z.object({ type: z.literal('connections') }),
+  z.object({ type: z.literal('workspaceReady') }),
+  z.object({ type: z.literal('createChat') }),
+  z.object({ type: z.literal('activateChat'), id: z.string().max(40) }),
+  z.object({ type: z.literal('closeChat'), id: z.string().max(40) }),
+  z.object({ type: z.literal('chatLayout'), split: z.boolean() }),
+  z.object({ type: z.literal('pane'), id: z.string().max(40), message: z.unknown() }),
+]);
+export interface OpenChat { id: string; title: string; busy: boolean; waiting: boolean }
+export type WorkspaceHostMessage =
+  | { type: 'workspace'; chats: OpenChat[]; active: string; split: boolean }
+  | { type: 'pane'; id: string; message: HostMessage }
+  | { type: 'workspaceToast'; text: string }
+  /** Desktop only: the phone remote's state, for the indicator in the workspace bar and any open settings sheet. */
+  | { type: 'remoteStatus'; remote: RemoteSheet };
+
+/** Messages the desktop app handles itself, before the panel sees anything. */
+export const DesktopClientMessageSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('openFolder') }),
+  z.object({ type: z.literal('picked'), id: z.string().max(40), index: z.number().int().min(0).max(1000).nullable() }),
+  z.object({ type: z.literal('setting'), key: z.string().max(60), value: z.union([z.string().max(2000), z.number(), z.boolean()]) }),
+  z.object({ type: z.literal('saveVoiceKey'), key: z.string().max(500) }),
+  /** An empty key removes the saved Telegram bot token. */
+  z.object({ type: z.literal('saveRemoteToken'), key: z.string().max(200) }),
+  z.object({ type: z.literal('remotePair') }),
+  z.object({ type: z.literal('remoteDisconnect') }),
+  z.object({ type: z.literal('remoteConnect') }),
+  z.object({ type: z.literal('remoteUnpair') }),
+  z.object({ type: z.literal('remoteAllowFolder') }),
+  z.object({ type: z.literal('remoteRevokeFolder'), name: z.string().min(1).max(50) }),
+]);
+export type DesktopClientMessage = z.infer<typeof DesktopClientMessageSchema>;

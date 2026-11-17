@@ -1,0 +1,91 @@
+# Connect a Jarvis session to Telegram
+
+Both Jarvis desktop and the VS Code extension include Telegram text, voice notes, approvals and routines. Click **Telegram** above the chats to connect the selected chat, including its current conversation. Switching to another chat and clicking **Telegram** moves future phone requests there without restarting the bot.
+
+## Install or upgrade
+
+Build and install the extension from the Saycraft checkout:
+
+```bash
+npm run package:extension
+code --install-extension apps/vscode/jarvis-0.9.2.vsix --force
+```
+
+Run **Developer: Reload Window** after installing. Open your real repository with **File > Open Folder**, then open Jarvis. The commands **Jarvis: Connect this chat to Telegram** and **Jarvis: Connections** are also in the command palette. Telegram requires a trusted, file-backed workspace. In a remote VS Code workspace, the connection and agents run on that remote machine, which has its own credentials and local owner.
+
+Build Linux desktop packages with `npm run build` followed by `node scripts/package-desktop.mjs --linux`. Install the resulting `.deb`, or run the AppImage. The installed desktop app appears as **Jarvis** in the application launcher.
+
+## Connect once, then use one click
+
+If a configured Jarvis session is already connected on this computer, clicking **Telegram** transfers its bot token and pairing to the selected session. There is no new token entry or phone pairing. Credentials cross an authenticated local OS socket and are saved using the receiving host's secret storage. The previous host disconnects before the new host polls; it does not automatically take the connection back.
+
+A move is refused while the old host has active or queued work, a voice note being transcribed, a voice confirmation, an unanswered approval, or an active routine. Finish or stop that work first. One bot controls one host at a time. The desktop window and different VS Code windows can each offer a session, but only an explicit click transfers ownership.
+
+For a new bot:
+
+1. Click **Telegram** to open **Connections**.
+2. Create a bot once with Telegram's **@BotFather**, disable group joining, and save its token in the password field. The token stays in encrypted secret storage.
+3. Use **Open Telegram to pair**, or send the displayed `/start <code>` to your bot from your phone. Codes expire after ten minutes.
+4. Once paired, future sessions use the header button. **Connections** separates status, pairing and approved repositories. Saved bot-token controls are folded under **Bot token**; expand that section to replace or remove a token. Disconnect and Unpair remain available alongside the session controls. Disconnect preserves pairing; Unpair revokes it.
+
+If the old host has already closed, its token must have been saved in the new host once before. The shared routing metadata deliberately contains no recoverable bot token. Reopen the configured host to transfer it, or save the same token in the new host. A conflicting environment token override is refused rather than silently replaced.
+
+## Work on a real repository
+
+Open the repository root, select Claude, Codex or Gemini, and start with **Ask first**. For the Bespoke project, the repository root is `/home/mostafahakam/Desktop/Personal/Bespoke`; `workbench` is a subfolder. Click **Telegram** on the chat you want to continue from the phone.
+
+From Telegram, send `/status`, then a harmless request such as "Read the README and report the test command without modifying files." The request appears in the same chat. Try `/agent codex`, `/mode ask`, `/chats` and `/use <number>`. Full access is never available remotely; Auto requires **Phone requests may** / `jarvis.remoteModeCeiling` to allow it.
+
+The usage strip separates provider quota from context and token usage. **Cache: N% reused** means reused input tokens. File references open at their referenced line. Click a queued message or **Edit** to change it in place; Save (Ctrl+Enter) preserves its position and Cancel (Escape) discards the edit. Replies grow with the panel; **More options > Use full panel width** saves your width preference.
+
+For Arabic recognition, use the downloaded Small model or a larger selected model, and set **Speech language** to `ar` if automatic detection struggles. Model changes replace the worker without restarting the host.
+
+## Leave home while the laptop keeps working
+
+Leave the laptop plugged in, awake and online. Disable automatic suspend while plugged in if you need hourly checks; closing the lid may still suspend it.
+
+If Telegram is connected to **VS Code**, keep that VS Code window running. Hiding its Jarvis panel is fine; closing VS Code stops its connection and routines. No desktop companion is required.
+
+If Telegram is connected to **desktop**, close its window to the tray. Do not choose **Quit Jarvis**. Optional **Start Jarvis at login** starts that profile after login; it does not wake the computer.
+
+Test `/status` from mobile data before leaving. Switching hosts preserves the bot and pairing, but does not copy one host's chat history into another. If changing hosts, open the same repository and paste a short handoff into the destination chat before clicking Connect. Avoid concurrent edits to the same files from separate agents.
+
+## Updates, approvals and attachments from the phone
+
+Enable **Telegram updates for local chats** in desktop Settings, or `jarvis.remoteNotifyLocal` in VS Code Settings, to receive completion/failure pings and approval buttons for new work started locally. It is off by default. Pings identify the chat/project without forwarding full answers. Full-access chats require approval in Jarvis; phone buttons respect the configured ceiling and expire when answered or disconnected.
+
+Set **Approval reminder (minutes)** / `jarvis.remoteAskReminderMinutes` above zero for one reminder per new unanswered approval, including routines. Zero (the default) disables reminders. Answering, stopping or disconnecting cancels the reminder.
+
+Send photos or PNG/JPEG/WebP/GIF documents up to 5 MB and UTF-8 text/code documents up to 32,000 bytes. Add a caption to describe the task; without one Jarvis is asked to inspect the attachment. Files are labeled untrusted reference data and belong only to that request. Unsent local drafts stay untouched. Each media message is a separate request, including album items. Unsupported binaries are rejected.
+
+Agent answers and routine reports support emphasis, links and code formatting. Large replies split safely; very long replies remain Markdown attachments. Status and approval commands remain literal. These features are implemented with automated coverage; phone acceptance is recorded separately in steps 26–29 of the test guide.
+
+## Hourly repository updates
+
+In **Connections**, click **Allow current folder** once. Telegram addresses approved names, never arbitrary paths. Check `/folders` for the exact name. For a repository named `bespoke`:
+
+```text
+/routine create repo-watch 1h bespoke -- Check git status and recent commits. Do not fetch, pull, edit, commit or push. Send a concise update even if nothing changed.
+/routine show repo-watch
+```
+
+The first run starts shortly, then runs hourly while its host is awake and connected. A local check does not fetch remote commits unless you explicitly request and approve that. Routines use separate agent chats and the exact saved task, with the current phone permission ceiling applied on each run.
+
+```text
+/routine list
+/routine pause repo-watch
+/routine run repo-watch
+/routine resume repo-watch
+/routine stop repo-watch
+/routine every repo-watch 2h
+/routine agent repo-watch codex
+/routine mode repo-watch plan
+/routine task repo-watch -- Summarize repository changes without modifying files.
+/routine remove repo-watch
+```
+
+Schedules and pending reports persist within their host/profile. Transferring the bot does not transfer schedules; inactive hosts do not run them. After sleep, one overdue run is coalesced instead of replaying every missed hour. Failed deliveries are retained for retry. Test a harmless `1m` routine before relying on hourly updates.
+
+## Other connections
+
+The shared session-connection interface and channel adapter contract separate host/session selection from messaging transport. A future WhatsApp or Jarvis app integration can use this entry point. Those providers are not implemented or offered as working connections yet.

@@ -1,0 +1,95 @@
+import * as vscode from 'vscode';
+import { createHash } from 'node:crypto';
+import { basename, join } from 'node:path';
+import { TelegramConnection } from './telegram.js';
+import { JsonFile, memento } from '../../../desktop/src/store.js';
+import type { DesktopState } from '../../../desktop/src/platform.js';
+import { RemoteSpeech } from '../../../desktop/src/remote/speech.js';
+import { RemoteReplies, encodeVoice } from '../../../desktop/src/remote/replies.js';
+import { routineSession } from '../../../desktop/src/remote/routine-session.js';
+import { TurnWatcher } from '../../../desktop/src/turns.js';
+import { LocalSpeech } from '../local-speech.js';
+import { NaturalVoice, Speaker, type ReplyVoice } from '../speaker.js';
+import { SystemSpeech } from '../system-speech.js';
+import type { Platform, Settings } from '../platform.js';
+import type { ChatWorkspace } from '../workspace.js';
+import { DesktopClientMessageSchema, type DesktopHostMessage, type WorkspaceHostMessage } from '../protocol.js';
+
+/** Native extension-host Telegram, independent of the panel's visibility and of the desktop process. */
+export class ExtensionTelegram {
+  readonly connection: TelegramConnection;
+  private readonly subscriptions: { dispose(): void }[] = [];
+  private readonly speech: RemoteSpeech;
+  private readonly replies: RemoteReplies;
+  constructor(context: vscode.ExtensionContext, base: Platform, private readonly workspace: ChatWorkspace,
+    private readonly post: (message: WorkspaceHostMessage | DesktopHostMessage) => void) {
+    const key = createHash('sha256').update(base.folder?.path ?? 'no-folder').digest('hex').slice(0, 24);
+    const state = new JsonFile<DesktopState>(join(base.storage, `telegram-${key}.json`), { global: {}, folders: {} });
+    const listeners = new Set<(affects: (key: string) => boolean) => void>();
+    // Each VS Code window owns its enable flag. A global flag would make all windows compete on a click.
+    const settings: Settings = {
+      get: <T>(key: string, fallback: T) => key === 'remoteEnabled' ? (state.data.global.enabled ?? false) as T : base.settings.get(key, fallback),
+      update: async (key, value) => {
+        if (key !== 'remoteEnabled') return base.settings.update(key, value);
+        state.data.global.enabled = value; await state.save(); for (const listener of listeners) listener(changed => changed === key);
+      },
+      onDidChange: listener => { listeners.add(listener); const sub = base.settings.onDidChange(listener); return { dispose() { listeners.delete(listener); sub.dispose(); } }; },
+    };
+    this.speech = new RemoteSpeech(new LocalSpeech(base.storage, base.resource('speech-worker.py'), () => settings.get('localSpeechModel', 'small')), () => settings.get('speechLanguage', ''));
+    this.replies = new RemoteReplies(() => new Speaker(new NaturalVoice(base.storage, base.resource('voice-worker.py')), new SystemSpeech(base.resource('speak.py')),
+      () => settings.get<ReplyVoice>('replyVoice', 'natural'), true, () => settings.get('kokoroVoice', 'af_heart')),
+      (wav, signal) => encodeVoice(wav, base.storage, base.resource('encode-voice.py'), signal), () => settings.get('speechLanguage', ''));
+    this.connection = new TelegramConnection({ settings, secrets: context.secrets, state, userData: base.storage, speech: this.speech, replies: this.replies,
+      changed: () => this.publish(),
+      openRepository: async path => {
+        if (workspace.busy || workspace.queued) throw new Error('Stop active requests and clear the queue before switching repository.');
+        await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(path), false);
+      },
+      routineSession: (task, path) => {
+        const folder = (state.data.folders[path] ??= {});
+        const scope = (folder[`routine.${task.id}`] ??= { workspace: {}, global: {} }) as { workspace: Record<string, unknown>; global: Record<string, unknown> };
+        return routineSession(task, { ...base, settings, folder: { path, name: basename(path) }, post: () => {},
+          onMessage: () => ({ dispose() {} }), workspaceState: memento(state, () => scope.workspace), globalState: memento(state, () => scope.global) },
+          () => settings.get<string>('remoteModeCeiling', 'ask') === 'auto' ? 'auto' : 'ask', () => {});
+      },
+    }, { label: `VS Code: ${base.folder?.name ?? 'Jarvis'}`, busy: () => workspace.busy || !!workspace.queued, ...(process.env.JARVIS_SMOKE ? { directory: join(base.storage, 'smoke-connection') } : {}) });
+    this.connection.control.attach(base.folder ? workspace.remote : undefined, base.folder?.path);
+    const watcher = new TurnWatcher(event => this.connection.control.turn(event));
+    this.subscriptions.push(workspace.observe((id, message) => watcher.observe(id, message)), settings.onDidChange(affects => {
+      if (affects('remoteEnabled')) void this.connection.control.refresh().catch(error => this.failed(error));
+      if (affects('localSpeechModel')) this.speech.reset();
+    }));
+    if (vscode.workspace.isTrusted) void this.connection.control.refresh().then(() => this.publish(), error => this.failed(error));
+  }
+  private failed(error: unknown) { this.post({ type: 'workspaceToast', text: error instanceof Error ? error.message : 'Could not update Telegram.' }); }
+  publish() { void this.connection.control.sheet().then(remote => this.post({ type: 'remoteStatus', remote }), error => this.failed(error)); }
+  async connect(paneId: string) {
+    if (!vscode.workspace.isTrusted) throw new Error('Trust this workspace before connecting Telegram.');
+    await this.connection.connect(paneId);
+    this.publish();
+    if (!this.connection.control.bridge.pairing) await this.show();
+  }
+  async show() { this.post({ type: 'connectionsForm', remote: await this.connection.control.sheet() }); }
+  async receive(raw: unknown) {
+    if (!raw || typeof raw !== 'object') return;
+    const outer = raw as { type?: string; message?: unknown };
+    if (outer.type === 'workspaceReady') { this.publish(); return; }
+    const parsed = DesktopClientMessageSchema.safeParse(outer.type === 'pane' ? outer.message : raw);
+    if (!parsed.success) return;
+    const message = parsed.data; const remote = this.connection.control;
+    try {
+      switch (message.type) {
+        case 'saveRemoteToken': await remote.saveToken(message.key); if (message.key) await this.connect(this.workspace.activeChatId); break;
+        case 'remotePair': await remote.pair(); break;
+        case 'remoteUnpair': await this.connection.unpair(); break;
+        case 'remoteConnect': await this.connect(this.workspace.activeChatId); break;
+        case 'remoteDisconnect': await this.connection.disconnect(); break;
+        case 'remoteAllowFolder': await remote.allowCurrentFolder(); break;
+        case 'remoteRevokeFolder': await remote.revokeRepository(message.name); break;
+        default: return;
+      }
+      await this.show(); this.publish();
+    } catch (error) { this.failed(error); await this.show(); }
+  }
+  dispose() { for (const sub of this.subscriptions) sub.dispose(); this.connection.dispose(); this.speech.dispose(); this.replies.dispose(); }
+}

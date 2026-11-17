@@ -1,0 +1,9 @@
+{
+  "version": "0.2.0",
+  "configurations": [{
+    "name": "Jarvis extension", "type": "extensionHost", "request": "launch",
+    "args": ["--extensionDevelopmentPath=${workspaceFolder}/apps/vscode", "${workspaceFolder}"],
+    "outFiles": ["${workspaceFolder}/apps/vscode/dist/**/*.js"],
+    "preLaunchTask": "Jarvis build"
+  }]
+}

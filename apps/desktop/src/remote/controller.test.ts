@@ -1,0 +1,229 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Secrets } from '../../../vscode/src/platform.js';
+import type { DesktopState } from '../platform.js';
+import { DesktopSettings } from '../settings.js';
+import { JsonFile } from '../store.js';
+import { RemoteControl, TELEGRAM_TOKEN_ENV, TELEGRAM_TOKEN_KEY } from './controller.js';
+import { TELEGRAM_CAPABILITIES, TelegramError } from './telegram.js';
+import type { Inbound } from './types.js';
+
+const tick = () => new Promise<void>(resolve => setImmediate(resolve));
+async function fixture(env: NodeJS.ProcessEnv = {}) {
+  const userData = await mkdtemp(join(tmpdir(), 'jarvis-remote-'));
+  const settings = new DesktopSettings(new JsonFile<Record<string, unknown>>(join(userData, 'settings.json'), {}));
+  const state = new JsonFile<DesktopState>(join(userData, 'state.json'), { global: {}, folders: {} });
+  const stored = new Map<string, string>();
+  const secrets: Secrets = { get: async key => stored.get(key), store: async (key, value) => { stored.set(key, value); }, delete: async key => { stored.delete(key); }, onDidChange: () => ({ dispose() {} }) };
+  const started: { token: string; signal: AbortSignal; deliver: (event: Inbound) => Promise<void> | void; fail: (error: unknown) => void; offset: { get(): number | undefined; set(value: number): void }; health: (online: boolean) => void }[] = [];
+  const changes: boolean[] = [];
+  const control = new RemoteControl({ settings, secrets, state, userData, env, changed: paired => changes.push(paired),
+    adapter: (token, offset, health) => ({
+      channel: 'telegram', capabilities: TELEGRAM_CAPABILITIES, send: async () => {},
+      call: async <T>() => ({ username: 'jarvis_bot' }) as T,
+      start: (deliver, signal) => new Promise<void>((resolve, reject) => { started.push({ token, signal, deliver, fail: reject, offset, health }); signal.addEventListener('abort', () => resolve(), { once: true }); }),
+    }) });
+  return { control, settings, state, secrets, stored, started, changes, userData };
+}
+
+test('the remote polls only while it is on and has a token, and restarts when the token changes', async () => {
+  const f = await fixture();
+  await f.control.refresh();
+  assert.equal(f.started.length, 0, 'off by default');
+  await f.settings.update('remoteEnabled', true); await f.control.refresh();
+  assert.equal(f.started.length, 0, 'no token yet');
+  assert.equal((await f.control.sheet()).token, 'none');
+  await f.control.saveToken('123:abc');
+  assert.equal(f.stored.get(TELEGRAM_TOKEN_KEY), '123:abc', 'kept in the encrypted secrets, not in settings');
+  assert.deepEqual(f.started.map(item => item.token), ['123:abc']);
+  await tick();
+  assert.deepEqual(await f.control.sheet(), { token: 'saved', on: true, connected: true, status: 'Connected as @jarvis_bot.' });
+  await f.control.saveToken('456:def');
+  assert.ok(f.started[0]!.signal.aborted, 'the old poller stops');
+  assert.deepEqual(f.started.map(item => item.token), ['123:abc', '456:def']);
+  await f.settings.update('remoteEnabled', false); await f.control.refresh();
+  assert.ok(f.started[1]!.signal.aborted);
+  assert.equal(f.control.running, false);
+  assert.match((await f.control.sheet()).status, /Turn on "Phone remote/);
+  assert.ok(!JSON.stringify(f.settings.fields()).includes('456:def'), 'the token never appears in settings');
+});
+
+test('a token from the environment wins, a rejected token is reported, and pairing turns the remote on', async () => {
+  const f = await fixture({ [TELEGRAM_TOKEN_ENV]: 'env:token' });
+  assert.equal((await f.control.sheet()).token, 'environment');
+  await f.control.pair();
+  assert.equal(f.settings.get('remoteEnabled', false), true, 'asking for a code switches the remote on');
+  assert.deepEqual(f.started.map(item => item.token), ['env:token']);
+  const sheet = await f.control.sheet();
+  assert.match(sheet.code!, /^\d{6}$/);
+  await f.started[0]!.deliver({ kind: 'command', from: { channel: 'telegram', userId: '9', chatId: '9', name: '@me' }, name: 'start', args: sheet.code! });
+  assert.deepEqual(f.state.data.global.remotePairing && Object.keys(f.state.data.global.remotePairing as object).sort(), ['chatId', 'name', 'pairedAt', 'userId']);
+  assert.equal((await f.control.sheet()).paired, '@me');
+  assert.ok(f.changes.includes(true), 'a new pairing is announced');
+  const secret = 'Deploy the payroll fix to staging';
+  const sent: string[] = [];
+  f.control.attach({ chats: () => [], create: () => 'phone', send: async (_pane, text) => { sent.push(text); }, handle: async () => {} }, '/work/shop');
+  await f.started[0]!.deliver({ kind: 'text', from: { channel: 'telegram', userId: '9', chatId: '9', name: '@me' }, text: secret });
+  assert.deepEqual(sent, [secret], 'the paired phone reaches the workspace');
+  f.started[0]!.fail(new TelegramError(401, 'Telegram getUpdates: Unauthorized'));
+  await tick();
+  assert.equal(f.control.running, false);
+  assert.match((await f.control.sheet()).status, /rejected the bot token/);
+  await f.control.unpair();
+  assert.equal(f.state.data.global.remotePairing, undefined);
+  const log = (await readFile(join(f.userData, 'remote.log'), 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { event: string });
+  // Independent appendFile operations can finish in a different order; verify every event exactly once.
+  assert.deepEqual(log.map(entry => entry.event).sort(), ['pairing', 'paired', 'request', 'unpaired'].sort());
+  assert.equal((log.find(entry => entry.event === 'request') as { length?: number } | undefined)?.length, secret.length, 'requests are logged by length');
+  const raw = await readFile(join(f.userData, 'remote.log'), 'utf8');
+  assert.ok(!raw.includes(sheet.code!) && !raw.includes(secret) && !raw.includes('Deploy'), 'the audit log has metadata only');
+});
+
+test('offsets survive restarts of the same bot and reset when the bot token changes', async () => {
+  const f = await fixture();
+  await f.settings.update('remoteEnabled', true);
+  await f.control.saveToken('one:token');
+  f.started[0]!.offset.set(1234);
+  f.control.stop(); await f.control.refresh();
+  assert.equal(f.started[1]!.offset.get(), 1234);
+  await f.control.saveToken('two:token');
+  assert.equal(f.started[2]!.offset.get(), undefined);
+  assert.ok(!JSON.stringify(f.state.data).includes('two:token'));
+  f.control.stop();
+});
+
+test('unpairing stops polling, invalidates old inbound callbacks and cancels an unused code', async () => {
+  const f = await fixture({ [TELEGRAM_TOKEN_ENV]: 'env:token' });
+  await f.control.pair();
+  const code = (await f.control.sheet()).code!;
+  await f.control.unpair();
+  assert.equal(f.control.running, false);
+  assert.equal(f.control.enabled, false);
+  assert.ok(f.started[0]!.signal.aborted);
+  await f.started[0]!.deliver({ kind: 'command', from: { channel: 'telegram', userId: '9', chatId: '9' }, name: 'start', args: code });
+  assert.equal(f.control.bridge.pairing, undefined);
+  assert.equal(f.control.bridge.pairingCode, undefined);
+  const none = await fixture();
+  await assert.rejects(none.control.pair(), /Save a Telegram bot token/);
+  assert.equal(none.control.enabled, false);
+});
+
+test('the indicator turns red while Telegram cannot be reached, green when it answers again, and ignores a stopped poller', async () => {
+  const f = await fixture();
+  let changes = 0;
+  const reports: ((online: boolean) => void)[] = [];
+  // getMe never answers here, so only the polling loop reports the connection.
+  const control = new RemoteControl({ settings: f.settings, secrets: { get: async () => '123:abc', store: async () => {}, delete: async () => {}, onDidChange: () => ({ dispose() {} }) },
+    state: f.state, userData: f.userData, env: {}, changed: () => { changes++; },
+    adapter: (_token, _offset, health) => ({ channel: 'telegram', capabilities: TELEGRAM_CAPABILITIES, send: async () => {}, call: () => new Promise<never>(() => {}),
+      start: (_deliver, signal) => new Promise<void>(resolve => { reports.push(health); signal.addEventListener('abort', () => resolve(), { once: true }); }) }) });
+  await f.settings.update('remoteEnabled', true); await control.refresh();
+  assert.deepEqual([control.connected, (await control.sheet()).status], [false, 'Connecting…'], 'unknown until Telegram answers');
+  reports[0]!(true);
+  assert.deepEqual([control.connected, (await control.sheet()).status], [true, 'Connected.']);
+  const before = changes;
+  reports[0]!(true);
+  assert.equal(changes, before, 'only changes are announced');
+  reports[0]!(false);
+  assert.deepEqual(await control.sheet(), { token: 'saved', on: true, connected: false, status: 'Cannot reach Telegram; retrying.' });
+  assert.equal(changes, before + 1);
+  await f.settings.update('remoteEnabled', false); await control.refresh();
+  reports[0]!(true);
+  assert.deepEqual([control.connected, (await control.sheet()).on], [false, false], 'a stopped poller cannot turn the indicator green');
+});
+
+test('a late getMe response cannot turn an offline poller green', async () => {
+  const f = await fixture();
+  let health!: (online: boolean) => void;
+  let identify!: (value: { username: string }) => void;
+  const control = new RemoteControl({ settings: f.settings, secrets: { get: async () => 'token', store: async () => {}, delete: async () => {}, onDidChange: () => ({ dispose() {} }) },
+    state: f.state, userData: f.userData, env: {}, changed() {},
+    adapter: (_token, _offset, report) => ({ channel: 'telegram', capabilities: TELEGRAM_CAPABILITIES, send: async () => {},
+      call: <T>() => new Promise<T>(resolve => { identify = value => resolve(value as T); }),
+      start: (_deliver, signal) => new Promise<void>(resolve => { health = report; signal.addEventListener('abort', () => resolve(), { once: true }); }) }) });
+  await f.settings.update('remoteEnabled', true); await control.refresh();
+  health(false); identify({ username: 'bot' }); await tick();
+  assert.equal(control.connected, false);
+  assert.match((await control.sheet()).status, /Cannot reach Telegram/);
+  control.stop();
+});
+
+test('the desktop network transport reaches polling and is cancelled when Remote stops', async () => {
+  const f = await fixture();
+  const methods: string[] = [];
+  let polling!: AbortSignal;
+  const control = new RemoteControl({ settings: f.settings, secrets: { get: async () => 'token', store: async () => {}, delete: async () => {}, onDidChange: () => ({ dispose() {} }) },
+    state: f.state, userData: f.userData, env: {}, changed() {},
+    fetch: (async (url: string | URL, options?: RequestInit) => {
+      const method = String(url).split('/').at(-1)!; methods.push(method);
+      if (method === 'getUpdates') {
+        polling = options!.signal!;
+        return new Promise<Response>((_resolve, reject) => polling.addEventListener('abort', () => reject(polling.reason), { once: true }));
+      }
+      return new Response(JSON.stringify({ ok: true, result: method === 'getMe' ? { username: 'bot' } : true }));
+    }) as typeof fetch });
+  await f.settings.update('remoteEnabled', true); await control.refresh(); await tick();
+  assert.ok(methods.includes('getMe') && methods.includes('deleteWebhook') && methods.includes('getUpdates'));
+  control.stop();
+  assert.equal(polling.aborted, true);
+});
+
+test('Telegram routines use approved folders, route approvals to their own session, and stop on unpairing', async () => {
+  const f = await fixture();
+  const phone = { channel: 'telegram' as const, userId: '42', chatId: '42' };
+  f.state.data.global.remotePairing = { userId: '42', chatId: '42', pairedAt: 0 };
+  f.stored.set(TELEGRAM_TOKEN_KEY, 'saved-token');
+  const messages: import('./types.js').Outbound[] = [];
+  let deliver!: (event: Inbound) => Promise<void> | void;
+  let finish!: (text: string) => void;
+  const answers: unknown[] = [];
+  let selectedMode = '';
+  const control = new RemoteControl({ settings: f.settings, secrets: f.secrets, state: f.state, userData: f.userData, env: {}, changed() {}, openRepository: () => {},
+    adapter: () => ({ channel: 'telegram', capabilities: TELEGRAM_CAPABILITIES,
+      call: async <T>() => ({ username: 'bot' }) as T,
+      send: async (_to, message) => { messages.push(message); },
+      start: (receive, signal) => new Promise<void>(resolve => { deliver = receive; signal.addEventListener('abort', () => resolve(), { once: true }); }),
+    }),
+    routineSession: task => {
+      selectedMode = task.mode;
+      const listeners = new Set<(event: import('../turns.js').TurnEvent) => void>();
+      const turn = { paneId: `r-${task.id}`, userId: 'request', text: task.prompt, via: 'telegram', title: task.name, startedAt: 0 };
+      const emit = (event: import('../turns.js').TurnEvent) => { for (const listener of listeners) listener(event); };
+      return {
+        workspace: { chats: () => [{ id: turn.paneId, title: task.name, busy: true, waiting: true, queued: 0 }], create: () => turn.paneId,
+          send: async () => {}, handle: async (_id, message) => {
+            if (message.type === 'answer') {
+              answers.push(message.answer); emit({ type: 'askResolved', turn, id: 'permission', state: 'answered', answer: message.answer });
+              emit({ type: 'finished', turn, outcome: 'done', replies: ['Updates checked.'] }); finish('Updates checked.');
+            }
+          } },
+        observe(listener) { listeners.add(listener); return { dispose: () => { listeners.delete(listener); } }; },
+        run: async () => { emit({ type: 'started', turn }); emit({ type: 'ask', turn, id: 'permission', ask: { kind: 'permission', title: 'Inspect repository', canAlways: true } }); return new Promise<string>(resolve => { finish = resolve; }); },
+        dispose() {},
+      };
+    },
+  });
+  control.attach(undefined, f.userData); await control.allowCurrentFolder();
+  const repository = control.repositories.list()[0]!;
+  await f.settings.update('remoteEnabled', true); await control.refresh(); await tick();
+  await deliver({ kind: 'command', from: phone, name: 'routine', args: `create hourly 1h ${repository.name} -- Check repository updates without changing files.` });
+  assert.equal(control.routines.list().length, 1);
+  await control.routines.configure('hourly', { mode: 'auto' });
+  const work = control.routines.tick(); await tick();
+  assert.equal(selectedMode, 'ask', 'the current desktop ceiling still applies to saved routine definitions');
+  const ask = messages.find(message => message.kind === 'ask') as Extract<import('./types.js').Outbound, { kind: 'ask' }>;
+  assert.ok(ask); assert.deepEqual(ask.choices.map(choice => choice.label), ['Allow', 'Deny']);
+  await deliver({ kind: 'choice', from: { ...phone, userId: '7', chatId: '7' }, token: ask.choices[0]!.token, id: 'stranger' });
+  assert.equal(answers.length, 0);
+  await deliver({ kind: 'choice', from: phone, token: ask.choices[0]!.token, id: 'owner' }); await work;
+  assert.deepEqual(answers, [{ kind: 'permission', decision: 'allow' }]);
+  assert.ok(messages.some(message => message.kind === 'text' && /Routine hourly.*Updates checked/s.test(message.text)));
+  assert.ok(messages.some(message => message.kind === 'resolve'), 'routine buttons are resolved before the session is disposed');
+  await control.unpair();
+  assert.equal(control.routines.list().length, 0); assert.equal(control.running, false);
+  const saved = f.state.data.global.remoteRoutines as { enabled: boolean }[];
+  assert.equal(saved[0]!.enabled, false, 'unpairing persists paused schedules');
+});

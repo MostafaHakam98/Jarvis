@@ -1,0 +1,263 @@
+// Production workspace + chat bundles, with a simulated host. Run after npm run build.
+import { chromium } from 'playwright-core';
+import assert from 'node:assert/strict';
+import { mkdir, readFile } from 'node:fs/promises';
+import { renderWorkspace } from '../apps/vscode/src/view.js';
+
+const origin = 'http://jarvis-workspace.test';
+const browser = await chromium.launch({ executablePath: process.env.JARVIS_CHROME_PATH ?? process.env.SAYCRAFT_CHROME_PATH ?? '/usr/bin/google-chrome', headless: true });
+await mkdir('.tmp/ui', { recursive: true });
+try {
+  for (const app of ['vscode', 'desktop'] as const) for (const theme of ['dark', 'light'] as const) {
+    const page = await browser.newPage({ viewport: { width: 1100, height: 900 }, colorScheme: theme });
+    const errors: string[] = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    await page.route(`${origin}/**`, async route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === '/') return route.fulfill({ contentType: 'text/html', body: renderWorkspace({ nonce: 'testnonce', cspSource: origin, script: `${origin}/webview.js`, style: `${origin}/style.css`, app }) });
+      return route.fulfill({ contentType: path.endsWith('.js') ? 'text/javascript' : 'text/css', body: await readFile(`apps/vscode/dist/${path.slice(1)}`, 'utf8') });
+    });
+    await page.addInitScript(`
+      if (window === window.top) {
+        window.posted = []; window.chatStates = {}; window.ids = ['main']; window.active = 'main'; window.split = false;
+        window.emit = message => window.postMessage(message, '*');
+        window.layout = () => window.emit({ type: 'workspace', chats: window.ids.map(id => ({ id, title: id === 'main' ? 'First chat' : 'Second chat', busy: true, waiting: false })), active: window.active, split: window.split });
+        window.state = id => window.chatStates[id] ??= { workspace: 'fixture', agents: { gemini: { ready: true }, claude: { ready: true }, codex: { ready: true } }, chat: { agent: 'claude', mode: 'ask', busy: false, attachments: [] }, autoSend: true, refine: { mode: 'auto', by: 'Claude' }, voice: { phase: 'idle', hasKey: false, stopsOnSilence: true },
+          composer: { loading: false, catalogs: { gemini: { models: [], skills: [], providers: [] }, claude: { models: [{ id: 'sonnet', label: 'Sonnet', efforts: [] }, { id: 'opus', label: 'Opus', efforts: [] }], skills: [], providers: [] }, codex: { models: [{ id: 'codex-test', label: 'Codex test model', efforts: [] }], skills: [], providers: [] } }, execution: { gemini: { model: '', provider: '' }, claude: { model: '', provider: '' }, codex: { model: '', provider: '' } }, enhance: { agent: 'claude', model: '', provider: '' } } };
+        window.acquireVsCodeApi = () => ({ getState: () => JSON.parse(localStorage.getItem('workspaceTest') || 'null'), setState: state => localStorage.setItem('workspaceTest', JSON.stringify(state)), postMessage: message => {
+          window.posted.push(message);
+          if (message.type === 'workspaceReady') window.layout();
+          if (message.type === 'createChat') { window.ids.push('second'); window.active = 'second'; window.layout(); }
+          if (message.type === 'activateChat') { window.active = message.id; window.layout(); }
+          if (message.type === 'chatLayout') { window.split = message.split; window.layout(); }
+          if (message.type === 'closeChat' && window.ids.length > 1) { window.ids = window.ids.filter(id => id !== message.id); window.active = window.ids[0]; window.layout(); }
+          if (message.type === 'pane') {
+            const id = message.id, action = message.message;
+            if (action.type === 'ready') window.emit({ type: 'pane', id, message: { type: 'view', state: window.state(id) } });
+            if (action.type === 'executionOptions') {
+              window.state(id).composer.execution[action.agent] = { model: action.model, provider: action.provider, effort: action.effort };
+              if (action.activate) window.state(id).chat.agent = action.agent;
+              window.emit({ type: 'pane', id, message: { type: 'view', state: window.state(id) } });
+            }
+            if (action.type === 'image') {
+              window.state(id).chat.attachments.push({ id: id + window.state(id).chat.attachments.length, label: action.name, preview: 'data:' + action.mimeType + ';base64,' + action.base64 });
+              window.emit({ type: 'pane', id, message: { type: 'view', state: window.state(id) } });
+            }
+          }
+        } });
+      }
+      document.addEventListener('DOMContentLoaded', () => {
+        document.body.classList.add('vscode-${theme}');
+        const style = document.documentElement.style;
+        style.setProperty('--vscode-foreground', '${theme === 'dark' ? '#cccccc' : '#333333'}');
+        style.setProperty('--vscode-sideBar-background', '${theme === 'dark' ? '#181818' : '#f8f8f8'}');
+        style.setProperty('--vscode-editorWidget-background', '${theme === 'dark' ? '#202020' : '#ffffff'}');
+        style.setProperty('--vscode-input-background', '${theme === 'dark' ? '#313131' : '#ffffff'}');
+        style.setProperty('--vscode-focusBorder', '#0078d4');
+      });
+    `);
+    await page.goto(origin);
+    const first = page.frameLocator('iframe[data-chat="main"]');
+    await first.locator('#input').fill('Draft for first chat');
+    await page.evaluate(() => {
+      const host = window as any;
+      host.state('main').chat.usage = { inputTokens: 1000, cache: { inputTokens: 1000, readTokens: 700, writeTokens: 150 } };
+      host.emit({ type: 'pane', id: 'main', message: { type: 'view', state: host.state('main') } });
+    });
+    await first.locator('.cacheStat').waitFor();
+    assert.equal((await first.locator('.cacheStat').innerText()).replace(/\s+/g, ' '), 'Cache: 70% reused');
+    await first.locator('#input').evaluate(node => {
+      const data = new DataTransfer();
+      const pixel = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jXWQAAAAASUVORK5CYII='), char => char.charCodeAt(0));
+      for (let i = 0; i < 2; i++) data.items.add(new File([pixel], 'image.png', { type: 'image/png' }));
+      node.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    });
+    await first.locator('#attachments img').nth(1).waitFor();
+    await page.waitForFunction(() => [...document.querySelector('iframe')!.contentDocument!.querySelectorAll('img')].every(image => image.naturalWidth > 0));
+    assert.equal(await first.locator('body').evaluate(node => getComputedStyle(node).color), theme === 'dark' ? 'rgb(204, 204, 204)' : 'rgb(51, 51, 51)');
+    assert.equal(await page.isVisible('#remoteIndicator'), false, 'no phone remote indicator until the desktop reports one');
+    {
+      await page.click('#connectSession');
+      assert.deepEqual(await page.evaluate('window.posted.at(-1)'), { type: 'connectSession', channel: 'telegram', paneId: 'main' });
+      await page.click('#connections');
+      assert.deepEqual(await page.evaluate('window.posted.at(-1)'), { type: 'connections' });
+      const remote = (on: boolean, connected: boolean) => page.evaluate(([on, connected]) => window.postMessage({ type: 'remoteStatus', remote: { token: 'saved', on, connected, paired: 'Mostafa', sessionId: 'main', status: connected ? 'Connected as @fixture_bot.' : 'Cannot reach Telegram; retrying.' } }, '*'), [on, connected] as const);
+      await remote(true, true);
+      await page.locator('#remoteIndicator.tone-green').waitFor();
+      assert.equal(await page.locator('#connectSession .connectionButtonLabel').innerText(), 'Telegram');
+      assert.equal(await page.locator('#connectSession').getAttribute('aria-label'), 'Telegram connected to this chat');
+      const pill = await page.locator('#connectSession').boundingBox();
+      assert.ok(pill!.width < 105 && pill!.height <= 28, 'Telegram stays compact while connected');
+      await page.evaluate(() => (window as any).emit({ type: 'connectionsForm', remote: { token: 'saved', on: true, connected: true, paired: 'Fixture', status: 'Connected.' } }));
+      await first.locator('#sheetTitle', { hasText: 'Connections' }).waitFor();
+      assert.match(await first.locator('.sheet').innerText(), /WhatsApp and the Jarvis app are not available yet/);
+      await first.locator('#remoteSetting button:has-text("Disconnect")').click();
+      assert.equal(await page.evaluate('window.posted.at(-1).message.type'), 'remoteDisconnect');
+      await first.locator('.sheetHead button').click();
+      assert.equal(await page.locator('#remoteIndicator').getAttribute('aria-label'), 'Telegram online');
+      assert.match((await page.getAttribute('#remoteIndicator', 'title'))!, /Connected as @fixture_bot\. Paired with Mostafa\./);
+      await page.locator('.chatWorkspaceBar').screenshot({ path: `.tmp/ui/workspace-${app}-${theme}-telegram-connected.png` });
+      await remote(true, false);
+      await page.locator('#remoteIndicator.tone-red').waitFor();
+      assert.equal(await page.locator('#remoteIndicator').getAttribute('aria-label'), 'Telegram offline');
+      await page.locator('.chatWorkspaceBar').screenshot({ path: `.tmp/ui/workspace-${app}-${theme}-telegram-offline.png` });
+      await remote(false, false);
+      await page.locator('#remoteIndicator').waitFor({ state: 'hidden' });
+    }
+    await page.evaluate(() => { (window as any).split = true; (window as any).layout(); });
+    await page.waitForFunction(() => document.getElementById('splitChats')!.getAttribute('aria-pressed') === 'false');
+    assert.equal(await page.isDisabled('#splitChats'), true, 'one chat has no split framing');
+    await page.evaluate(() => { (window as any).split = false; (window as any).layout(); });
+    assert.equal(await page.locator('.chatPanes.split').count(), 0);
+    await page.setViewportSize({ width: 650, height: 900 });
+    assert.ok((await page.locator('.chatWorkspaceBar').boundingBox())!.height < 55, 'the screenshot-sized panel keeps a single toolbar row');
+    if (app === 'vscode') assert.ok((await first.locator('.meta').boundingBox())!.height <= 40, 'account and short usage details share one compact row');
+    await page.screenshot({ path: `.tmp/ui/workspace-${app}-${theme}-650.png` });
+    await page.setViewportSize({ width: 1100, height: 900 });
+    await page.click('#addChat');
+    const second = page.frameLocator('iframe[data-chat="second"]');
+    await second.locator('#input').fill('Draft for second chat');
+    assert.equal(await second.locator('.cacheStat').count(), 0, 'a new pane does not inherit another chat’s cache usage');
+    assert.equal(await second.locator('#attachments img').count(), 0);
+    await second.locator('#runModelButton').press('Enter');
+    await second.locator('#optionModel').selectOption('sonnet'); await second.locator('#saveModelOptions').click();
+    await second.locator('#runModelLabel').filter({ hasText: 'Model: Sonnet' }).waitFor();
+    await page.selectOption('#chatSwitch', 'main');
+    assert.equal(await first.locator('#input').inputValue(), 'Draft for first chat');
+    assert.equal(await first.locator('#attachments img').count(), 2);
+    assert.equal(await first.locator('#runModelLabel').innerText(), 'Model: CLI default');
+    await first.locator('#runModelButton').click();
+    await first.locator('#optionModel').selectOption('opus'); await first.locator('#saveModelOptions').click();
+    await first.locator('#runModelLabel').filter({ hasText: 'Model: Opus' }).waitFor();
+    assert.equal(await second.locator('#runModelLabel').innerText(), 'Model: Sonnet', 'model selection is independent in each mounted chat');
+    assert.equal(await first.locator('#input').inputValue(), 'Draft for first chat');
+    await page.click('#splitChats');
+    await first.locator('#input').waitFor({ state: 'visible' }); await second.locator('#input').waitFor({ state: 'visible' });
+    assert.equal((await first.locator('.cacheStat').innerText()).replace(/\s+/g, ' '), 'Cache: 70% reused');
+    assert.equal(await second.locator('.cacheStat').count(), 0, 'split panes keep their cache usage independent');
+    const boxes = await page.locator('#chatPanes iframe').evaluateAll(nodes => nodes.map(node => ({ x: node.getBoundingClientRect().x, width: node.getBoundingClientRect().width })));
+    assert.ok(boxes[1]!.x > boxes[0]!.x + 300, 'wide workspace shows simultaneous side-by-side chats');
+    assert.ok(boxes[1]!.x - boxes[0]!.x - boxes[0]!.width >= 8, 'split panes have a breathing gutter');
+    assert.equal(await page.locator('#chatCount').innerText(), '2');
+    assert.equal(await first.locator('#log').evaluate(node => getComputedStyle(node).scrollbarWidth), 'thin');
+    assert.match(await first.locator('#log').evaluate(node => getComputedStyle(node).scrollbarColor), /(?:transparent|rgba\(0, 0, 0, 0\))$/, 'the scrollbar track remains transparent');
+    // Exercise layout motion synchronously, before a frame can complete the animation.
+    const switching = await page.evaluate(() => {
+      const target = document.querySelector('iframe[data-chat="main"]');
+      (window as any).stableFirstFrame = target;
+      document.getAnimations().forEach(animation => animation.finish());
+      const chats = (window as any).ids.map((id: string) => ({ id, title: id === 'main' ? 'First chat' : 'Second chat', busy: true, waiting: false }));
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'workspace', chats, active: 'second', split: false } }));
+      const animations = document.getAnimations();
+      animations.forEach(animation => { animation.pause(); animation.currentTime = 90; });
+      return animations.length;
+    });
+    assert.ok(switching > 0, 'layout changes animate live panes without replacing them');
+    await page.screenshot({ path: `.tmp/ui/workspace-${app}-${theme}-transition.png` });
+    await page.evaluate(() => { document.getAnimations().forEach(animation => animation.finish()); (window as any).layout(); });
+    await first.locator('#input').waitFor({ state: 'visible' });
+    assert.ok(await page.evaluate(() => (window as any).stableFirstFrame === document.querySelector('iframe[data-chat="main"]')), 'layout animation preserves the mounted chat');
+    await page.evaluate(() => {
+      for (const id of ['main', 'second']) {
+        const state = (window as any).state(id); state.chat.busy = true;
+        state.chat.queue = [{ id: 'same-queue-id', text: `Update for ${id}`, mode: 'ask', attachments: [] }];
+        (window as any).emit({ type: 'pane', id, message: { type: 'view', state } });
+      }
+    });
+    await first.locator('.queueNow').click();
+    await page.waitForFunction(() => (window as any).posted.some((message: any) => message.type === 'pane' && message.id === 'main' && message.message.type === 'forceQueued' && message.message.id === 'same-queue-id'));
+    assert.equal(await second.locator('#queueItems li').count(), 1);
+    assert.match(await second.locator('#queueItems').innerText(), /Update for second/);
+    await page.evaluate(() => {
+      const state = (window as any).state('main'); state.chat.queue = [];
+      (window as any).emit({ type: 'pane', id: 'main', message: { type: 'view', state } });
+    });
+    await first.locator('#queue').waitFor({ state: 'hidden' });
+    assert.equal(await second.locator('#queueItems li').count(), 1, 'acknowledging one forced message leaves the other queue intact');
+    const text = Array.from({ length: 80 }, (_, i) => `Paragraph ${i}: independent streaming content.`).join('\n\n');
+    for (const id of ['main', 'second']) await page.evaluate(({ id, text }) => (window as any).emit({ type: 'pane', id, message: { type: 'entries', entries: [
+      { kind: 'user', id: 'same-user-id', text: `Request for ${id}`, attachments: [] }, { kind: 'assistant', id: 'same-entry-id', text },
+    ] } }), { id, text });
+    await first.locator('#pinnedMessage').waitFor({ state: 'visible' });
+    await second.locator('#pinnedMessage').waitFor({ state: 'visible' });
+    assert.equal(await first.locator('#pinnedPreview').innerText(), 'Request for main');
+    assert.equal(await second.locator('#pinnedPreview').innerText(), 'Request for second');
+    await first.locator('#pinnedMessage').click();
+    await first.locator('#pinnedMessage').waitFor({ state: 'hidden' });
+    assert.ok(await second.locator('#log').evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight <= 2), 'pin navigation is scoped to one chat');
+    await first.locator('#latest').click();
+    await first.locator('#log').evaluate(node => { node.scrollTop -= 60; });
+    await first.locator('#latest').waitFor({ state: 'visible' });
+    const position = await first.locator('#log').evaluate(node => node.scrollTop);
+    for (let i = 0; i < 5; i++) for (const id of ['main', 'second']) await page.evaluate(id => (window as any).emit({ type: 'pane', id, message: { type: 'append', id: 'same-entry-id', delta: `\n\nOnly ${id}.` } }), id);
+    await second.locator('.assistant').filter({ hasText: 'Only second.' }).waitFor();
+    assert.equal(await first.locator('#log').evaluate(node => node.scrollTop), position, 'first scroll pause is independent');
+    assert.ok(await second.locator('#log').evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight <= 2), 'second chat still follows streaming');
+    assert.doesNotMatch(await second.locator('#entries').innerText(), /Only main/);
+    await second.locator('#input').click();
+    await page.waitForFunction(() => (document.getElementById('chatSwitch') as HTMLSelectElement).value === 'second');
+    await second.locator('#input').press('Enter');
+    await page.waitForFunction(() => (window as any).posted.some((message: any) => message.type === 'pane' && message.id === 'second' && message.message.type === 'send'));
+    assert.equal(await first.locator('#input').inputValue(), 'Draft for first chat');
+    assert.equal(await first.locator('#attachments img').count(), 2);
+    assert.equal(await first.locator('#runModelLabel').innerText(), 'Model: Opus');
+    assert.equal(await second.locator('#runModelLabel').innerText(), 'Model: Sonnet');
+    await page.screenshot({ path: `.tmp/ui/workspace-${app}-${theme}-split.png` });
+    await page.click('#splitChats'); await page.setViewportSize({ width: 280, height: 760 });
+    await page.selectOption('#chatSwitch', 'main');
+    assert.equal(await first.locator('#input').inputValue(), 'Draft for first chat');
+    assert.equal(await second.locator('#input').isVisible(), false);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    const narrowPosition = await first.locator('#log').evaluate(node => node.scrollTop);
+    await first.locator('#runModelButton').click();
+    assert.equal(await first.locator('#optionModel').inputValue(), 'opus');
+    assert.ok(await first.locator('.sheet').evaluate(node => node.getBoundingClientRect().right <= innerWidth), 'the model picker fits a narrow chat pane');
+    await page.screenshot({ path: `.tmp/ui/workspace-${app}-${theme}-narrow-models.png`, animations: 'disabled' });
+    await first.locator('#optionModel').press('Escape');
+    await first.locator('#modal').waitFor({ state: 'hidden' });
+    assert.equal(await first.locator('#log').evaluate(node => node.scrollTop), narrowPosition, 'opening the model picker preserves the paused transcript');
+    await page.selectOption('#chatSwitch', 'second'); await page.selectOption('#chatSwitch', 'main');
+    assert.equal(await first.locator('#log').evaluate(node => node.scrollTop), narrowPosition, 'switching keeps the reading position');
+    await page.selectOption('#chatSwitch', 'second');
+    await page.evaluate(() => (window as any).emit({ type: 'pane', id: 'main', message: { type: 'append', id: 'same-entry-id', delta: '\n\nGenerated while hidden.' } }));
+    await page.selectOption('#chatSwitch', 'main');
+    await first.locator('.assistant').filter({ hasText: 'Generated while hidden.' }).waitFor();
+    assert.equal(await first.locator('#log').evaluate(node => node.scrollTop), narrowPosition, 'a hidden streaming chat keeps its paused scroll position');
+    await page.screenshot({ path: `.tmp/ui/workspace-${app}-${theme}-narrow-switch.png`, animations: 'disabled' });
+    await page.click('#splitChats');
+    await second.locator('#input').waitFor({ state: 'visible' });
+    await page.waitForFunction(() => document.getAnimations().length === 0);
+    const stacked = await page.locator('#chatPanes iframe').evaluateAll(nodes => nodes.map(node => ({ x: node.getBoundingClientRect().x, y: node.getBoundingClientRect().y, height: node.getBoundingClientRect().height })));
+    assert.ok(stacked[1]!.y >= stacked[0]!.y + stacked[0]!.height + 8, 'narrow split panes stack with a clear gutter');
+    assert.equal(stacked[0]!.x, stacked[1]!.x);
+    assert.ok(await first.locator('body').evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'narrow pane controls wrap without horizontal overflow');
+    await page.screenshot({ path: `.tmp/ui/workspace-${app}-${theme}-narrow-split.png`, animations: 'disabled' });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.waitForFunction(() => document.getAnimations().length === 0);
+    await page.click('#splitChats');
+    await page.waitForFunction(() => document.getElementById('splitChats')!.getAttribute('aria-pressed') === 'false');
+    await page.selectOption('#chatSwitch', 'second');
+    await page.waitForFunction(() => document.querySelector('iframe[data-chat="second"]')?.classList.contains('active'));
+    assert.equal(await page.evaluate(() => document.getAnimations().length), 0, 'reduced motion keeps switching immediate');
+    await page.focus('#splitChats'); await page.press('#splitChats', 'Space');
+    await page.waitForFunction(() => document.getElementById('splitChats')!.getAttribute('aria-pressed') === 'true');
+    await first.locator('#input').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#splitChats').getAttribute('aria-pressed'), 'true', 'Split stays keyboard accessible');
+    await page.focus('#closeChat'); await page.press('#closeChat', 'Enter');
+    await page.locator('iframe[data-chat="second"]').waitFor({ state: 'detached' });
+    assert.equal(await first.locator('#input').inputValue(), 'Draft for first chat', 'closing a pane preserves the remaining chat');
+    assert.equal(await page.locator('#chatCount').innerText(), '1');
+    assert.ok(await page.locator('#closeChat').isDisabled());
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.evaluate(() => (window as any).emit({ type: 'pane', id: 'main', message: { type: 'entry', entry: { kind: 'assistant', id: 'link', text: '[Docs](https://example.com/jarvis-docs)' } } }));
+    await first.locator('a').click();
+    await page.waitForFunction(() => (window as any).posted.some((message: any) => message.type === 'pane' && message.id === 'main' && message.message.type === 'openExternal'));
+    assert.equal(await first.locator('body').evaluate(() => location.href), 'about:srcdoc', 'links open through the host rather than navigating a chat');
+    await page.reload();
+    assert.equal(await first.locator('#input').inputValue(), 'Draft for first chat', 'scoped drafts survive reload');
+    assert.deepEqual(errors, [], `${app}, ${theme}: no workspace or iframe errors`);
+    console.log(`PASS workspace ${app}, ${theme}: split, switching, images, streams, scroll, drafts and narrow panel`);
+    await page.close();
+  }
+} finally { await browser.close(); }
