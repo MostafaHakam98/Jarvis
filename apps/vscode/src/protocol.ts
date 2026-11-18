@@ -79,6 +79,7 @@ export const ClientMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('mode'), mode: z.enum(['ask', 'auto', 'full', 'plan']) }),
   z.object({ type: z.literal('refine'), mode: z.enum(['off', 'auto', 'review']) }),
   z.object({ type: z.literal('refreshCatalog') }),
+  z.object({ type: z.literal('subagents'), mode: z.enum(['auto', 'off']) }),
   z.object({ type: z.literal('executionOptions'), activate: z.boolean().optional(), agent: z.enum(['claude', 'codex', 'gemini']), model: z.string().max(200), provider: z.string().max(200), effort: z.enum(['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']) }),
   z.object({ type: z.literal('enhancerOptions'), agent: z.enum(['claude', 'codex', 'gemini', 'same']), model: z.string().max(200), provider: z.string().max(200) }),
   z.object({ type: z.literal('pickConversation') }),

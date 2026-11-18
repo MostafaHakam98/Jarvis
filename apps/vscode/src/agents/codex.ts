@@ -278,11 +278,12 @@ export class CodexAgent implements Agent {
     const policy = policies[input.mode];
     let threadId = input.conversationId;
     const configured = input.model ?? this.model();
-    const selection = JSON.stringify([configured, input.provider ?? '']);
+    const selection = JSON.stringify([configured, input.provider ?? '', input.subagents ?? 'auto']);
     if (threadId && this.loaded.has(threadId) && this.selections.get(threadId) !== selection) {
       await server.request('thread/unload', { threadId }, { signal }); this.loaded.delete(threadId);
     }
-    const options = { ...(configured ? { model: configured } : {}), ...(input.provider ? { modelProvider: input.provider } : {}) };
+    const options = { ...(configured ? { model: configured } : {}), ...(input.provider ? { modelProvider: input.provider } : {}),
+      ...(input.subagents ? { config: { 'features.multi_agent': input.subagents !== 'off' } } : {}) };
     if (!threadId || !this.loaded.has(threadId)) {
       const opened = threadId
         ? await server.request<Json>('thread/resume', { threadId, cwd: input.cwd, approvalPolicy: policy.approvalPolicy, sandbox: policy.sandbox, excludeTurns: true, ...options }, { signal })
@@ -299,25 +300,60 @@ export class CodexAgent implements Agent {
     let turnId: string | undefined;
     let failure: Json | undefined;
     let ended = false;
+    const workers = new Map<string, Extract<AgentEvent, { type: 'worker' }>>();
+    const updateWorker = (id: string, update: Partial<Extract<AgentEvent, { type: 'worker' }>>) => {
+      const worker: Extract<AgentEvent, { type: 'worker' }> = { type: 'worker', id, label: 'Subagent', status: 'running', ...workers.get(id), ...update };
+      workers.set(id, worker); hooks.emit(worker);
+    };
     let off = () => {};
     const finished = new Promise<void>((resolve, reject) => {
       off = server.on((method, params) => {
         if (method === '$exit') { reject(new ActionFailure(String(params.message))); return; }
         if (method === 'account/rateLimits/updated') { hooks.emit({ type: 'usage', usage: codexUsage(params.rateLimits ?? {}) }); return; }
-        if (params.threadId !== threadId) return;
+        if (method === 'thread/started') {
+          const child = params.thread;
+          if (child?.parentThreadId === threadId || workers.has(child?.parentThreadId)) updateWorker(child.id, {
+            label: child.agentNickname || child.agentRole || 'Subagent', ...(child.parentThreadId !== threadId ? { parentId: child.parentThreadId } : {}) });
+          return;
+        }
+        const workerId = workers.has(params.threadId) ? String(params.threadId) : undefined;
+        if (params.threadId !== threadId && !workerId) return;
+        const emit = (event: AgentEvent) => hooks.emit(workerId ? { ...event, workerId } : event);
+        if ((method === 'item/started' || method === 'item/completed') && params.item?.type === 'collabAgentToolCall') {
+          const item = params.item;
+          for (const id of item.receiverThreadIds ?? []) {
+            if (item.tool !== 'spawnAgent' && !workers.has(id)) continue;
+            const state = item.agentsStates?.[id];
+            const status = state?.status;
+            updateWorker(id, { ...(item.tool === 'spawnAgent' ? { label: clip(String(item.prompt || 'Subagent').split('\n')[0]!, 80),
+              ...(workerId ? { parentId: workerId } : {}), ...(item.prompt ? { prompt: String(item.prompt) } : {}) } : {}),
+              status: status === 'completed' ? 'done' : status === 'errored' || status === 'notFound' ? 'error'
+                : status === 'shutdown' || status === 'interrupted' ? 'stopped' : 'running',
+              ...(state?.message ? { result: clip(String(state.message), 6000) } : {}) });
+          }
+          return;
+        }
+        if (workerId && method === 'turn/completed') {
+          updateWorker(workerId, { status: params.turn?.status === 'failed' ? 'error' : params.turn?.status === 'interrupted' ? 'stopped' : 'done' }); return;
+        }
+        if (workerId && method === 'thread/tokenUsage/updated') return;
         if (method === 'thread/tokenUsage/updated') {
           const { total, last, modelContextWindow } = params.tokenUsage ?? {};
           if (total) hooks.emit({ type: 'usage', usage: { inputTokens: total.inputTokens, outputTokens: total.outputTokens,
             cache: promptCache(total.inputTokens, total.cachedInputTokens, total.cacheWriteInputTokens),
             ...(modelContextWindow > 0 && last ? { contextPercent: Math.min(100, 100 * last.totalTokens / modelContextWindow) } : {}) } });
         }
-        if (method === 'turn/started') turnId = params.turn?.id;
-        else if (method === 'item/agentMessage/delta') hooks.emit({ type: 'text', id: params.itemId, delta: params.delta });
+        if (method === 'turn/started') { if (!workerId) turnId = params.turn?.id; }
+        else if (method === 'item/agentMessage/delta') emit({ type: 'text', id: params.itemId, delta: params.delta });
         else if (method === 'item/started' || method === 'item/completed') {
           if (params.item?.type === 'fileChange') fileChanges.set(params.item.id, params.item);
           const event = codexItemEvent(method === 'item/started' ? 'started' : 'completed', params.item ?? {}, input.cwd);
-          if (event) hooks.emit(event);
+          if (event) emit(event);
         } else if (method === 'error') {
+          if (workerId) {
+            if (!params.willRetry) updateWorker(workerId, { status: 'error', result: String(params.error?.message || 'Worker failed') });
+            return;
+          }
           if (params.willRetry) hooks.emit({ type: 'status', text: 'Reconnecting…' });
           else failure = params.error ?? {};
         } else if (method === 'turn/completed') {
@@ -330,7 +366,7 @@ export class CodexAgent implements Agent {
     });
     void finished.catch(() => {});
     const handler: CodexServer['handler'] = async (method, params) => {
-      if (params.threadId !== threadId) throw new Error('Unknown thread');
+      if (params.threadId !== threadId && !workers.has(params.threadId)) throw new Error('Unknown thread');
       if (method === 'item/commandExecution/requestApproval') {
         const command = tidyCommand(unwrapCommand(String(params.command ?? '')), input.cwd);
         return { decision: decision(await hooks.ask({ kind: 'permission', title: `Run ${command}`, ...(params.reason ? { detail: String(params.reason) } : {}), canAlways: true }, signal)) };

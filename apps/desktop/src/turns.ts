@@ -85,7 +85,7 @@ export class TurnWatcher {
       }
       return;
     }
-    if (entry.kind === 'assistant' && !entry.history) {
+    if (entry.kind === 'assistant' && !entry.history && !entry.workerId) {
       if (pane.turn && (live || pane.replies.has(entry.id))) pane.replies.set(entry.id, entry.text);
       return;
     }

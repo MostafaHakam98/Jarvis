@@ -118,3 +118,16 @@ test('usage limits finish as failed, notify with the limit and keep the request 
   assert.equal(chat.state.queuePaused, true);
   chat.dispose();
 });
+
+test('worker transcripts stay out of phone replies and desktop completion notifications', async () => {
+  const { chat, events } = watched(async hooks => {
+    hooks.emit({ type: 'worker', id: 'worker', label: 'Review', status: 'running' });
+    hooks.emit({ type: 'text', id: 'reply', delta: 'Worker details', workerId: 'worker' });
+    hooks.emit({ type: 'text', id: 'reply', delta: ' appended', workerId: 'worker' });
+    hooks.emit({ type: 'textDone', id: 'reply', text: 'Main answer' });
+    hooks.emit({ type: 'done' });
+  });
+  await chat.send('Fix');
+  const finished = events.at(-1) as Extract<TurnEvent, { type: 'finished' }>;
+  assert.deepEqual(finished.replies, ['Main answer']);
+});

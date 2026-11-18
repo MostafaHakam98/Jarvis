@@ -1,4 +1,6 @@
 import { enhanceCodeBlocks } from './code-blocks.js';
+import { enhanceTables } from './table-columns.js';
+import { agentTree, visibleEntries } from './transcript-view.js';
 import { AGENT_IDS, AGENT_NAMES } from './agents/types.js';
 import { modelChoices, modelEfforts } from './composer-options.js';
 import { MicrophoneRecorder, captureErrorReason } from '@jarvis/audio';
@@ -14,12 +16,13 @@ import { Orb, type OrbState } from './orb.js';
 import { doing, summarize } from './activity.js';
 import { enter, exit, rows, visible } from './motion.js';
 
-type SavedView = { draft?: string; skill?: string; display?: { thinking: boolean; compact: boolean; follow: boolean; wide?: boolean } };
+type SavedView = { draft?: string; skill?: string; tableWidths?: Record<string, number[]>; display?: { thinking: boolean; compact: boolean; follow: boolean; wide?: boolean; finalOnly?: boolean } };
 declare function acquireVsCodeApi(): { postMessage(message: unknown): void; getState(): SavedView | undefined; setState(state: SavedView): void };
 const vscode = acquireVsCodeApi();
 const saved = vscode.getState();
-const display = { thinking: false, compact: false, follow: true, wide: true, ...saved?.display };
-const persist = () => vscode.setState({ draft: input.value, display, ...(selectedSkill ? { skill: selectedSkill } : {}) });
+const display = { thinking: false, compact: false, follow: true, wide: true, finalOnly: false, ...saved?.display };
+const tableWidths = saved?.tableWidths ?? {};
+const persist = () => vscode.setState({ draft: input.value, display, tableWidths, ...(selectedSkill ? { skill: selectedSkill } : {}) });
 const post = (message: ClientMessage | DesktopClientMessage) => vscode.postMessage(message);
 /** The desktop app: no editor around the view, so it brings its own folder button, picker and settings. */
 const desktop = document.body.dataset.app === 'desktop';
@@ -43,6 +46,10 @@ let skillIndex = 0;
 let slashDismissed = false;
 let matches: SkillChoice[] = [];
 let entries: Entry[] = [];
+let selectedWorker: string | undefined;
+let projectionKey = '';
+let treeKey = '';
+const workerStatus = (status: Extract<Entry, { kind: 'worker' }>['status']) => status === 'unknown' ? 'No live updates' : status;
 const nodes = new Map<string, HTMLElement>();
 const expanded = new Set<string>();
 const thinkingChoice = new Map<string, boolean>();
@@ -123,7 +130,7 @@ function listenAgain() {
 function speakFinished(includeLast: boolean) {
   let start = entries.length - 1;
   while (start >= 0 && entries[start]?.kind !== 'user') start--;
-  const replies = entries.slice(start + 1).filter((entry): entry is Extract<Entry, { kind: 'assistant' }> => entry.kind === 'assistant' && !spoken.has(entry.id));
+  const replies = entries.slice(start + 1).filter((entry): entry is Extract<Entry, { kind: 'assistant' }> => entry.kind === 'assistant' && !entry.workerId && !spoken.has(entry.id));
   for (const [index, reply] of replies.entries()) {
     if (!includeLast && index === replies.length - 1 && entries.at(-1)?.id === reply.id) break;
     spoken.add(reply.id);
@@ -131,7 +138,7 @@ function speakFinished(includeLast: boolean) {
   }
 }
 function voiceEntry(entry: Entry) {
-  if (!live) return;
+  if (!live || entry.workerId || entry.kind === 'worker') return;
   if (entry.kind === 'tool' && entry.status === 'running') {
     speakFinished(false);
     if (!talking && !sayQueue.length && Date.now() - lastSaid > QUIET_MS) say(progress(entry));
@@ -226,7 +233,7 @@ function finishMessageNavigation() {
 function scrollToSentMessage() {
   const entry = [...entries].reverse().find(entry => entry.kind === 'user');
   const node = entry && nodes.get(entry.id);
-  if (!entry || !node) return;
+  if (!entry || !node?.isConnected) return;
   cancelMessageNavigation(); followPaused = true;
   const target = Math.max(0, Math.min(log.scrollHeight - log.clientHeight, log.scrollTop + node.getBoundingClientRect().top - log.getBoundingClientRect().top - 16));
   messageNavigation = { id: entry.id, target };
@@ -274,7 +281,7 @@ function updateLatest() {
   $('latest').hidden = !entries.length || nearBottom();
   const entry = [...entries].reverse().find((entry): entry is Extract<Entry, { kind: 'user' }> => entry.kind === 'user');
   const original = entry && nodes.get(entry.id)?.querySelector<HTMLElement>('.msg.user');
-  const show = !!original && original.getBoundingClientRect().bottom <= log.getBoundingClientRect().top + 1;
+  const show = !!original?.isConnected && original.getBoundingClientRect().bottom <= log.getBoundingClientRect().top + 1;
   if (entry) {
     const text = [entry.text, ...entry.attachments].filter(Boolean).join(' · ').replace(/\s+/g, ' ').trim() || 'Message with attachments';
     const preview = text.length > 400 ? `${text.slice(0, 400)}…` : text;
@@ -415,6 +422,14 @@ function toggle(id: string, head: HTMLElement, body: HTMLElement) {
 }
 function renderEntry(entry: Entry): HTMLElement {
   switch (entry.kind) {
+    case 'worker': {
+      const node = element('section', 'workerDetail');
+      node.append(element('strong', '', escapeHtml(entry.label)), element('span', 'workerStatus', escapeHtml(workerStatus(entry.status))));
+      if (entry.prompt) node.append(element('p', 'workerPrompt', escapeHtml(entry.prompt)));
+      if (entry.result) node.append(element('div', 'markdown', renderMarkdown(entry.result)));
+      else node.append(element('p', 'workerHint', 'This view shows the activity reported by the provider. Some versions report only a task status and result.'));
+      return node;
+    }
     case 'user': {
       const wrap = element('div', `turn${entry.history ? ' history' : ''}`);
       wrap.tabIndex = -1; wrap.setAttribute('role', 'group'); wrap.setAttribute('aria-label', 'Your sent message');
@@ -450,6 +465,7 @@ function renderEntry(entry: Entry): HTMLElement {
       node.dir = 'auto';
       node.append(element('div', 'messageRole', 'Assistant'), element('div', 'markdown', renderMarkdown(entry.text)));
       enhanceCodeBlocks(node, text => post({ type: 'copy', text }));
+      enhanceTables(node, entry.id, tableWidths, persist);
       const listen = element('button', 'msgAction listen', `<span class="listenIcon" aria-hidden="true">${icon('speaker')}<span class="bars"><i></i><i></i><i></i></span></span><span class="listenLabel">Listen</span>`) as HTMLButtonElement;
       listen.dataset.entry = entry.id;
       listen.addEventListener('click', () => { void readAloud(entry.id); });
@@ -490,11 +506,45 @@ function upsert(entry: Entry) {
   const old = nodes.get(entry.id);
   if (old?.classList.contains('streaming')) node.classList.add('streaming');
   const focused = old === document.activeElement;
-  if (old) old.replaceWith(node); else { place(entry, node); enter(node); }
+  if (old?.isConnected) old.replaceWith(node);
   if (focused) node.focus({ preventScroll: true });
   nodes.set(entry.id, node);
   const group = node.closest<HTMLElement>('.activity');
   if (group) refreshGroup(group);
+  renderProjection();
+  if (!old && node.isConnected) enter(node);
+}
+function renderProjection() {
+  const shown = visibleEntries(entries, display.finalOnly, !!view?.chat.busy, selectedWorker);
+  const key = JSON.stringify(shown.map(entry => entry.id));
+  if (key === projectionKey) return;
+  projectionKey = key;
+  list.replaceChildren();
+  for (const entry of shown) { const node = nodes.get(entry.id); if (node) place(entry, node); }
+  list.querySelectorAll<HTMLElement>(':scope > .activity').forEach(refreshGroup);
+}
+function renderAgentViews() {
+  const tree = agentTree(entries);
+  if (selectedWorker && !tree.some(({ entry }) => entry.id === `worker:${selectedWorker}`)) selectedWorker = undefined;
+  $('agentMap').hidden = !tree.length;
+  const key = JSON.stringify([tree.map(({ entry, depth }) => [entry.id, entry.label, entry.status, depth]), selectedWorker]);
+  if (key === treeKey) return;
+  treeKey = key;
+  const active = tree.filter(({ entry }) => entry.status === 'running').length;
+  $('agentMapSummary').textContent = `Agents · ${tree.length} subagent${tree.length === 1 ? '' : 's'}${active ? ` · ${active} working` : ''}${selectedWorker ? ' · viewing subagent' : ''}`;
+  const nav = $('agentViews');
+  const focused = document.activeElement instanceof HTMLElement ? document.activeElement.dataset.worker : undefined;
+  nav.replaceChildren();
+  const add = (name: string, id?: string, depth = 0) => {
+    const button = element('button', 'agentView', escapeHtml(name));
+    button.dataset.worker = id ?? ''; button.style.marginInlineStart = `${Math.min(depth, 10) * 12}px`;
+    button.setAttribute('aria-pressed', String(selectedWorker === id));
+    button.addEventListener('click', () => keepBottom(() => { selectedWorker = id; renderView(); }));
+    nav.append(button);
+    if (focused === button.dataset.worker) button.focus({ preventScroll: true });
+  };
+  add('Main agent');
+  for (const { entry, depth } of tree) add(`${entry.label} · ${workerStatus(entry.status)}`, entry.id.slice('worker:'.length), depth);
 }
 function resetEntries(next: Entry[]) {
   cancelMessageNavigation();
@@ -508,8 +558,8 @@ function resetEntries(next: Entry[]) {
   const prepended = sameConversation && next.length > entries.length && next.at(-1)?.id === entries.at(-1)?.id;
   pendingText.clear();
   if (!sameConversation && !prepended) stopReading();
-  entries = [...next]; nodes.clear(); list.replaceChildren(); voiceAskKey = '';
-  if (!sameConversation && !prepended) { expanded.clear(); thinkingChoice.clear(); groupChoice.clear(); readingAnchor = undefined; }
+  entries = [...next]; nodes.clear(); list.replaceChildren(); voiceAskKey = ''; projectionKey = '';
+  if (!sameConversation && !prepended) { expanded.clear(); thinkingChoice.clear(); groupChoice.clear(); readingAnchor = undefined; selectedWorker = undefined; }
   for (const entry of entries) { const node = renderEntry(entry); node.dataset.scrollKey = entry.id; nodes.set(entry.id, node); place(entry, node); }
   renderView();
   if (!sameConversation && !prepended) followPaused = false;
@@ -592,6 +642,13 @@ function renderView() {
 function renderViewContent() {
   if (!view) return;
   const { chat, voice } = view;
+  renderAgentViews(); renderProjection();
+  const subagents = view.composer?.execution[chat.agent].subagents ?? 'auto';
+  $<HTMLButtonElement>('subagentsButton').disabled = chat.agent === 'gemini';
+  $('subagentsButton').setAttribute('aria-checked', String(subagents !== 'off'));
+  $('subagentsLabel').textContent = chat.agent === 'gemini' ? 'Subagents: Unavailable' : `Subagents: ${subagents === 'off' ? 'Off' : 'Automatic'}`;
+  $('subagentsHint').textContent = chat.agent === 'gemini' ? 'Gemini ACP does not expose subagent controls in Jarvis.'
+    : 'Automatic lets the provider decide; it may work alone. Changes apply to the next request.';
   document.body.dataset.tint = chat.agent;
   document.body.classList.toggle('compact', display.compact);
   document.body.classList.toggle('wide', display.wide);
@@ -678,6 +735,7 @@ function renderViewContent() {
   mic.title = recording ? 'Done talking' : transcribing ? 'Writing down what you said…' : speaking ? 'Interrupt and speak' : 'Speak in your language (Ctrl+Alt+Space)';
   mic.disabled = transcribing;
   input.placeholder = recording ? (voice.stopsOnSilence ? 'Listening… pause when you are done' : 'Listening… click the mic when you are done') : transcribing ? 'Writing down what you said…' : chat.busy ? 'Add a follow-up to the queue…' : `Ask ${label()}…`;
+  if (selectedWorker && !recording && !transcribing) input.placeholder = chat.busy ? 'Queue a follow-up for the main agent…' : `Ask main agent (${label()})…`;
   input.disabled = !hasFolder;
 
   const queued = chat.queue ?? [];
@@ -869,6 +927,9 @@ $('attach').addEventListener('click', event => { event.stopPropagation(); toggle
 $('modeButton').addEventListener('click', event => { event.stopPropagation(); toggleMenu(menus.mode); });
 $('refineButton').addEventListener('click', event => { event.stopPropagation(); toggleMenu(menus.refine); });
 $('optionsButton').addEventListener('click', event => { event.stopPropagation(); toggleMenu(menus.options, event.detail === 0); });
+$('subagentsButton').addEventListener('click', () => {
+  if (view) post({ type: 'subagents', mode: view.composer?.execution[view.chat.agent].subagents === 'off' ? 'auto' : 'off' });
+});
 menus.options.querySelectorAll<HTMLButtonElement>('[data-display]').forEach(button => button.addEventListener('click', () => keepBottom(() => {
   const key = button.dataset.display as keyof typeof display; display[key] = !display[key];
   if (key === 'thinking') { thinkingChoice.clear(); for (const entry of entries.filter(item => item.kind === 'thinking')) upsert(entry); }
@@ -1108,12 +1169,15 @@ let accountBrowser: HTMLButtonElement | undefined;
 let accountCancel: HTMLButtonElement | undefined;
 function paintAccounts() {
   if (!accountRows || !view) return;
+  const workRunning = view.chat.busy || !!view.chat.queue?.length && !view.chat.queuePaused;
   for (const [id, row] of accountRows) {
     const state = view.agents[id];
     row.status.textContent = accountState?.busy && accountState.agent === id ? (accountState.action === 'login' ? 'Waiting for sign-in…' : 'Signing out…')
       : state.ready ? state.connection || 'Connected' : state.problem || 'Not connected';
     row.status.classList.toggle('connected', state.ready);
-    row.login.disabled = row.logout.disabled = !!accountState?.busy || view.chat.busy || !!view.chat.queue?.length;
+    row.login.disabled = row.logout.disabled = !!accountState?.busy || workRunning;
+    row.login.title = row.logout.title = workRunning ? 'Stop active work before changing accounts.'
+      : accountState?.busy ? 'Finish or cancel the current account change first.' : '';
     row.logout.hidden = !state.ready;
     row.login.textContent = state.ready ? 'Sign in again' : 'Sign in';
   }

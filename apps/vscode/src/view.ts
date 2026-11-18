@@ -98,6 +98,7 @@ ${theme ? `<link rel="stylesheet" href="${theme}">` : ''}<link rel="stylesheet" 
     <button id="refreshConnection" class="icon small" title="Refresh connection and usage" aria-label="Refresh connection and usage">${icon('refresh')}</button>
   </div>
   <div class="chatViewport">
+  <details id="agentMap" class="agentMap" hidden><summary id="agentMapSummary">Agents</summary><nav id="agentViews" aria-label="Agent views"></nav></details>
   <button id="pinnedMessage" class="pinnedMessage" hidden aria-controls="entries" aria-label="Jump to your last sent message">
     <span class="pinnedLabel">Last sent</span><span id="pinnedPreview" class="pinnedPreview" dir="auto"></span>${icon('chevron')}
   </button>
@@ -181,8 +182,10 @@ ${theme ? `<link rel="stylesheet" href="${theme}">` : ''}<link rel="stylesheet" 
               ${optionItem('skillsButton', 'book', '<span id="skillsLabel">Skills</span>', 'Browse skills, or type / in the message box.', 'dialog')}
               ${optionItem('effortButton', 'bolt', '<span id="effortLabel">Effort: default</span>', 'How long the model thinks before answering.', 'dialog')}
               ${optionItem('enhancerModelButton', 'sparkle', 'Enhance model', '<span id="enhancerModelLabel">Who rewrites your prompt before sending.</span>', 'dialog')}
+              <button id="subagentsButton" role="menuitemcheckbox" aria-checked="true"><span class="menuText"><strong id="subagentsLabel">Subagents: Automatic</strong><small id="subagentsHint">Let the provider delegate when useful. Changes apply to the next request.</small></span><span class="menuCheck">${icon('check')}</span></button>
             </div>
             <div role="group" aria-labelledby="optionsDisplay"><span id="optionsDisplay" class="menuHeading">Display</span>
+              <button role="menuitemcheckbox" data-display="finalOnly"><span class="menuText"><strong>Final response only after completion</strong><small>Show live work, then keep the final reply. Turn off to see all work.</small></span><span class="menuCheck">${icon('check')}</span></button>
               <button role="menuitemcheckbox" data-display="thinking"><span class="menuText"><strong>Expand thinking by default</strong><small>Each thinking section can also be toggled separately.</small></span><span class="menuCheck">${icon('check')}</span></button>
               <button role="menuitemcheckbox" data-display="compact"><span class="menuText"><strong>Compact spacing</strong><small>Fit more of the conversation on screen.</small></span><span class="menuCheck">${icon('check')}</span></button>
               <button role="menuitemcheckbox" data-display="wide"><span class="menuText"><strong>Use full panel width</strong><small>Let replies grow as you resize. Turn off for a narrower reading width.</small></span><span class="menuCheck">${icon('check')}</span></button>

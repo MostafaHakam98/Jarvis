@@ -78,6 +78,70 @@ async function open(page: Page, theme: keyof typeof themes, app: 'vscode' | 'des
 const send = (page: Page, message: HostMessage | DesktopHostMessage) => page.evaluate(`new Promise(done => { window.addEventListener('message', () => requestAnimationFrame(() => requestAnimationFrame(done)), { once: true }); window.postMessage(${JSON.stringify(message)}, '*'); })`);
 const posted = (page: Page) => page.evaluate('window.posted') as Promise<{ type: string }[]>;
 
+async function chatViewChecks(page: Page, app: string, theme: string) {
+  await page.setViewportSize({ width: 650, height: 820 });
+  await send(page, { type: 'view', state: state({}, { busy: true }) });
+  const work: Entry[] = [
+    { kind: 'user', id: 'views-user', text: 'Review this change', attachments: [] },
+    { kind: 'assistant', id: 'views-progress', text: 'Checking the code.' },
+    { kind: 'thinking', id: 'views-thinking', text: 'Investigating' },
+    { kind: 'tool', id: 'views-tool', title: 'Run', detail: 'npm test', status: 'done', output: 'Passed' },
+    { kind: 'worker', id: 'worker:review', label: 'Reviewer', status: 'done', prompt: 'Review the code', result: 'Looks good' },
+    { kind: 'worker', id: 'worker:test', parentId: 'review', label: 'Tester', status: 'running', prompt: 'Run tests' },
+    { kind: 'assistant', id: 'worker-answer', workerId: 'test', text: 'Worker-only report' },
+    { kind: 'assistant', id: 'views-final', text: 'Fixed and verified.\n\n| Branch | Evidence |\n|---|---|\n| FT-long-branch-name-HA | Tests passed |' },
+  ];
+  await send(page, { type: 'entries', entries: work });
+  assert.equal(await page.getByText('Worker-only report', { exact: true }).count(), 0);
+  await page.locator('#agentMap summary').click();
+  await page.locator('[data-worker="test"]').click();
+  assert.equal(await page.getByText('Worker-only report', { exact: true }).count(), 1);
+  assert.equal(await page.getByText('Checking the code.', { exact: true }).count(), 0);
+  assert.equal(await page.locator('#pinnedMessage').isVisible(), false, 'worker views do not offer navigation to a hidden main-agent message');
+  assert.match(await page.locator('#input').getAttribute('placeholder') ?? '', /main agent/);
+  await page.screenshot({ path: `.tmp/ui/${app}-${theme}-agent-view.png`, animations: 'disabled' });
+  assert.ok(await page.locator('[data-worker="test"]').evaluate(node => parseFloat((node as HTMLElement).style.marginInlineStart) > 12));
+  await send(page, { type: 'entry', entry: { kind: 'ask', id: 'views-ask', state: 'pending', ask: { kind: 'permission', title: 'Run checks', canAlways: false } } });
+  assert.equal(await page.getByRole('button', { name: 'Allow', exact: true }).count(), 1, 'approval stays reachable from a worker view');
+  await page.locator('[data-worker=""]').click();
+  await send(page, { type: 'entry', entry: { kind: 'ask', id: 'views-ask', state: 'answered', answer: { kind: 'permission', decision: 'allow' }, ask: { kind: 'permission', title: 'Run checks', canAlways: false } } });
+  const column = page.getByRole('separator', { name: 'Resize Branch column' });
+  await column.focus(); await column.press('ArrowRight');
+  const initial = await page.locator('thead th').first().evaluate(node => node.getBoundingClientRect().width);
+  const bounds = (await column.boundingBox())!;
+  await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2); await page.mouse.down();
+  await page.mouse.move(bounds.x + bounds.width / 2 + 100, bounds.y + bounds.height / 2); await page.mouse.up();
+  const resized = await page.locator('thead th').first().evaluate(node => node.getBoundingClientRect().width);
+  assert.ok(resized >= initial + 90, 'table column grows with the pointer');
+  await send(page, { type: 'append', id: 'views-final', delta: '\nAll checks passed.' });
+  assert.ok(Math.abs(await page.locator('thead th').first().evaluate(node => node.getBoundingClientRect().width) - resized) < 2, 'streaming preserves resized columns');
+  await page.click('#optionsButton'); await page.click('#optionsMenu [data-display="finalOnly"]');
+  assert.equal(await page.locator('#entries .thinking').count(), 1, 'live work remains visible');
+  await send(page, { type: 'entry', entry: { kind: 'done', id: 'views-done', text: 'Done in 2s' } });
+  await send(page, { type: 'view', state: state() });
+  assert.equal(await page.locator('#entries .assistant').count(), 1);
+  assert.equal(await page.locator('#entries .thinking, #entries .activity, #entries .turnDone').count(), 0);
+  assert.match((await page.locator('#entries').innerText()), /Fixed and verified/);
+  await page.screenshot({ path: `.tmp/ui/${app}-${theme}-final-response.png`, animations: 'disabled' });
+  await page.reload();
+  await send(page, { type: 'view', state: state() });
+  await send(page, { type: 'entries', entries: [...work, { kind: 'done', id: 'views-done', text: 'Done' }] });
+  assert.equal(await page.locator('#entries .assistant').count(), 1, 'final-only preference survives reload');
+  assert.ok(Math.abs(await page.locator('thead th').first().evaluate(node => node.getBoundingClientRect().width) - resized) < 2, 'table widths survive reload');
+
+  await page.click('#optionsButton'); await page.click('#optionsMenu [data-display="finalOnly"]');
+  assert.equal(await page.locator('#entries .thinking').count(), 1, 'full work can be restored');
+  await page.click('#optionsButton'); await page.click('#subagentsButton');
+  assert.ok((await posted(page)).some(message => message.type === 'subagents'));
+  await send(page, { type: 'view', state: state({}, { agent: 'gemini' }) });
+  await page.click('#optionsButton');
+  assert.equal(await page.locator('#subagentsButton').isDisabled(), true);
+  assert.match(await page.locator('#subagentsHint').innerText(), /does not expose/);
+  await page.click('#optionsButton');
+  await send(page, { type: 'view', state: state() });
+  if (await page.locator('#agentMap').getAttribute('open') !== null) await page.locator('#agentMap summary').click();
+}
+
 async function remoteChecks(page: Page, theme: string) {
   await send(page, { type: 'view', state: state() });
   await send(page, { type: 'entries', entries: [{ kind: 'user', id: 'phone-user', text: 'Run the tests', attachments: [], via: 'telegram' }] });
@@ -241,6 +305,34 @@ async function accountChecks(page: Page, app: string, theme: string) {
   await page.click('[data-logout="codex"]');
   assert.deepEqual((await posted(page)).at(-1), { type: 'account', agent: 'codex', action: 'logout' });
   await send(page, { type: 'account', state: { agent: 'codex', action: 'logout', busy: false } });
+  // A recent sign-in must not lock the user out of switching away from an exhausted account.
+  const paused = { queuePaused: true, queueResumesAt: Date.now() + 3_600_000,
+    queue: [{ id: 'account-retry', text: 'Retry after switching accounts', mode: 'ask' as const, attachments: [] }] };
+  await send(page, { type: 'view', state: state({}, paused) });
+  await send(page, { type: 'account', state: { agent: 'claude', action: 'login', busy: false } });
+  for (const provider of ['claude', 'codex', 'gemini'] as const) {
+    assert.equal(await page.isDisabled(`[data-login="${provider}"]`), false, 'paused requests do not block signing in again');
+    assert.equal(await page.isDisabled(`[data-logout="${provider}"]`), false, 'sign-out is available immediately after sign-in');
+    await page.click(`[data-logout="${provider}"]`);
+    assert.deepEqual((await posted(page)).at(-1), { type: 'account', agent: provider, action: 'logout' });
+    await send(page, { type: 'account', state: { agent: provider, action: 'logout', busy: true } });
+    assert.equal(await page.isDisabled(`[data-login="${provider}"]`), true, 'concurrent account changes remain blocked');
+    await send(page, { type: 'account', state: { agent: provider, action: 'logout', busy: false } });
+    await send(page, { type: 'view', state: state({ agents: { ...state().agents, [provider]: { ready: false } } }, paused) });
+    assert.equal(await page.locator(`[data-logout="${provider}"]`).isVisible(), false);
+    await page.click(`[data-login="${provider}"]`);
+    assert.deepEqual((await posted(page)).at(-1), { type: 'account', agent: provider, action: 'login' });
+    await send(page, { type: 'account', state: { agent: provider, action: 'login', busy: false } });
+    await send(page, { type: 'view', state: state({}, paused) });
+    assert.equal(await page.isDisabled(`[data-logout="${provider}"]`), false);
+    assert.equal(await page.locator('#queueItems .queueItem').count(), 1, 'account changes keep the queued request');
+    assert.equal(await page.locator('#resumeQueue').isVisible(), true, 'retry waits for an explicit Resume');
+  }
+  await send(page, { type: 'view', state: state({}, { ...paused, queuePaused: false }) });
+  assert.equal(await page.isDisabled('[data-login="claude"]'), true, 'a running queue still blocks account changes');
+  await send(page, { type: 'view', state: state({}, { ...paused, busy: true }) });
+  assert.equal(await page.isDisabled('[data-logout="claude"]'), true, 'active work still blocks account changes');
+  await send(page, { type: 'view', state: state() });
   await page.setViewportSize({ width: 320, height: 720 });
   assert.ok(await page.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'accounts fit a narrow sidebar');
   await page.screenshot({ path: `.tmp/ui/${app}-${theme}-accounts-narrow.png` });
@@ -797,6 +889,12 @@ try {
       await page.close(); continue;
     }
     if (app === 'desktop' && !process.argv.includes('--accounts') && !process.argv.includes('--motion')) await remoteChecks(page, theme);
+    if (process.argv.includes('--chat-views')) {
+      await chatViewChecks(page, app, theme);
+      assert.deepEqual(errors, []);
+      console.log(`PASS chat views ${app}, ${theme}: worker tree, approval visibility, final response, column resizing and persistence`);
+      await page.close(); continue;
+    }
     if (process.argv.includes('--remote')) { assert.deepEqual(errors, []); console.log(`PASS desktop remote, ${theme}: settings, pairing and approval controls`); await page.close(); continue; }
     if (process.argv.includes('--accounts')) {
       await accountChecks(page, app, theme);
@@ -978,7 +1076,7 @@ try {
     assert.equal(await page.locator('body.compact').count(), 1);
     await page.click('#optionsButton');
     await page.click('[data-display="follow"]');
-    assert.deepEqual(await page.evaluate('JSON.parse(localStorage.getItem("testView")).display'), { thinking: true, compact: true, follow: false, wide: true });
+    assert.deepEqual(await page.evaluate('JSON.parse(localStorage.getItem("testView")).display'), { thinking: true, compact: true, follow: false, wide: true, finalOnly: false });
     assert.equal(await page.locator('.codeFrameHeader .codeCopy').count(), 1, 'code controls stay outside the horizontal scroller');
     assert.equal(await page.locator('.codeFrame pre').getAttribute('tabindex'), '0', 'code is keyboard-scrollable');
     const originalWidth = page.viewportSize()!;
@@ -1347,6 +1445,7 @@ try {
     await send(page, { type: 'view', state: state() });
     assert.equal(await page.inputValue('#input'), 'Unsent draft');
     assert.equal(await page.locator('body.compact').count(), 1);
+    await chatViewChecks(page, app, theme);
     await fullAccessPermissionChecks(page, app, theme);
     await motionChecks(page);
     assert.deepEqual(errors, [], `no page errors in ${theme}`);

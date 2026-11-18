@@ -7,7 +7,8 @@ import { imageUrl } from './attachments.js';
 import { brief, worthRefining, type Refiner } from './refine.js';
 import { doing } from './activity.js';
 
-export type Entry =
+export type Entry = (
+  | { kind: 'worker'; id: string; label: string; parentId?: string; status: import('./agents/types.js').WorkerStatus; prompt?: string; result?: string }
   /** refined: the enhanced prompt actually sent, and which model wrote it. */
   /** via: the channel a remote request came from ("telegram"); absent for requests typed or spoken here. */
   | { kind: 'user'; id: string; text: string; attachments: string[]; history?: boolean; refined?: string; refinedBy?: string; via?: string; voice?: boolean }
@@ -17,7 +18,8 @@ export type Entry =
   | { kind: 'ask'; id: string; ask: Ask; state: 'pending' | 'answered' | 'expired'; answer?: Answer }
   | { kind: 'notice'; id: string; text: string; tone: 'info' | 'error' }
   | { kind: 'done'; id: string; text: string }
-  | { kind: 'divider'; id: string; text: string };
+  | { kind: 'divider'; id: string; text: string }
+) & { workerId?: string };
 export interface Attachment { id: string; label: string; content: string; image?: ImageInput }
 export interface QueuedFile { id: string; label: string; preview?: string; detail?: string }
 export interface ConversationRef { id: string; title: string }
@@ -161,7 +163,7 @@ export class Chat {
     this.visibleLimit = MAX_ENTRIES; this.earlier = all.slice(0, -MAX_ENTRIES); this.entries = all.slice(-MAX_ENTRIES);
     this.next = all.reduce((latest, item) => Math.max(latest, /^e\d+$/.test(item.id) ? Number(item.id.slice(1)) : 0), this.next);
     this.conversation = saved.workspace === this.cwd ? saved.conversation : undefined;
-    const said = this.entries.filter((entry): entry is Extract<Entry, { kind: 'user' | 'assistant' }> => entry.kind === 'user' || entry.kind === 'assistant');
+    const said = this.entries.filter((entry): entry is Extract<Entry, { kind: 'user' | 'assistant' }> => entry.kind === 'user' || entry.kind === 'assistant' && !entry.workerId);
     this.handoff = !this.conversation && said.length ? { text: handoffText(this.agents[saved.agent].label, said), title: saved.title } : undefined;
     this.memory.remember(this.agent, this.conversation);
     this.publish({ type: 'entries', entries: this.entries }); this.changed();
@@ -183,7 +185,7 @@ export class Chat {
     if (agent === this.agent) return;
     this.idle();
     const from = this.agents[this.agent].label;
-    const said = this.entries.filter((entry): entry is Extract<Entry, { kind: 'user' | 'assistant' }> => entry.kind === 'user' || entry.kind === 'assistant');
+    const said = this.entries.filter((entry): entry is Extract<Entry, { kind: 'user' | 'assistant' }> => entry.kind === 'user' || entry.kind === 'assistant' && !entry.workerId);
     this.agent = agent;
     if (!said.length) { await this.select(this.memory.conversation(agent)); return; }
     this.clearPromptCache();
@@ -376,6 +378,7 @@ export class Chat {
     let outcome: 'completed' | 'failed' | UsageLimitReached = 'failed';
     let sent: string | undefined;
     let progressed = false;
+    const workers = new Set<string>();
     try {
       await untilAborted(agent.check(), abort.signal);
       abort.signal.throwIfAborted();
@@ -395,6 +398,7 @@ export class Chat {
       await untilAborted(agent.run({ ...options, text: prompt, mode, cwd: this.cwd, ...(images.length ? { images } : {}), ...(voice ? { voice } : {}), ...(this.conversation ? { conversationId: this.conversation.id } : {}) }, {
         emit: event => {
           if (abort.signal.aborted) return;
+          if (event.type === 'worker') workers.add(`worker:${event.id}`);
           if (event.type === 'text' || event.type === 'textDone' || event.type === 'tool') progressed = true;
           this.apply(event, first);
         },
@@ -413,6 +417,9 @@ export class Chat {
         this.queue.unshift(item); this.waitForLimit(error);
       } else this.notice(error instanceof ActionFailure ? error.message : `Something went wrong: ${error instanceof Error ? error.message : String(error)}`, 'error');
     } finally {
+      for (const entry of this.entries) if (entry.kind === 'worker' && entry.status === 'running' && workers.has(entry.id)) {
+        this.replace({ ...entry, status: 'unknown', result: entry.result || 'The provider did not report completion before this run ended. Live updates are no longer available.' });
+      }
       if (this.activeRun?.abort === abort) this.activeRun = undefined;
       if (this.abort === abort) { this.abort = undefined; this.busy = false; this.runCeiling = undefined; this.allowRunPermissions = false; this.status = undefined; this.enhancing = false; }
       this.expireAsks();
@@ -458,7 +465,7 @@ export class Chat {
     try {
       refined = await untilAborted(refiner.refine({ text: user.text, voice, executor: this.agent, mode, cwd: this.cwd, workspace: this.workspace,
         attachments: attachments.map(({ label, content, image }) => ({ label, content, ...(image ? { image } : {}) })),
-        recent: recent.flatMap(entry => entry.kind === 'user' || entry.kind === 'assistant' ? [{ role: entry.kind, text: entry.kind === 'user' ? entry.refined ?? entry.text : entry.text }] : []) }, limit), limit);
+        recent: recent.flatMap(entry => entry.kind === 'user' || entry.kind === 'assistant' && !entry.workerId ? [{ role: entry.kind, text: entry.kind === 'user' ? entry.refined ?? entry.text : entry.text }] : []) }, limit), limit);
     } catch (error) {
       if (signal.aborted) throw error;
       this.notice(limit.aborted ? 'Enhancing took too long, so your words were sent as written.' : `Could not enhance the prompt, so it was sent as written. ${error instanceof Error ? error.message : ''}`.trim(), 'info');
@@ -476,7 +483,7 @@ export class Chat {
     return brief(text, user.text);
   }
   private recent(): Entry[] {
-    return this.entries.filter(entry => entry.kind === 'user' || entry.kind === 'assistant').slice(-RECENT);
+    return this.entries.filter(entry => entry.kind === 'user' || entry.kind === 'assistant' && !entry.workerId).slice(-RECENT);
   }
 
   answer(id: string, answer: Answer) {
@@ -493,7 +500,16 @@ export class Chat {
   dispose() { this.disposed = true; this.queue = []; this.stop(); for (const agent of Object.values(this.agents)) agent.dispose(); }
 
   private apply(event: AgentEvent, first: string) {
+    // Provider IDs can overlap between the main agent and its workers.
+    const workerId = event.workerId;
+    if (workerId && 'id' in event) event = { ...event, id: `${workerId}:${event.id}` };
     switch (event.type) {
+      case 'worker': {
+        const entry: Entry = { ...event, kind: 'worker', id: `worker:${event.id}` };
+        const previous = this.entries.find(item => item.id === entry.id);
+        if (previous?.kind === 'worker') this.replace({ ...previous, ...entry }); else this.add(entry);
+        break;
+      }
       case 'session':
         if (this.conversation?.id !== event.id) {
           this.conversation = { id: event.id, title: this.conversation?.title ?? this.handoff?.title ?? title(first) };
@@ -505,30 +521,30 @@ export class Chat {
       case 'thinking': {
         const entry = this.entries.find(item => item.id === event.id);
         if (entry?.kind === 'thinking') { entry.text += event.delta; this.publish({ type: 'append', id: event.id, delta: event.delta }); }
-        else this.add({ kind: 'thinking', id: event.id, text: event.delta });
+        else this.add({ kind: 'thinking', id: event.id, text: event.delta, ...(workerId ? { workerId } : {}) });
         this.status = 'Thinking…'; this.changed();
         break;
       }
       case 'thinkingDone': {
-        const entry: Entry = { kind: 'thinking', id: event.id, text: event.text || 'No reasoning summary was provided.' };
+        const entry: Entry = { kind: 'thinking', id: event.id, text: event.text || 'No reasoning summary was provided.', ...(workerId ? { workerId } : {}) };
         if (this.entries.some(item => item.id === event.id)) this.replace(entry); else if (event.text.trim()) this.add(entry);
         break;
       }
       case 'text': {
         const entry = this.entries.find(item => item.id === event.id);
         if (entry?.kind === 'assistant') { entry.text += event.delta; this.publish({ type: 'append', id: event.id, delta: event.delta }); }
-        else this.add({ kind: 'assistant', id: event.id, text: event.delta });
+        else this.add({ kind: 'assistant', id: event.id, text: event.delta, ...(workerId ? { workerId } : {}) });
         if (this.status !== 'Writing back…') { this.status = 'Writing back…'; this.changed(); }
         break;
       }
       case 'textDone': {
         const entry = this.entries.find(item => item.id === event.id);
-        if (entry?.kind === 'assistant') this.replace({ ...entry, text: event.text }); else this.add({ kind: 'assistant', id: event.id, text: event.text });
+        if (entry?.kind === 'assistant') this.replace({ ...entry, text: event.text }); else this.add({ kind: 'assistant', id: event.id, text: event.text, ...(workerId ? { workerId } : {}) });
         break;
       }
       case 'tool': {
         const entry = this.entries.find(item => item.id === event.id);
-        const base = entry?.kind === 'tool' ? entry : { kind: 'tool' as const, id: event.id, title: 'Tool', status: event.status };
+        const base = entry?.kind === 'tool' ? entry : { kind: 'tool' as const, id: event.id, title: 'Tool', status: event.status, ...(workerId ? { workerId } : {}) };
         const merged: Entry = { ...base, status: event.status,
           ...(event.title ? { title: event.title } : {}), ...(event.detail ? { detail: event.detail } : {}), ...(event.output !== undefined ? { output: event.output } : {}) };
         if (entry) this.replace(merged); else this.add(merged);

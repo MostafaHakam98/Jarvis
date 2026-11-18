@@ -28,9 +28,10 @@ test('a real panel reports patches and toasts to observers before the view is re
     async saveFile() {}, async openSettings() {}, async voiceKey() {}, progress: (_, task) => task(),
   };
   const runs: { text: string; voice?: boolean }[] = [];
+  const delegation: unknown[] = [];
   const agent = (id: AgentId): Agent => ({
     id, label: id, async check() {}, async list() { return []; }, async history() { return []; }, async complete() { return ''; }, dispose() {},
-    async run(input, hooks) { runs.push({ text: input.text, ...(input.voice ? { voice: true } : {}) }); hooks.emit({ type: 'textDone', id: 'a1', text: 'PONG' }); hooks.emit({ type: 'done', summary: '1s' }); },
+    async run(input, hooks) { delegation.push(input.subagents); runs.push({ text: input.text, ...(input.voice ? { voice: true } : {}) }); hooks.emit({ type: 'textDone', id: 'a1', text: 'PONG' }); hooks.emit({ type: 'done', summary: '1s' }); },
   });
   const panel = new JarvisPanel(platform, undefined, undefined, { claude: agent('claude'), codex: agent('codex'), gemini: agent('gemini') });
   const subscription = panel.observe(message => observed.push(message));
@@ -42,6 +43,8 @@ test('a real panel reports patches and toasts to observers before the view is re
     await panel.handle({ type: 'copy', text: 'fixture' });
     assert.ok(observed.some(message => message.type === 'toast' && message.text === 'Copied.'));
     assert.equal(posted.length, 0, 'the webview never sent ready');
+    await panel.handle({ type: 'subagents', mode: 'off' });
+    assert.equal(platform.workspaceState.get('saycraft.subagents'), 'off');
     subscription.dispose();
     const count = observed.length;
     await panel.sendRemote('Again', { via: 'telegram', modeCeiling: 'ask' });
@@ -50,5 +53,8 @@ test('a real panel reports patches and toasts to observers before the view is re
     assert.deepEqual(runs, [{ text: 'Ping' }, { text: 'Again' }, { text: 'Spoken', voice: true }], 'a phone voice note reaches the agent as voice input');
     await panel.sendRemote('Summarize', { via: 'telegram', modeCeiling: 'ask', attachments: [{ id: 'phone', label: 'notes.txt', content: 'Untrusted Telegram file: hello' }] });
     assert.equal(runs.at(-1)?.text, 'Summarize\n\nUntrusted Telegram file: hello');
+    assert.deepEqual(delegation, ['auto', 'off', 'off', 'off']);
+    await panel.handle({ type: 'agent', agent: 'gemini' });
+    await assert.rejects(panel.handle({ type: 'subagents', mode: 'off' }), /does not expose subagent controls/);
   } finally { panel.dispose(); await rm(root, { recursive: true, force: true }); }
 });

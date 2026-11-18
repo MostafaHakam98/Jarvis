@@ -1,6 +1,6 @@
 import { APP_VERSION } from '../version.js';
 import { claudeModels } from '../composer-options.js';
-import type { AgentCatalog, SteerResult } from './types.js';
+import type { AgentCatalog, AgentEvent, SteerResult } from './types.js';
 import { relative, isAbsolute } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -95,6 +95,7 @@ export function claudeFailure(detail: string, limited?: { resetsAt?: number | un
 export class ClaudeAgent implements Agent {
   readonly id = 'claude' as const;
   readonly label = 'Claude';
+  private forwardSubagentText = true;
   private active: { interrupt?: () => Promise<unknown>; interruption?: Promise<boolean>; ended: Promise<void> } | undefined;
 
   async steer(_input: TurnInput): Promise<SteerResult> {
@@ -226,9 +227,17 @@ export class ClaudeAgent implements Agent {
     let stderr = '';
     const streamed = new Set<string>();
     const thinking = new Set<string>();
-    let currentMessage = '';
+    const currentMessages = new Map<string, string>();
+    const workers = new Map<string, Extract<AgentEvent, { type: 'worker' }>>();
+    const tasks = new Map<string, string>();
+    const background = new Set<string>();
+    const updateWorker = (id: string, update: Partial<Extract<AgentEvent, { type: 'worker' }>>) => {
+      const worker: Extract<AgentEvent, { type: 'worker' }> = { type: 'worker', id, label: 'Subagent', status: 'running', ...workers.get(id), ...update };
+      workers.set(id, worker); hooks.emit(worker);
+    };
     let blocks = 0;
     let finished = false;
+    let started = false;
     /** Set when the CLI reports that the plan limit rejected this turn. */
     let limited: { resetsAt?: number | undefined } | undefined;
     let ended!: () => void;
@@ -236,6 +245,7 @@ export class ClaudeAgent implements Agent {
 
     const canUseTool: CanUseTool = async (tool, toolInput, options) => {
       const asking = AbortSignal.any([signal, options.signal]);
+      if (input.subagents === 'off' && (tool === 'Agent' || tool === 'Task')) return { behavior: 'deny', message: 'Subagents are off for this run. Do the work in the main agent.' };
       if (tool === 'AskUserQuestion') {
         const questions = (Array.isArray(toolInput.questions) ? toolInput.questions : []) as Question[];
         const answer = await hooks.ask({ kind: 'questions', questions: questions.map(item => ({ question: item.question, ...(item.header ? { header: item.header } : {}), options: item.options ?? [], multiSelect: !!item.multiSelect })) }, asking);
@@ -265,6 +275,8 @@ export class ClaudeAgent implements Agent {
       const query = sdk.query({ prompt: multimodal(), options: {
         cwd: input.cwd, pathToClaudeCodeExecutable: executable, env, abortController, canUseTool,
         permissionMode: modes[input.mode], includePartialMessages: true, settingSources: ['user', 'project', 'local'],
+        ...(this.forwardSubagentText ? { forwardSubagentText: true } : {}),
+        ...(input.subagents === 'off' ? { disallowedTools: ['Agent', 'Task'] } : {}),
         stderr: data => { stderr = (stderr + data).slice(-4000); },
         ...(model ? { model } : {}),
         ...(input.effort && ['low', 'medium', 'high', 'xhigh', 'max'].includes(input.effort) ? { effort: input.effort as import('@anthropic-ai/claude-agent-sdk').EffortLevel } : {}),
@@ -283,7 +295,10 @@ export class ClaudeAgent implements Agent {
         } catch { /* Rate-limit display must never block a conversation. */ }
       };
       for await (const message of query) {
-        if ('parent_tool_use_id' in message && message.parent_tool_use_id) continue;
+        started = true;
+        const workerId = 'parent_tool_use_id' in message ? message.parent_tool_use_id || undefined : undefined;
+        if (workerId && !workers.has(workerId)) updateWorker(workerId, {});
+        const emit = (event: AgentEvent) => hooks.emit(workerId ? { ...event, workerId } : event);
         switch (message.type) {
           case 'rate_limit_event': {
             const info = message.rate_limit_info;
@@ -295,31 +310,49 @@ export class ClaudeAgent implements Agent {
           }
           case 'system':
             if (message.subtype === 'init') { hooks.emit({ type: 'session', id: message.session_id }); void refreshUsage(); }
+            else if (message.subtype === 'task_started' && message.tool_use_id && (message.task_type === 'local_agent' || message.subagent_type || workers.has(message.tool_use_id))) {
+              tasks.set(message.task_id, message.tool_use_id);
+              if (message.is_backgrounded) background.add(message.tool_use_id);
+              updateWorker(message.tool_use_id, { label: message.description || message.subagent_type || 'Subagent', status: 'running',
+                ...(message.parent_task_id && tasks.get(message.parent_task_id) ? { parentId: tasks.get(message.parent_task_id)! } : {}),
+                ...(message.prompt ? { prompt: message.prompt } : {}) });
+            } else if (message.subtype === 'task_notification') {
+              const id = tasks.get(message.task_id) ?? message.tool_use_id;
+              if (id && workers.has(id)) updateWorker(id, { status: message.status === 'completed' ? 'done' : message.status === 'failed' ? 'error' : 'stopped', result: message.summary });
+            }
             break;
           case 'stream_event': {
             const event = message.event;
-            if (event.type === 'message_start') currentMessage = event.message.id;
-            else if (event.type === 'content_block_start' && event.content_block.type === 'thinking') {
-              hooks.emit({ type: 'thinking', id: `${currentMessage}:${event.index}:thinking`, delta: '' });
+            if (event.type === 'message_start') currentMessages.set(workerId ?? '', event.message.id);
+            const currentMessage = currentMessages.get(workerId ?? '') ?? '';
+            if (event.type === 'message_start') break;
+            if (event.type === 'content_block_start' && event.content_block.type === 'thinking') {
+              emit({ type: 'thinking', id: `${currentMessage}:${event.index}:thinking`, delta: '' });
             } else if (event.type === 'content_block_delta' && event.delta.type === 'thinking_delta') {
               const id = `${currentMessage}:${event.index}:thinking`;
               thinking.add(id);
-              hooks.emit({ type: 'thinking', id, delta: event.delta.thinking });
+              emit({ type: 'thinking', id, delta: event.delta.thinking });
             }
             else if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
               streamed.add(currentMessage);
-              hooks.emit({ type: 'text', id: `${currentMessage}:${event.index}`, delta: event.delta.text });
+              emit({ type: 'text', id: `${currentMessage}:${event.index}`, delta: event.delta.text });
             }
             break;
           }
           case 'assistant':
             if (message.error === 'rate_limit') limited ??= {};
             for (const [index, block] of message.message.content.entries()) {
-              if (block.type === 'thinking' && !thinking.has(`${message.message.id}:${index}:thinking`)) hooks.emit({ type: 'thinkingDone', id: `${message.message.id}:${index}:thinking`, text: block.thinking });
-              if (block.type === 'text' && !streamed.has(message.message.id) && block.text.trim()) hooks.emit({ type: 'textDone', id: `${message.message.id}:t${blocks++}`, text: block.text });
+              if (block.type === 'thinking' && !thinking.has(`${message.message.id}:${index}:thinking`)) emit({ type: 'thinkingDone', id: `${message.message.id}:${index}:thinking`, text: block.thinking });
+              if (block.type === 'text' && !streamed.has(message.message.id) && block.text.trim()) emit({ type: 'textDone', id: `${message.message.id}:t${blocks++}`, text: block.text });
               if (block.type === 'tool_use') {
+                if (block.name === 'Agent' || block.name === 'Task') {
+                  const args = block.input as Input;
+                  updateWorker(block.id, { label: text(args.description) || text(args.subagent_type) || 'Subagent', status: 'running',
+                    ...(workerId ? { parentId: workerId } : {}), ...(text(args.prompt) ? { prompt: text(args.prompt) } : {}) });
+                  if (args.run_in_background) background.add(block.id);
+                }
                 const described = describeClaudeTool(block.name, block.input as Input, input.cwd);
-                hooks.emit({ type: 'tool', id: block.id, title: described.title, detail: described.detail, status: 'running', ...(block.name === 'TodoWrite' && described.preview ? { output: described.preview } : {}) });
+                emit({ type: 'tool', id: block.id, title: described.title, detail: described.detail, status: 'running', ...(block.name === 'TodoWrite' && described.preview ? { output: described.preview } : {}) });
               }
             }
             break;
@@ -327,7 +360,11 @@ export class ClaudeAgent implements Agent {
             const content = message.message.content;
             if (!Array.isArray(content)) break;
             for (const block of content) {
-              if (block.type === 'tool_result') hooks.emit({ type: 'tool', id: block.tool_use_id, status: block.is_error ? 'error' : 'done', output: clip(resultText(block.content), 6000) });
+              if (block.type === 'tool_result') {
+                const output = clip(resultText(block.content), 6000);
+                emit({ type: 'tool', id: block.tool_use_id, status: block.is_error ? 'error' : 'done', output });
+                if (workers.has(block.tool_use_id) && (!background.has(block.tool_use_id) || block.is_error)) updateWorker(block.tool_use_id, { status: block.is_error ? 'error' : 'done', result: output });
+              }
             }
             break;
           }
@@ -351,7 +388,15 @@ export class ClaudeAgent implements Agent {
     } catch (error) {
       if (!signal.aborted && control.interruption && await control.interruption) return;
       if (signal.aborted || error instanceof ActionFailure) throw error;
-      throw claudeFailure(`${error instanceof Error ? error.message : String(error)}\n${stderr}`, limited);
+      // Older CLIs can still run the main conversation and report delegation tool results.
+      // An unknown option fails before a session starts, so this retry cannot repeat work.
+      const detail = `${error instanceof Error ? error.message : String(error)}\n${stderr}`;
+      if (!started && this.forwardSubagentText && /(?:unknown|unrecognized|unexpected) (?:option|argument).*forward-subagent-text/i.test(detail)) {
+        this.forwardSubagentText = false;
+        hooks.emit({ type: 'status', text: 'This Claude version reports subagent status/results only. Continuing…' });
+        return await this.run(input, hooks, signal);
+      }
+      throw claudeFailure(detail, limited);
     } finally {
       if (this.active === control) this.active = undefined;
       ended();

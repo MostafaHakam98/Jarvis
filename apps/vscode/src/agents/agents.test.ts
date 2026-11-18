@@ -134,6 +134,8 @@ test('Claude streams text once, maps tools and results, resumes the session and 
     { type: 'text', id: 'M1:0', delta: 'Looking' },
     { type: 'tool', id: 'T1', title: 'Run', detail: 'ls', status: 'running' },
     { type: 'tool', id: 'T1', status: 'done', output: 'a.ts' },
+    { type: 'worker', id: 'T9', label: 'Subagent', status: 'running' },
+    { type: 'textDone', id: 'SUB:t0', text: 'subagent noise', workerId: 'T9' },
     { type: 'done', summary: '2s' },
   ]);
 });
@@ -684,4 +686,86 @@ test('Claude Send now interrupts streaming input, waits for cleanup and resumes 
   assert.ok(!output.events.some(event => event.type === 'done'), 'interrupted work is not presented as finished');
   await agent.run({ ...update, conversationId: 'CLAUDE-SESSION' }, hooks().hooks, new AbortController().signal);
   assert.equal(await agent.steer(update), 'idle');
+});
+
+test('Claude blocks delegation even in full access and keeps nested workers and interleaved streams separate', async () => {
+  const messages = [
+    { type: 'assistant', message: { id: 'main', content: [{ type: 'tool_use', id: 'w1', name: 'Agent', input: { description: 'Review', prompt: 'Review the patch' } }] } },
+    { type: 'stream_event', parent_tool_use_id: 'w1', event: { type: 'message_start', message: { id: 'worker-message' } } },
+    { type: 'stream_event', parent_tool_use_id: null, event: { type: 'message_start', message: { id: 'main-message' } } },
+    { type: 'stream_event', parent_tool_use_id: 'w1', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Worker reply' } } },
+    { type: 'stream_event', parent_tool_use_id: null, event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Main reply' } } },
+    { type: 'assistant', parent_tool_use_id: 'w1', message: { id: 'nested', content: [{ type: 'tool_use', id: 'w2', name: 'Task', input: { description: 'Test', run_in_background: true } }] } },
+    { type: 'system', subtype: 'task_started', task_type: 'local_agent', task_id: 'task2', tool_use_id: 'w2', description: 'Test', is_backgrounded: true },
+    { type: 'user', parent_tool_use_id: 'w1', message: { content: [{ type: 'tool_result', tool_use_id: 'w2', content: 'Started in background' }] } },
+    { type: 'system', subtype: 'task_notification', task_id: 'task2', status: 'failed', summary: 'Test failed' },
+    { type: 'result', subtype: 'success', is_error: false, result: 'OK', duration_ms: 1 },
+  ];
+  const sdk: ClaudeSdk = {
+    async *query(input) {
+      assert.deepEqual(input.options.disallowedTools, ['Agent', 'Task']);
+      assert.equal(input.options.forwardSubagentText, true);
+      const decision = await input.options.canUseTool!('Agent', {}, { signal: new AbortController().signal } as never);
+      assert.equal(decision?.behavior, 'deny');
+      for (const message of messages) yield message as unknown as SDKMessage;
+    }, async listSessions() { return []; }, async getSessionMessages() { return []; },
+  };
+  const run = hooks();
+  await new ClaudeAgent(() => '/bin/sh', () => '', async () => sdk).run({ text: 'Fix', mode: 'full', cwd: '/work', subagents: 'off' }, run.hooks, new AbortController().signal);
+  assert.ok(run.events.some(event => event.type === 'text' && event.id === 'worker-message:0' && event.workerId === 'w1' && event.delta === 'Worker reply'));
+  assert.ok(run.events.some(event => event.type === 'text' && event.id === 'main-message:0' && !event.workerId));
+  const nested = run.events.filter((event): event is Extract<AgentEvent, { type: 'worker' }> => event.type === 'worker' && event.id === 'w2');
+  assert.equal(nested.at(-1)?.parentId, 'w1');
+  assert.equal(nested.at(-1)?.status, 'error');
+  assert.equal(nested.filter(event => event.status === 'done').length, 0, 'background launch is not completion');
+});
+
+test('Codex controls delegation on resume and routes only known child threads, including nested workers', async () => {
+  const settings: unknown[] = [];
+  const fake = fakeCodex((method, params, server) => {
+    if (method === 'model/list') return { data: [] };
+    if (method === 'thread/resume') { settings.push(params.config); return { thread: { id: 'main' }, model: 'm' }; }
+    if (method === 'turn/start') {
+      setImmediate(() => {
+        server.send({ method: 'thread/started', params: { thread: { id: 'child', parentThreadId: 'main', agentNickname: 'Reviewer' } } });
+        server.send({ method: 'thread/started', params: { thread: { id: 'nested', parentThreadId: 'child', agentNickname: 'Tester' } } });
+        for (const threadId of ['other', 'child', 'nested', 'main']) server.send({ method: 'item/completed', params: { threadId, item: { id: 'same-id', type: 'agentMessage', text: threadId } } });
+        server.send({ method: 'turn/completed', params: { threadId: 'child', turn: { status: 'completed' } } });
+        server.send({ method: 'turn/completed', params: { threadId: 'main', turn: { id: 't', status: 'completed' } } });
+      });
+      return { turn: { id: 't' } };
+    }
+    return {};
+  });
+  const agent = new CodexAgent(() => '/bin/sh', () => '', () => fake.child);
+  try {
+    for (const subagents of ['off', 'auto'] as const) {
+      const run = hooks();
+      await agent.run({ text: 'Fix', mode: 'full', cwd: '/work', conversationId: 'main', subagents }, run.hooks, new AbortController().signal);
+      assert.deepEqual(run.events.filter(event => event.type === 'textDone').map(event => [event.text, event.workerId]), [['child', 'child'], ['nested', 'nested'], ['main', undefined]]);
+      assert.ok(run.events.some(event => event.type === 'worker' && event.id === 'nested' && event.parentId === 'child'));
+      assert.equal(run.events.filter(event => event.type === 'done').length, 1);
+    }
+    assert.deepEqual(settings, [{ 'features.multi_agent': false }, { 'features.multi_agent': true }]);
+  } finally { agent.dispose(); }
+});
+
+test('older Claude CLIs fall back to status/results without repeating a started session', async () => {
+  let attempts = 0;
+  const sdk: ClaudeSdk = {
+    async *query(input) {
+      attempts++;
+      if (attempts === 1) {
+        assert.equal(input.options.forwardSubagentText, true);
+        throw new Error("unknown option '--forward-subagent-text'");
+      }
+      assert.equal(input.options.forwardSubagentText, undefined);
+      yield { type: 'result', subtype: 'success', is_error: false, result: 'OK', duration_ms: 1 } as SDKMessage;
+    }, async listSessions() { return []; }, async getSessionMessages() { return []; },
+  };
+  const run = hooks();
+  await new ClaudeAgent(() => '/bin/sh', () => '', async () => sdk).run({ text: 'Fix', mode: 'ask', cwd: '/work' }, run.hooks, new AbortController().signal);
+  assert.equal(attempts, 2);
+  assert.equal(run.events.filter(event => event.type === 'done').length, 1);
+  assert.ok(run.events.some(event => event.type === 'status' && /version/.test(event.text)));
 });

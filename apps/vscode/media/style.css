@@ -215,6 +215,20 @@ body[data-app="desktop"] .pinnedMessage { max-width: 820px; margin-inline: auto;
 .markdown table { border-collapse: collapse; width: 100%; font-size: 12px; }
 .markdown th, .markdown td { padding: 6px 10px; text-align: start; vertical-align: top; border-bottom: 1px solid var(--border); }
 .markdown th { font-weight: 650; background: color-mix(in srgb, var(--agent) 10%, var(--surface)); white-space: nowrap; }
+.markdown th { position: relative; padding-inline-end: 16px; }
+.markdown .resizedTable { table-layout: fixed; }
+.markdown .resizedTable th, .markdown .resizedTable td { overflow-wrap: anywhere; white-space: normal; }
+.columnResize { position: absolute; inset-block: 0; right: -3px; width: 8px; cursor: col-resize; touch-action: none; z-index: 1; }
+.columnResize:hover, .columnResize:focus-visible { background: color-mix(in srgb, var(--focus) 50%, transparent); outline: 1px solid var(--focus); }
+.agentMap { flex: none; max-height: 180px; overflow: auto; border-bottom: 1px solid var(--border); padding: 6px var(--pane-space); font-size: 12px; }
+.agentMap summary { cursor: pointer; color: var(--muted); }
+.agentMap nav { display: flex; flex-direction: column; align-items: stretch; padding-block: 4px; }
+.agentView { text-align: start; padding: 5px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agentView[aria-pressed="true"] { background: var(--surface); outline: 1px solid var(--focus); }
+.workerDetail { padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
+.workerStatus { margin-inline-start: 8px; color: var(--muted); }
+.workerPrompt { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 200px; overflow: auto; }
+.workerHint { color: var(--muted); }
 .markdown tbody tr:nth-child(even) { background: color-mix(in srgb, var(--fg) 3%, transparent); }
 .markdown tbody tr:last-child td { border-bottom: 0; }
 .markdown pre.table { white-space: pre; }
@@ -829,6 +843,11 @@ body[data-app="desktop"].wide .pinnedMessage { max-width: none; }
 .chatPanes.split { gap: 8px; padding: 8px; background: var(--bg); }
 .chatPanes.split iframe { border-radius: 7px; box-shadow: none; }
 .chatPanes.split iframe.active { border-color: color-mix(in srgb, var(--focus) 35%, var(--edge)); box-shadow: none; }
+.chatPanes.split { column-gap: 0; }
+.paneResize { cursor: col-resize; touch-action: none; border-radius: 3px; }
+.paneResize:hover, .paneResize:focus-visible { background: color-mix(in srgb, var(--focus) 50%, transparent); outline: 1px solid var(--focus); }
+.chatPanes.resizing { cursor: col-resize; user-select: none; }
+.chatPanes.resizing iframe { pointer-events: none; }
 body[data-app="vscode"] .app::before { display: none; }
 body[data-app="vscode"] { --pane-space: 14px; }
 body[data-app="vscode"] .top { padding: 10px var(--pane-space) 6px; gap: 8px; }

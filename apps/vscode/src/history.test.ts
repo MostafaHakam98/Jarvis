@@ -98,3 +98,16 @@ test('Telegram and voice provenance survives archive save, reopen and export/imp
   assert.ok(restored?.kind === 'user');
   assert.equal(restored.via, 'telegram'); assert.equal(restored.voice, true);
 });
+
+test('archives preserve worker trees and ownership without claiming interrupted workers are still live', async () => {
+  const original = JSON.parse((await fixture('jarvis.json')).toString());
+  original.entries.push(
+    { kind: 'worker', id: 'worker:parent', label: 'Review', status: 'done', prompt: 'Review', result: 'OK' },
+    { kind: 'worker', id: 'worker:child', label: 'Test', parentId: 'parent', status: 'running' },
+    { kind: 'assistant', id: 'child:message', workerId: 'child', text: 'Worker reply' },
+  );
+  const saved = importHistory(Buffer.from(JSON.stringify(original)), '/work');
+  assert.deepEqual(saved.entries.at(-1), { kind: 'assistant', id: 'child:message', workerId: 'child', text: 'Worker reply' });
+  const child = saved.entries.at(-2);
+  assert.equal(child?.kind === 'worker' && child.status, 'unknown');
+});

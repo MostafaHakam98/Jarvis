@@ -155,6 +155,11 @@ export class JarvisPanel {
       case 'autoSend': await this.platform.globalState.update('saycraft.autoSend', message.value); return this.update();
       case 'refine': await this.platform.settings.update('refinePrompts', message.mode); return this.update();
       case 'refreshCatalog': return this.refreshCatalog();
+      case 'subagents': {
+        if (chat?.state.agent === 'gemini') throw new ActionFailure('Gemini ACP does not expose subagent controls in Jarvis.');
+        await this.platform.workspaceState.update('saycraft.subagents', message.mode);
+        this.update(); return;
+      }
       case 'executionOptions': {
         checkOptions(this.catalogs[message.agent], message.provider, message.model, message.effort);
         if (message.agent === 'claude' && message.provider) throw new ActionFailure('Claude uses its existing configured provider. Configure its gateway in Claude Code first.');
@@ -374,7 +379,8 @@ export class JarvisPanel {
   private execution(agent: AgentId): RunOptions {
     const config = this.platform.settings;
     const effort = config.get<string>(`${agent}Effort`, '');
-    return { model: config.get(`${agent}Model`, ''), provider: agent === 'codex' ? config.get('codexProvider', '') : '', ...(effort ? { effort: effort as Effort } : {}) };
+    return { model: config.get(`${agent}Model`, ''), provider: agent === 'codex' ? config.get('codexProvider', '') : '', ...(effort ? { effort: effort as Effort } : {}),
+      ...(agent !== 'gemini' ? { subagents: this.platform.workspaceState.get<import('./agents/types.js').SubagentMode>('saycraft.subagents', 'auto') } : {}) };
   }
   private refreshCatalog(): Promise<void> {
     if (!this.folder) return Promise.resolve();

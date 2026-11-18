@@ -22,7 +22,7 @@ Browser microphone capture requires clicking to end each recording; automatic pa
 
 ## Accounts and Gemini
 
-Click the account name under the provider tabs to open **Accounts**. Sign out, then sign in to switch accounts; use **Continue in browser** if the login page does not open automatically. You can cancel sign-in and retry. Account changes affect the CLI and all panes, and require active and queued work to finish first. Credentials remain with each CLI. Environment-based credentials must be changed in the environment.
+Click the account name under the provider tabs to open **Accounts**. Sign out, then sign in to switch accounts; use **Continue in browser** if the login page does not open automatically. You can cancel sign-in and retry. Account changes affect the CLI and all panes. Finish or stop active work first; paused queues can stay while you sign out and sign in, even immediately after a recent sign-in. Their requests are kept and wait for **Resume queue**. Credentials remain with each CLI. Environment-based credentials must be changed in the environment.
 
 Install [Gemini CLI](https://geminicli.com/docs/get-started/installation/) with `npm install -g @google/gemini-cli`, select **Gemini**, then sign in through Accounts. Gemini uses [ACP](https://geminicli.com/docs/cli/acp-mode/) for streaming, thinking, approvals, images, model discovery, cancellation and session resume. Plan mode starts only if the CLI advertises support. Gemini conversations reopen through Jarvis history. Native Gemini session browsing/import, mid-turn steering and tool-free enhancement are not yet supported; use Claude or Codex to enhance requests, or **Send as written**. Real Gemini 0.68.0 handshake and isolated sign-out were verified, but authenticated model turns were not.
 
@@ -39,6 +39,16 @@ Each chat has its own transcript, draft, pasted images, queued requests, permiss
 Open chats and layout reopen per workspace, along with each chat's saved history and draft. Pending image/file payloads remain in memory while switching; as before, restarts and history exports retain their labels rather than reattaching their bytes. Restarts do not restart interrupted agent work. Opening an already-open archive or native session switches to its existing pane, so two panes cannot run the same session concurrently.
 
 Model and enhancement controls apply to their chat. New chats inherit the configured defaults; VS Code's Settings editor sets defaults for new chats. CLI paths, voice configuration and credentials remain shared. Voice workers start on demand. All chats work in the same selected folder, so their file edits use the same working tree. Compatibility IDs, legacy session keys for the original pane, and the Jarvis archive format are unchanged.
+
+## Agent views and reading options
+
+Under **More options**, choose **Subagents: Automatic** to let Claude or Codex delegate when useful, or **Off** to disable native delegation for the next request. This choice is saved per chat and captured when a request is queued. Automatic does not force a provider to spawn workers. Gemini ACP currently exposes no subagent control in Jarvis.
+
+When a provider reports workers, open **Agents** above the transcript and select the main agent or a worker. Nested workers appear under their parents; each view shows its own reported activity, prompt and result. Approvals remain reachable in every view, and the composer continues to address the main agent. Completed workers remain in saved Jarvis history. Older Claude versions can fall back to status/results only. **No live updates** means completion was not reported before the run or connection ended; it does not claim that a worker finished or was stopped. Native history imports do not reconstruct worker trees.
+
+Enable **Final response only after completion** under **More options → Display** to keep the last main-agent reply after a successful run. Active work, pending approvals, failures and stopped runs remain visible. Turn it off to recover the full transcript; this is a display preference and deletes nothing.
+
+Drag the right edge of a reply table's column header to change its width. Drag the gutter between side-by-side chat panes to resize adjacent columns. Focus either handle and use **Left/Right** (hold **Shift** for larger steps); **Home** or double-click resets the table or pane columns. Widths are saved in the view, and narrow split layouts still stack vertically.
 
 ## Follow up while it works
 

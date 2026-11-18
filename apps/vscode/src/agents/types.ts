@@ -18,7 +18,8 @@ export interface AgentCatalog {
   skills: SkillChoice[]; models: ModelChoice[]; providers: { id: string; label: string }[];
   defaultModel?: string; defaultProvider?: string; problem?: string;
 }
-export interface RunOptions { model?: string; provider?: string; effort?: Effort; skills?: SkillChoice[] }
+export type SubagentMode = 'auto' | 'off';
+export interface RunOptions { model?: string; provider?: string; effort?: Effort; skills?: SkillChoice[]; subagents?: SubagentMode }
 /** ask: approve each change. auto: edits in the workspace run without asking. full: nothing needs approval. plan: read and propose only. */
 export type Mode = 'ask' | 'auto' | 'full' | 'plan';
 
@@ -46,7 +47,9 @@ export type Answer =
   | { kind: 'refine'; send: 'refined' | 'original' | 'cancel'; text?: string | undefined };
 
 export type ToolStatus = 'running' | 'done' | 'error';
-export type AgentEvent =
+export type WorkerStatus = 'running' | 'done' | 'error' | 'stopped' | 'unknown';
+export type AgentEvent = (
+  | { type: 'worker'; id: string; label: string; parentId?: string; status: WorkerStatus; prompt?: string; result?: string }
   | { type: 'session'; id: string }
   | { type: 'text'; id: string; delta: string }
   | { type: 'textDone'; id: string; text: string }
@@ -57,7 +60,8 @@ export type AgentEvent =
   | { type: 'tool'; id: string; title?: string; detail?: string; status: ToolStatus; output?: string }
   | { type: 'status'; text: string }
   | { type: 'usage'; usage: Usage }
-  | { type: 'done'; summary?: string };
+  | { type: 'done'; summary?: string }
+) & { workerId?: string };
 
 export interface TurnInput extends RunOptions { text: string; mode: Mode; cwd: string; conversationId?: string; images?: ImageInput[]; voice?: boolean }
 export interface Completion { instructions: string; prompt: string; cwd: string; model?: string; provider?: string; images?: ImageInput[] }

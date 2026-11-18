@@ -1,7 +1,7 @@
 import type { DesktopHostMessage, HostMessage, RemoteSheet, WorkspaceHostMessage } from './protocol.js';
 import { enter, movePane } from './motion.js';
 
-type Saved = { panes?: Record<string, unknown>; [key: string]: unknown };
+type Saved = { panes?: Record<string, unknown>; columnWeights?: Record<string, number[]>; [key: string]: unknown };
 interface ViewApi { postMessage(message: unknown): void; getState(): Saved | undefined; setState(state: Saved): void }
 declare function acquireVsCodeApi(): ViewApi;
 
@@ -9,6 +9,8 @@ export async function startWorkspace() {
   const api = acquireVsCodeApi();
   const saved = api.getState() ?? {};
   const states = saved.panes ?? { main: saved };
+  const columnWeights = saved.columnWeights ?? {};
+  const persist = () => api.setState({ panes: states, columnWeights });
   const frames = new Map<string, HTMLIFrameElement>();
   const pending = new Map<string, (HostMessage | DesktopHostMessage)[]>();
   const connected = new Set<string>();
@@ -54,6 +56,66 @@ export async function startWorkspace() {
   for (const style of styles) template = template.replace(style.html, `<style nonce="${document.body.dataset.nonce}">${style.css.replace(/<\/style/gi, '<\\/style')}</style>`);
   let active = 'main';
   let layoutKey = '';
+  let gridKey = '';
+  let divided = false;
+  function layoutColumns() {
+    const shown = [...frames.values()].filter(frame => !frame.hidden);
+    const columns = divided ? Math.max(1, Math.min(shown.length, Math.floor((container.clientWidth - 8) / 408))) : 1;
+    const key = JSON.stringify([divided, columns, shown.map(frame => frame.dataset.chat)]);
+    if (key === gridKey) return;
+    gridKey = key;
+    container.querySelectorAll('.paneResize').forEach(handle => handle.remove());
+    const stored = columnWeights[String(columns)];
+    const weights = stored?.length === columns && stored.every(value => Number.isFinite(value) && value > 0) ? [...stored] : Array(columns).fill(1) as number[];
+    const paint = () => {
+      container.style.gridTemplateColumns = weights.map(weight => `minmax(0, ${weight}fr)`).join(' 8px ');
+    };
+    if (!divided) container.style.gridTemplateColumns = '';
+    else paint();
+    shown.forEach((frame, index) => {
+      frame.style.gridColumn = divided ? String(index % columns * 2 + 1) : '';
+      frame.style.gridRow = divided ? String(Math.floor(index / columns) + 1) : '';
+    });
+    if (!divided || columns < 2) return;
+    for (let index = 0; index < shown.length - 1; index++) {
+      const column = index % columns;
+      if (column === columns - 1) continue;
+      const left = shown[index]!; const right = shown[index + 1]!;
+      const handle = document.createElement('div'); handle.className = 'paneResize'; handle.tabIndex = 0;
+      handle.style.gridColumn = String(column * 2 + 2); handle.style.gridRow = String(Math.floor(index / columns) + 1);
+      handle.setAttribute('role', 'separator'); handle.setAttribute('aria-orientation', 'vertical');
+      handle.setAttribute('aria-label', `Resize chat columns ${column + 1} and ${column + 2}`);
+      handle.setAttribute('aria-valuemin', '0'); handle.setAttribute('aria-valuemax', '100');
+      handle.setAttribute('aria-valuenow', String(Math.round(100 * weights[column]! / (weights[column]! + weights[column + 1]!))));
+      handle.title = 'Drag or use arrow keys to resize columns. Double-click or press Home for equal widths.';
+      const save = () => { columnWeights[String(columns)] = [...weights]; persist(); };
+      const reset = () => { weights.fill(1); paint(); save(); };
+      const startResize = () => ({ left: left.getBoundingClientRect().width, right: right.getBoundingClientRect().width, total: weights[column]! + weights[column + 1]! });
+      const resize = (start: ReturnType<typeof startResize>, delta: number) => {
+        const size = start.left + start.right;
+        const width = Math.max(220, Math.min(size - 220, start.left + delta));
+        weights[column] = start.total * width / size; weights[column + 1] = start.total - weights[column]!;
+        handle.setAttribute('aria-valuenow', String(Math.round(100 * width / size))); paint();
+      };
+      handle.addEventListener('dblclick', reset);
+      handle.addEventListener('keydown', event => {
+        if (event.key === 'Home') { event.preventDefault(); reset(); }
+        else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+          event.preventDefault(); resize(startResize(), (event.key === 'ArrowRight' ? 1 : -1) * (event.shiftKey ? 60 : 20)); save();
+        }
+      });
+      handle.addEventListener('pointerdown', event => {
+        if (event.button !== 0) return;
+        event.preventDefault(); const start = startResize(); const x = event.clientX;
+        container.classList.add('resizing'); handle.setPointerCapture(event.pointerId);
+        const move = (next: PointerEvent) => resize(start, next.clientX - x);
+        const end = () => { container.classList.remove('resizing'); handle.removeEventListener('pointermove', move); handle.removeEventListener('pointerup', end); handle.removeEventListener('pointercancel', end); save(); };
+        handle.addEventListener('pointermove', move); handle.addEventListener('pointerup', end); handle.addEventListener('pointercancel', end);
+      });
+      container.append(handle);
+    }
+  }
+  new ResizeObserver(layoutColumns).observe(container);
   let timer: ReturnType<typeof setTimeout>;
   const post = (message: unknown) => api.postMessage(message);
   connectButton.addEventListener('click', () => post({ type: 'connectSession', channel: 'telegram', paneId: active }));
@@ -71,7 +133,7 @@ export async function startWorkspace() {
     acquire(id: string) {
       return {
         getState: () => states[id],
-        setState(state: unknown) { states[id] = state; api.setState({ panes: states }); },
+        setState(state: unknown) { states[id] = state; persist(); },
         postMessage(message: { type: string }) {
           if (!frames.has(id)) return;
           if (message.type === 'ready') {
@@ -142,7 +204,7 @@ export async function startWorkspace() {
     select.value = active;
     select.title = select.selectedOptions[0]?.textContent ?? 'Open chats';
     document.getElementById('chatCount')!.textContent = String(message.chats.length);
-    const divided = message.split && message.chats.length > 1;
+    divided = message.split && message.chats.length > 1;
     split.setAttribute('aria-pressed', String(divided));
     (split as HTMLButtonElement).disabled = message.chats.length < 2;
     split.title = message.chats.length < 2 ? 'Open another chat to use split view' : 'Show open chats side by side';
@@ -164,12 +226,13 @@ export async function startWorkspace() {
       frame.classList.toggle('active', chat.id === active);
       frame.onload = () => syncTheme(frame!); syncTheme(frame);
     }
+    layoutColumns();
     if (changed) for (const [id, frame] of frames) if (!frame.hidden) {
       for (const animation of frame.getAnimations()) animation.cancel();
       const before = previous.get(id);
       if (before) movePane(frame, before); else enter(frame, true);
     }
-    api.setState({ panes: states });
+    persist();
   });
   select.addEventListener('change', () => post({ type: 'activateChat', id: select.value }));
   document.getElementById('addChat')!.addEventListener('click', () => post({ type: 'createChat' }));

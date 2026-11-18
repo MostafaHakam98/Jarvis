@@ -764,19 +764,20 @@ test('all mixed attachment labels survive history save, restore, export and impo
   assert.deepEqual(restored.chat.state.attachments, [], 'sent files are not silently attached to a new request');
 });
 
-test('queued turns snapshot model, provider, effort and selected native skill independently of later choices', async () => {
+test('queued turns snapshot model, provider, effort, delegation and selected native skill independently of later choices', async () => {
   const agents = { claude: new FakeAgent('claude'), gemini: new FakeAgent('gemini'), codex: new FakeAgent('codex') };
-  let choice = { model: 'first', provider: '', effort: 'low' as const };
+  let choice = { model: 'first', provider: '', effort: 'low' as const, subagents: 'auto' as 'auto' | 'off' };
   const chat = new Chat(agents, '/fixture', { conversation: () => undefined, remember: () => {} }, () => {}, 'codex', 'ask', undefined, '', () => choice);
   let finish!: () => void;
   agents.codex.script = async () => { if (agents.codex.runs.length === 1) await new Promise<void>(resolve => { finish = resolve; }); };
   const first = chat.send('First request'); await new Promise(resolve => setImmediate(resolve));
-  choice = { model: 'queued-model', provider: 'proxy', effort: 'low' };
+  choice = { model: 'queued-model', provider: 'proxy', effort: 'low', subagents: 'off' };
   const skill = { id: 'fixture', name: 'fixture', description: '', path: '/fixture/SKILL.md' };
   await chat.send('/fixture queued request', false, { skills: [skill] });
-  choice = { model: 'later-model', provider: '', effort: 'low' }; skill.path = '/changed';
+  choice = { model: 'later-model', provider: '', effort: 'low', subagents: 'auto' }; skill.path = '/changed';
   finish(); await first;
   assert.equal(agents.codex.runs[1]?.model, 'queued-model'); assert.equal(agents.codex.runs[1]?.provider, 'proxy');
+  assert.equal(agents.codex.runs[1]?.subagents, 'off');
   assert.equal(agents.codex.runs[1]?.effort, 'low'); assert.equal(agents.codex.runs[1]?.skills?.[0]?.path, '/fixture/SKILL.md');
 });
 
@@ -1066,4 +1067,22 @@ test('phone attachments reach the agent without consuming composer drafts or lea
   assert.equal(agents.claude.runs[1]?.images, undefined); assert.equal(agents.claude.runs[1]?.text, 'Next phone request');
   await chat.send('Send my draft'); assert.match(agents.claude.runs[2]?.text ?? '', /Desktop draft/);
   chat.dispose();
+});
+
+test('worker content cannot overwrite main replies or contaminate handoff context', async () => {
+  const { chat, agents } = fixture();
+  agents.claude.script = async hooks => {
+    hooks.emit({ type: 'worker', id: 'reviewer', label: 'Review', status: 'running', prompt: 'Review' });
+    hooks.emit({ type: 'textDone', id: 'same', text: 'Main reply' });
+    hooks.emit({ type: 'textDone', id: 'same', text: 'Worker reply', workerId: 'reviewer' });
+    hooks.emit({ type: 'text', id: 'same', delta: ' updated', workerId: 'reviewer' });
+    hooks.emit({ type: 'done' });
+  };
+  await chat.send('Fix');
+  assert.ok(chat.transcript.some(entry => entry.id === 'same' && entry.kind === 'assistant' && entry.text === 'Main reply'));
+  assert.ok(chat.transcript.some(entry => entry.id === 'reviewer:same' && entry.kind === 'assistant' && entry.text === 'Worker reply updated' && entry.workerId === 'reviewer'));
+  assert.ok(chat.transcript.some(entry => entry.kind === 'worker' && entry.status === 'unknown'));
+  await chat.setAgent('codex'); await chat.send('Continue');
+  assert.match(agents.codex.runs[0]!.text, /Main reply/);
+  assert.doesNotMatch(agents.codex.runs[0]!.text, /Worker reply/);
 });

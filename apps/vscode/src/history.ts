@@ -15,11 +15,13 @@ const ask = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('refine'), original: text, refined: text, by: text }),
 ]);
 const id = z.string().min(1).max(200);
+const ownership = { workerId: id.optional() };
 const entry = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('worker'), id, label: text, parentId: id.optional(), status: z.enum(['running', 'done', 'error', 'stopped', 'unknown']), prompt: text.optional(), result: text.optional() }),
   z.object({ kind: z.literal('user'), id, text, attachments: z.array(z.string()).max(10), history: z.boolean().optional(), refined: text.optional(), refinedBy: text.optional(), via: z.string().max(80).optional(), voice: z.boolean().optional() }),
-  z.object({ kind: z.literal('assistant'), id, text, history: z.boolean().optional() }),
-  z.object({ kind: z.literal('thinking'), id, text }),
-  z.object({ kind: z.literal('tool'), id, title: text, detail: text.optional(), status: z.enum(['running', 'done', 'error']), output: text.optional() }),
+  z.object({ kind: z.literal('assistant'), id, text, history: z.boolean().optional(), ...ownership }),
+  z.object({ kind: z.literal('thinking'), id, text, ...ownership }),
+  z.object({ kind: z.literal('tool'), id, title: text, detail: text.optional(), status: z.enum(['running', 'done', 'error']), output: text.optional(), ...ownership }),
   z.object({ kind: z.literal('ask'), id, ask, state: z.enum(['pending', 'answered', 'expired']), answer: AnswerSchema.optional() }),
   z.object({ kind: z.literal('notice'), id, text, tone: z.enum(['info', 'error']) }),
   z.object({ kind: z.literal('done'), id, text }),
@@ -39,6 +41,7 @@ export const MAX_HISTORY_BYTES = 20 * 1024 * 1024;
 /** No live approvals or tools survive a restart/import; they require a new agent turn. */
 export function inactiveEntries(entries: Entry[]): Entry[] {
   return entries.map(item => item.kind === 'ask' && item.state === 'pending' ? { ...item, state: 'expired' }
+    : item.kind === 'worker' && item.status === 'running' ? { ...item, status: 'unknown' }
     : item.kind === 'tool' && item.status === 'running' ? { ...item, status: 'error', output: 'Interrupted before completion.' } : item);
 }
 

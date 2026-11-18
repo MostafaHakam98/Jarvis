@@ -123,8 +123,12 @@ test('a queue paused by a usage limit can switch accounts, keeps its requests an
   await f.send('main', { type: 'send', text: 'Run the tests' });
   for (let i = 0; i < 20 && !first.chat.state.queueResumesAt; i++) await tick();
   assert.ok(first.chat.state.queueResumesAt);
-  first.account = async () => {};
-  await f.send('main', { type: 'account', agent: 'claude', action: 'login' });
+  const accountActions: string[] = [];
+  first.account = async action => { accountActions.push(action); };
+  for (const action of ['login', 'logout', 'login', 'logout', 'login'] as const) {
+    await f.send('main', { type: 'account', agent: 'claude', action });
+  }
+  assert.deepEqual(accountActions, ['login', 'logout', 'login', 'logout', 'login'], 'completed sign-in does not prevent immediate sign-out or another sign-in');
   assert.ok(first.messages.includes('account'), 'a paused queue does not block the account change');
   assert.equal(first.chat.state.queueResumesAt, undefined, 'no automatic resume during or after the change');
   assert.deepEqual(first.chat.state.queue?.map(item => item.text), ['Run the tests']);
