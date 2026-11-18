@@ -928,3 +928,14 @@ details.connectionCredentials { border-top: 1px solid var(--edge); padding-top: 
   .connectionTokenRow > input { flex: auto; width: 100%; }
   .connectionTokenRow > button { align-self: flex-start; }
 }
+
+/* Attention appears only when action is needed; it never competes with ordinary streamed status. */
+.workspaceAttention { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 12px; border-bottom: 1px solid color-mix(in srgb, var(--amber) 30%, var(--edge)); background: color-mix(in srgb, var(--amber) 9%, var(--bg)); font-size: 12px; }
+.workspaceAttention > span { min-width: 0; overflow-wrap: anywhere; }
+.workspaceAttention button { flex: none; font-size: 11px; padding: 4px 8px; }
+.codeFrame { min-width: 0; margin: 0 0 .8em; border: 1px solid var(--border); border-radius: 9px; overflow: hidden; background: var(--code-bg); }
+.codeFrameHeader { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 5px 8px 5px 12px; border-bottom: 1px solid var(--edge); font-size: 11px; color: var(--muted); }
+.codeFrameHeader .codeCopy { position: static; flex: none; min-height: 25px; }
+.markdown .codeFrame pre { margin: 0; padding: 10px 12px; border: 0; border-radius: 0; max-width: 100%; direction: ltr; text-align: left; }
+.markdown .codeFrame pre::before { content: none; }
+.codeFrame pre:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }

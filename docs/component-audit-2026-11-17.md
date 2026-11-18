@@ -1,5 +1,7 @@
 # Jarvis 0.9.2 — component survey, release audit and installation
 
+> Historical 0.9.2 report. Findings F2–F7 were addressed or mitigated in [the 0.9.3 follow-up](component-audit-0.9.3.md). Keep the original observations below as the baseline; they do not describe current source. The follow-up records the remaining upstream and acceptance limits.
+
 Date: 2026-11-17. Target: this Linux machine, desktop and VS Code extension.
 
 ## Outcome and scope

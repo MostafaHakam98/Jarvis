@@ -1,6 +1,7 @@
+import { APP_VERSION } from '../version.js';
 import type { AgentCatalog, Effort, SteerResult } from './types.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { createInterface } from 'node:readline';
+import { CodexRpc, RpcFailure } from './codex-rpc.js';
 import { relative, isAbsolute } from 'node:path';
 import { ActionFailure } from '@jarvis/audio/errors';
 import { clip, LIMIT_TEXT, tidyCommand, UsageLimitReached, type Agent, type AgentEvent, type Answer, type Completion, type Conversation, type HistoryMessage, type Mode, type TurnHooks, type TurnInput } from './types.js';
@@ -13,10 +14,6 @@ import { loginLink } from './auth.js';
 
 /* Codex app-server speaks JSON-RPC over stdio. Generate the full protocol with `codex app-server generate-ts`. */
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
-type Listener = (method: string, params: Json) => void;
-class RpcFailure extends ActionFailure {
-  constructor(message: string, readonly code: number | undefined) { super(message); }
-}
 const userInput = (input: TurnInput) => [
   { type: 'text', text: (input.mode === 'plan' ? PLAN_PREFIX : '') + (input.voice ? VOICE_PREFIX : '') + input.text, text_elements: [] },
   ...(input.skills ?? []).filter(skill => skill.path).map(skill => ({ type: 'skill', name: skill.name, path: skill.path })),
@@ -32,67 +29,8 @@ export function codexUsage(snapshot: Json): Usage {
   }) };
 }
 
-export class CodexServer {
-  alive = true;
-  private next = 0;
-  private stderr = '';
-  private readonly pending = new Map<number, { resolve(value: Json): void; reject(error: Error): void }>();
-  private readonly listeners = new Set<Listener>();
-  /** Handles requests Codex sends to us (approvals, questions). */
-  handler: ((method: string, params: Json) => Promise<unknown>) | undefined;
-
-  constructor(private readonly child: ChildProcessWithoutNullStreams) {
-    createInterface({ input: child.stdout }).on('line', line => this.receive(line));
-    child.stderr.on('data', (chunk: Buffer) => { this.stderr = (this.stderr + chunk.toString()).slice(-4000); });
-    const stopped = (reason: string) => {
-      if (!this.alive) return;
-      this.alive = false;
-      const error = new ActionFailure(friendlyCodexError(`${reason}\n${this.stderr}`));
-      for (const request of this.pending.values()) request.reject(error);
-      this.pending.clear();
-      for (const listener of this.listeners) listener('$exit', { message: error.message });
-    };
-    child.on('exit', code => stopped(`Codex stopped unexpectedly (exit ${code ?? 'signal'}).`));
-    child.on('error', error => stopped(error.message));
-    child.stdin.on('error', () => { /* Reported through exit. */ });
-  }
-  request<T = Json>(method: string, params: unknown): Promise<T> {
-    if (!this.alive) return Promise.reject(new ActionFailure('Codex is not running.'));
-    const id = ++this.next;
-    return new Promise<T>((resolve, reject) => {
-      this.pending.set(id, { resolve: value => resolve(value as T), reject });
-      this.write({ id, method, params });
-    });
-  }
-  notify(method: string, params?: unknown) { this.write(params === undefined ? { method } : { method, params }); }
-  on(listener: Listener): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }
-  dispose() {
-    if (!this.alive) return;
-    this.alive = false; this.child.kill();
-    const error = new ActionFailure('This chat is closed.');
-    for (const pending of this.pending.values()) pending.reject(error);
-    this.pending.clear();
-    for (const listener of this.listeners) listener('$exit', { message: error.message });
-    this.listeners.clear();
-  }
-  private write(message: unknown) { if (this.alive) this.child.stdin.write(`${JSON.stringify(message)}\n`); }
-  private receive(line: string) {
-    let message: Json;
-    try { message = JSON.parse(line) as Json; } catch { return; }
-    if (message.method && message.id !== undefined) {
-      const handle = this.handler ?? (() => Promise.reject(new Error('No active turn')));
-      void handle(message.method, message.params ?? {}).then(
-        result => this.write({ id: message.id, result }),
-        (error: unknown) => this.write({ id: message.id, error: { code: -32000, message: error instanceof Error ? error.message : 'Declined' } }));
-    } else if (message.id !== undefined) {
-      const request = this.pending.get(message.id);
-      this.pending.delete(message.id);
-      if (message.error) request?.reject(new RpcFailure(friendlyCodexError(String(message.error.message ?? 'Codex request failed')), message.error.code));
-      else request?.resolve(message.result ?? {});
-    } else if (message.method) {
-      for (const listener of this.listeners) listener(message.method, message.params ?? {});
-    }
-  }
+export class CodexServer extends CodexRpc {
+  constructor(child: ChildProcessWithoutNullStreams, timeoutMs = 30_000) { super(child, friendlyCodexError, timeoutMs); }
 }
 
 export function friendlyCodexError(detail: string): string {
@@ -194,7 +132,7 @@ export class CodexAgent implements Agent {
   async logout() { await (await this.connect()).request('account/logout', {}); this.resetConnection(); }
   async login(action: AccountAction) {
     action.signal.throwIfAborted();
-    const server = await this.connect();
+    const server = await this.connect(action.signal);
     action.signal.throwIfAborted();
     let loginId: string | undefined;
     let finish!: (error?: Error) => void;
@@ -212,7 +150,7 @@ export class CodexAgent implements Agent {
     action.signal.addEventListener('abort', cancel, { once: true });
     completed.catch(() => {});
     try {
-      const result = await server.request('account/login/start', { type: 'chatgpt' });
+      const result = await server.request('account/login/start', { type: 'chatgpt' }, { signal: action.signal });
       loginId = result.loginId;
       if (action.signal.aborted) { cancel(); action.signal.throwIfAborted(); }
       const url = typeof result.authUrl === 'string' ? loginLink(result.authUrl) : undefined;
@@ -231,7 +169,7 @@ export class CodexAgent implements Agent {
     return { label, ...(limits?.rateLimits ? { usage: codexUsage(limits.rateLimits) } : {}) };
   }
 
-  private async connect(): Promise<CodexServer> {
+  private async connect(signal?: AbortSignal): Promise<CodexServer> {
     if (this.disposed) throw new ActionFailure('This chat is closed.');
     if (this.starting) return this.starting;
     if (this.server?.alive) return this.server;
@@ -239,7 +177,7 @@ export class CodexAgent implements Agent {
       const server = new CodexServer(await this.launch(await this.find()));
       if (this.disposed) { server.dispose(); throw new ActionFailure('This chat is closed.'); }
       this.server = server;
-      await server.request('initialize', { clientInfo: { name: 'jarvis', title: 'Jarvis', version: '0.8.0' }, capabilities: null });
+      await server.request('initialize', { clientInfo: { name: 'jarvis', title: 'Jarvis', version: APP_VERSION }, capabilities: null }, { ...(signal ? { signal } : {}) });
       if (this.disposed) { server.dispose(); throw new ActionFailure('This chat is closed.'); }
       server.notify('initialized');
       this.server = server; this.loaded.clear(); this.selections.clear(); this.models = undefined;
@@ -298,8 +236,9 @@ export class CodexAgent implements Agent {
 
   /** An ephemeral, read-only thread with low reasoning effort: fast, and never listed with your conversations. */
   async complete(request: Completion, signal: AbortSignal): Promise<string> {
-    const server = await this.connect();
-    const opened = await server.request<Json>('thread/start', { cwd: request.cwd, approvalPolicy: 'never', sandbox: 'read-only', ephemeral: true, developerInstructions: request.instructions, ...(request.model ? { model: request.model } : {}), ...(request.provider ? { modelProvider: request.provider } : {}) });
+    const server = await this.connect(signal);
+    signal.throwIfAborted();
+    const opened = await server.request<Json>('thread/start', { cwd: request.cwd, approvalPolicy: 'never', sandbox: 'read-only', ephemeral: true, developerInstructions: request.instructions, ...(request.model ? { model: request.model } : {}), ...(request.provider ? { modelProvider: request.provider } : {}) }, { signal });
     const threadId = String(opened.thread.id);
     signal.throwIfAborted();
     const model = request.model || (request.provider ? undefined : await this.override(server, String(opened.model ?? ''), ''));
@@ -317,34 +256,37 @@ export class CodexAgent implements Agent {
         }
       });
     });
+    void finished.catch(() => {});
+    let cancelWait: (() => void) | undefined;
     const interrupt = () => { if (turnId) void server.request('turn/interrupt', { threadId, turnId }).catch(() => {}); };
     signal.addEventListener('abort', interrupt, { once: true });
     try {
       const response = await server.request<Json>('turn/start', { threadId, cwd: request.cwd, ...(request.provider ? {} : { effort: 'low' }), ...(model ? { model } : {}),
-        input: [{ type: 'text', text: request.prompt, text_elements: [] }, ...(request.images ?? []).map(image => ({ type: 'image', url: imageUrl(image) }))] });
+        input: [{ type: 'text', text: request.prompt, text_elements: [] }, ...(request.images ?? []).map(image => ({ type: 'image', url: imageUrl(image) }))] }, { signal });
       turnId = response.turn?.id;
       if (signal.aborted) interrupt();
-      const text = await Promise.race([finished, new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))]);
+      const text = await Promise.race([finished, new Promise<never>((_, reject) => { cancelWait = () => reject(signal.reason); if (signal.aborted) cancelWait(); else signal.addEventListener('abort', cancelWait, { once: true }); })]);
       return text;
     } finally {
-      off(); signal.removeEventListener('abort', interrupt);
+      off(); signal.removeEventListener('abort', interrupt); if (cancelWait) signal.removeEventListener('abort', cancelWait);
     }
   }
 
   async run(input: TurnInput, hooks: TurnHooks, signal: AbortSignal): Promise<void> {
-    const server = await this.connect();
+    const server = await this.connect(signal);
+    signal.throwIfAborted();
     const policy = policies[input.mode];
     let threadId = input.conversationId;
     const configured = input.model ?? this.model();
     const selection = JSON.stringify([configured, input.provider ?? '']);
     if (threadId && this.loaded.has(threadId) && this.selections.get(threadId) !== selection) {
-      await server.request('thread/unload', { threadId }); this.loaded.delete(threadId);
+      await server.request('thread/unload', { threadId }, { signal }); this.loaded.delete(threadId);
     }
     const options = { ...(configured ? { model: configured } : {}), ...(input.provider ? { modelProvider: input.provider } : {}) };
     if (!threadId || !this.loaded.has(threadId)) {
       const opened = threadId
-        ? await server.request<Json>('thread/resume', { threadId, cwd: input.cwd, approvalPolicy: policy.approvalPolicy, sandbox: policy.sandbox, excludeTurns: true, ...options })
-        : await server.request<Json>('thread/start', { cwd: input.cwd, approvalPolicy: policy.approvalPolicy, sandbox: policy.sandbox, ...options });
+        ? await server.request<Json>('thread/resume', { threadId, cwd: input.cwd, approvalPolicy: policy.approvalPolicy, sandbox: policy.sandbox, excludeTurns: true, ...options }, { signal })
+        : await server.request<Json>('thread/start', { cwd: input.cwd, approvalPolicy: policy.approvalPolicy, sandbox: policy.sandbox, ...options }, { signal });
       threadId = String(opened.thread.id);
       this.loaded.set(threadId, input.provider ? undefined : await this.override(server, String(opened.model ?? ''), configured));
       this.selections.set(threadId, selection);
@@ -386,6 +328,7 @@ export class CodexAgent implements Agent {
         }
       });
     });
+    void finished.catch(() => {});
     const handler: CodexServer['handler'] = async (method, params) => {
       if (params.threadId !== threadId) throw new Error('Unknown thread');
       if (method === 'item/commandExecution/requestApproval') {
@@ -424,7 +367,7 @@ export class CodexAgent implements Agent {
       const response = await server.request<Json>('turn/start', {
         threadId, cwd: input.cwd, ...(input.effort ? { effort: input.effort } : {}), approvalPolicy: policy.approvalPolicy, sandboxPolicy: policy.sandboxPolicy, ...(model ? { model } : {}),
         input: userInput(input),
-      });
+      }, { signal });
       turnId ??= response.turn?.id;
       if (signal.aborted) interrupt();
       await finished;

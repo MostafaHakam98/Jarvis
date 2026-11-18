@@ -60,6 +60,15 @@ try {
     await page.goto(origin);
     const first = page.frameLocator('iframe[data-chat="main"]');
     await first.locator('#input').fill('Draft for first chat');
+    await page.evaluate(() => { const host = window as any; host.emit({ type: 'workspace', active: 'main', split: false, chats: [{ id: 'main', title: 'First chat', busy: true, waiting: true }] }); });
+    await page.locator('#workspaceAttention').waitFor();
+    assert.equal(await page.locator('#attentionSummary').innerText(), '1 chat needs your answer');
+    await page.screenshot({ path: `.tmp/ui/${app}-${theme}-audit-attention.png`, animations: 'disabled' });
+    await page.locator('#nextWaiting').click();
+    assert.deepEqual(await page.evaluate('window.posted.at(-1)'), { type: 'activateChat', id: 'main' });
+    await page.evaluate(() => (window as any).layout());
+    await page.locator('#workspaceAttention').waitFor({ state: 'hidden' });
+
     await page.evaluate(() => {
       const host = window as any;
       host.state('main').chat.usage = { inputTokens: 1000, cache: { inputTokens: 1000, readTokens: 700, writeTokens: 150 } };

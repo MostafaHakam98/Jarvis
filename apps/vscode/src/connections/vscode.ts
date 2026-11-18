@@ -24,7 +24,7 @@ export class ExtensionTelegram {
   constructor(context: vscode.ExtensionContext, base: Platform, private readonly workspace: ChatWorkspace,
     private readonly post: (message: WorkspaceHostMessage | DesktopHostMessage) => void) {
     const key = createHash('sha256').update(base.folder?.path ?? 'no-folder').digest('hex').slice(0, 24);
-    const state = new JsonFile<DesktopState>(join(base.storage, `telegram-${key}.json`), { global: {}, folders: {} });
+    const state = new JsonFile<DesktopState>(join(base.storage, `telegram-${key}.json`), { global: {}, folders: {} }, message => { void vscode.window.showWarningMessage(message); });
     const listeners = new Set<(affects: (key: string) => boolean) => void>();
     // Each VS Code window owns its enable flag. A global flag would make all windows compete on a click.
     const settings: Settings = {

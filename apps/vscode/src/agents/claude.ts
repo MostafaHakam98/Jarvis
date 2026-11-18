@@ -1,3 +1,4 @@
+import { APP_VERSION } from '../version.js';
 import { claudeModels } from '../composer-options.js';
 import type { AgentCatalog, SteerResult } from './types.js';
 import { relative, isAbsolute } from 'node:path';
@@ -127,7 +128,7 @@ export class ClaudeAgent implements Agent {
   /** Plan quota without a model request: an idle session answers /usage over the control channel, then closes. */
   private async planUsage(): Promise<Usage | undefined> {
     const [executable, sdk] = await Promise.all([this.find(), this.sdk()]);
-    const env: Record<string, string | undefined> = { ...process.env, CLAUDE_AGENT_SDK_CLIENT_APP: 'jarvis/0.8.0' };
+    const env: Record<string, string | undefined> = { ...process.env, CLAUDE_AGENT_SDK_CLIENT_APP: `jarvis/${APP_VERSION}` };
     delete env.CLAUDECODE;
     const abortController = new AbortController();
     let release = () => {};
@@ -185,7 +186,7 @@ export class ClaudeAgent implements Agent {
     const abort = () => abortController.abort();
     signal.addEventListener('abort', abort, { once: true });
     if (signal.aborted) abort();
-    const env: Record<string, string | undefined> = { ...process.env, CLAUDE_AGENT_SDK_CLIENT_APP: 'jarvis/0.8.0' };
+    const env: Record<string, string | undefined> = { ...process.env, CLAUDE_AGENT_SDK_CLIENT_APP: `jarvis/${APP_VERSION}` };
     delete env.CLAUDECODE;
     let stderr = '';
     try {
@@ -220,7 +221,7 @@ export class ClaudeAgent implements Agent {
     const abort = () => abortController.abort();
     signal.addEventListener('abort', abort, { once: true });
     if (signal.aborted) abort();
-    const env: Record<string, string | undefined> = { ...process.env, CLAUDE_AGENT_SDK_CLIENT_APP: 'jarvis/0.8.0' };
+    const env: Record<string, string | undefined> = { ...process.env, CLAUDE_AGENT_SDK_CLIENT_APP: `jarvis/${APP_VERSION}` };
     delete env.CLAUDECODE;
     let stderr = '';
     const streamed = new Set<string>();

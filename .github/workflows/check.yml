@@ -1,0 +1,50 @@
+name: Verify Jarvis
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npx playwright-core install --with-deps chromium
+      - name: Verify source, dependencies, browser views and VSIX
+        run: |
+          export JARVIS_CHROME_PATH="$(node --input-type=module -e 'import {chromium} from "playwright-core"; process.stdout.write(chromium.executablePath())')"
+          node scripts/ci-check.mjs
+      - name: Build Linux packages
+        run: node scripts/package-desktop.mjs --linux
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: jarvis-linux-evidence
+          path: |
+            apps/vscode/*.vsix
+            apps/desktop/release/*.deb
+            apps/desktop/release/*.AppImage
+            .tmp/ui/
+  windows-package:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: node scripts/package-desktop.mjs --win --require-installer
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-windows-packages
+          path: |
+            apps/desktop/release/*.exe
+            apps/desktop/release/*.zip

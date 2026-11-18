@@ -2,9 +2,17 @@
 
 Status: Telegram text and voice input are implemented and user-confirmed after connection fixes. Voice replies are implemented; full playback/approval acceptance remains recorded below. Phase 4 adds approved repositories, phone agent/mode controls, persistent routines, login startup, and the speech/UI reliability fixes. Automated verification and remaining live checks are listed per item.
 Scope: Telegram and routines run natively in both desktop and VS Code. Login startup remains desktop-only. A shared session connection action selects the existing chat and an authenticated local owner transfers the saved bot/pairing between idle hosts without competing pollers. WhatsApp and a Jarvis app remain future adapters. See [the connection walkthrough](using-vscode-and-telegram.md).
-Last checked against the code: 2026-11-17 (desktop and VS Code packages 0.9.2, now installed). Earlier installation/source records below are historical. Current release verification is in the component audit.
+Last checked against the code: 2026-11-18 (0.9.3 packaged and installed; see the current audit for verification). Earlier installation/source records below are historical. Current release verification is in the component audit.
 
 Installation verification on 2026-11-16: upgraded the machine's `.deb` installation from 0.8.0 to 0.9.1, installed extension 0.9.0 and verified installed bundle hashes. Existing desktop data was backed up before importing the encrypted development-profile token and pairing. The installed desktop passed its isolated UI smoke test without `--no-sandbox`, then started on the Bespoke repository and recorded successful Telegram polling. Typecheck, build, 270 unit tests, browser/workspace UI checks and the native extension-host connection test passed; real local OGG/Opus transcription and voice encoding checks passed too. Native extension protocol tests use a fake Telegram adapter and paired fixture; phone playback and the remaining live acceptance items below are not inferred from those tests. Reload VS Code to activate the installed extension.
+
+## Audit hardening — 0.9.3, 2026-11-18
+
+Codex control requests now have cancellation/deadlines, neural speech workers have readiness/render watchdogs and recover on retry, and damaged profile state is preserved before defaults are used. Shared views now surface chats waiting for an answer and keep keyboard-accessible code-copy controls outside horizontal scrolling. Client version metadata follows the package version.
+
+Compatible dependency updates resolved the earlier Hono/Azure/minimatch findings. A fresh scan additionally found GHSA-fc5q-39xc-vjpf in packaging-only picomatch, with no patched release available. A hash-checked install-time mitigation rejects repeated extglobs; the time-limited audit policy keeps the raw findings visible and rejects other advisories. Runtime audit is clean. See [current component grades, evidence and limitations](component-audit-0.9.3.md) and [development/recovery instructions](development.md).
+
+Local source history and GitHub/GitLab CI definitions are now present, including a native Windows packaging job. No remote or remote pipeline result is claimed. Phone acceptance items, including **2.4 and 2.5**, remain unchanged. [The feature catalog](jarvis-feature-ideas.md) contains proposals, not approved scope or shipped capabilities. The recommended next product bet is an explicit Away mode combining readiness checks, bounded repository missions and meaningful Telegram updates.
 
 ## Installed release and audit — 2026-11-17
 

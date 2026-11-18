@@ -1,7 +1,7 @@
 {
   "name": "jarvis-desktop",
   "productName": "Jarvis",
-  "version": "0.9.2",
+  "version": "0.9.3",
   "description": "Talk to Claude Code, Codex or Gemini from a desktop window: speak or type, watch the work, approve changes.",
   "private": true,
   "type": "module",
@@ -14,8 +14,7 @@
   "main": "dist/main.cjs",
   "desktopName": "jarvis.desktop",
   "devDependencies": {
-    "electron": "44.9.3",
-    "electron-builder": "26.18.0"
+    "electron": "44.9.3"
   },
   "build": {
     "appId": "dev.saycraft.jarvis",

@@ -1,0 +1,201 @@
+{
+  "version": "0.9.3",
+  "checkedAtUtc": "2026-11-18T10:50:41.202248+00:00",
+  "baselineCommit": "e8fbeaa6809fab6132c68dedaabdc3fba3038644",
+  "sourceRevision": "0.9.3 hardening changes recorded by the commit containing this manifest",
+  "checks": {
+    "source": {
+      "command": "npm run check",
+      "unitPassed": 305,
+      "failed": 0,
+      "log": ".tmp/audit-fix-check.log"
+    },
+    "browser": {
+      "command": "npm run verify:ci",
+      "hostThemeCases": 8,
+      "result": "pass",
+      "log": ".tmp/audit-fix-ci-full.log"
+    },
+    "installedDesktop": {
+      "command": "JARVIS_DESKTOP_EXECUTABLE=/opt/Jarvis/jarvis node scripts/desktop-test.mjs ui",
+      "result": "pass",
+      "log": ".tmp/audit-fix-installed-desktop.log"
+    },
+    "installedExtension": {
+      "command": "JARVIS_EXTENSION_PATH=<installed-0.9.3> JARVIS_EXPECT_EXTENSION_VERSION=0.9.3 node scripts/vscode-test.mjs ui",
+      "result": "pass",
+      "log": ".tmp/audit-fix-installed-vscode.log"
+    },
+    "localVoice": {
+      "input": "Small; bundled OGG/Opus fixture; expected words passed",
+      "output": "valid OGG/Opus; no playback/upload"
+    },
+    "cleanInstall": {
+      "result": "pass",
+      "detail": "Isolated temporary npm ci, automatic mitigation and dependency compatibility; 456 packages installed"
+    },
+    "dependencies": {
+      "runtimeFindings": 0,
+      "developmentAggregateEntries": 10,
+      "upstreamAdvisories": [
+        "GHSA-fc5q-39xc-vjpf"
+      ],
+      "disposition": "temporary hash-checked mitigation; repeated extglobs disabled; full raw npm audit remains nonzero",
+      "expires": "2026-12-18"
+    },
+    "ciYaml": {
+      "result": "parsed",
+      "remotePipelineRun": false
+    },
+    "windows": {
+      "zip": "cross-built on Linux and payload compared",
+      "nativeInstallerRun": false,
+      "nativeRuntimeTest": false
+    }
+  },
+  "installedPayloads": [
+    {
+      "source": "apps/vscode/dist/claude-agent-sdk.mjs",
+      "installed": "/home/mostafahakam/.vscode/extensions/saycraft-local.saycraft-vscode-0.9.3/dist/claude-agent-sdk.mjs",
+      "sha256": "77f5f1444d64e3fc9d88191a7478fbf9634fd1a89c15ff730081272f59612bab",
+      "match": true
+    },
+    {
+      "source": "apps/vscode/dist/style.css",
+      "installed": "/home/mostafahakam/.vscode/extensions/saycraft-local.saycraft-vscode-0.9.3/dist/style.css",
+      "sha256": "fbf3a562fc4be4593e580f235cbcb8bfa18b11fffd81391b2e144ad0947b8d94",
+      "match": true
+    },
+    {
+      "source": "apps/vscode/dist/webview.js",
+      "installed": "/home/mostafahakam/.vscode/extensions/saycraft-local.saycraft-vscode-0.9.3/dist/webview.js",
+      "sha256": "a6997c61fd798c3b1364225948927171fdbbcfdf49e33f0cc8f7adbb1efe293e",
+      "match": true
+    },
+    {
+      "source": "apps/vscode/dist/extension.cjs",
+      "installed": "/home/mostafahakam/.vscode/extensions/saycraft-local.saycraft-vscode-0.9.3/dist/extension.cjs",
+      "sha256": "80ce2edb7240a5fc676c763b4f9ba739a59c7f98cf0ce798a73762e0d9146fda",
+      "match": true
+    },
+    {
+      "source": "apps/vscode/resources/encode-voice.py",
+      "installed": "/home/mostafahakam/.vscode/extensions/saycraft-local.saycraft-vscode-0.9.3/resources/encode-voice.py",
+      "sha256": "e6c7c0b032033dc678b8f8f2f854c62f30e5c664b20d1615ca72f7f448dc08b9",
+      "match": true
+    },
+    {
+      "source": "apps/vscode/resources/voice-worker.py",
+      "installed": "/home/mostafahakam/.vscode/extensions/saycraft-local.saycraft-vscode-0.9.3/resources/voice-worker.py",
+      "sha256": "c684aa2f91fe68e621575115533049ef8b21328c0c8ddf99dfe09031135d9a58",
+      "match": true
+    },
+    {
+      "source": "apps/vscode/resources/jarvis.svg",
+      "installed": "/home/mostafahakam/.vscode/extensions/saycraft-local.saycraft-vscode-0.9.3/resources/jarvis.svg",
+      "sha256": "b980e0e93c9d20e82c5a1b2a404fbfbf9421909114f6a75e9259d7f973048c03",
+      "match": true
+    },
+    {
+      "source": "apps/vscode/resources/speech-worker.py",
+      "installed": "/home/mostafahakam/.vscode/extensions/saycraft-local.saycraft-vscode-0.9.3/resources/speech-worker.py",
+      "sha256": "446a91e1f4fe19034677cd3046dd68559a8641234d73df34d08d1d32dabf1068",
+      "match": true
+    },
+    {
+      "source": "apps/vscode/resources/speak.py",
+      "installed": "/home/mostafahakam/.vscode/extensions/saycraft-local.saycraft-vscode-0.9.3/resources/speak.py",
+      "sha256": "dd5b0491014921fbfabaa7632cb6c3908444b5320e40fcf2d3e368c966dbc58b",
+      "match": true
+    },
+    {
+      "source": "apps/desktop/dist/icon.png",
+      "installed": "/opt/Jarvis/resources/app/dist/icon.png",
+      "sha256": "5f031c31203d215a92994a5a724cfa86acbfdc9186aa198e82f3d65daea710d3",
+      "match": true
+    },
+    {
+      "source": "apps/desktop/dist/claude-agent-sdk.mjs",
+      "installed": "/opt/Jarvis/resources/app/dist/claude-agent-sdk.mjs",
+      "sha256": "77f5f1444d64e3fc9d88191a7478fbf9634fd1a89c15ff730081272f59612bab",
+      "match": true
+    },
+    {
+      "source": "apps/desktop/dist/style.css",
+      "installed": "/opt/Jarvis/resources/app/dist/style.css",
+      "sha256": "fbf3a562fc4be4593e580f235cbcb8bfa18b11fffd81391b2e144ad0947b8d94",
+      "match": true
+    },
+    {
+      "source": "apps/desktop/dist/webview.js",
+      "installed": "/opt/Jarvis/resources/app/dist/webview.js",
+      "sha256": "a6997c61fd798c3b1364225948927171fdbbcfdf49e33f0cc8f7adbb1efe293e",
+      "match": true
+    },
+    {
+      "source": "apps/desktop/dist/main.cjs",
+      "installed": "/opt/Jarvis/resources/app/dist/main.cjs",
+      "sha256": "e7ee3ea78319ae3db2ab954a6c4f98be0c9eefeb7f4f67f5cc7325ab9bb03f90",
+      "match": true
+    },
+    {
+      "source": "apps/desktop/dist/preload.cjs",
+      "installed": "/opt/Jarvis/resources/app/dist/preload.cjs",
+      "sha256": "660d42865c821829b8170ee127131e2ac7e383fbbb7ef6796c034b3caa9c82ae",
+      "match": true
+    },
+    {
+      "source": "apps/desktop/dist/theme.css",
+      "installed": "/opt/Jarvis/resources/app/dist/theme.css",
+      "sha256": "975929b0f3e24462f297c44b1b4b22e93ab2efa274d22caf47ce7b4a46b547c7",
+      "match": true
+    },
+    {
+      "source": "apps/desktop/dist/resources/encode-voice.py",
+      "installed": "/opt/Jarvis/resources/app/dist/resources/encode-voice.py",
+      "sha256": "e6c7c0b032033dc678b8f8f2f854c62f30e5c664b20d1615ca72f7f448dc08b9",
+      "match": true
+    },
+    {
+      "source": "apps/desktop/dist/resources/voice-worker.py",
+      "installed": "/opt/Jarvis/resources/app/dist/resources/voice-worker.py",
+      "sha256": "c684aa2f91fe68e621575115533049ef8b21328c0c8ddf99dfe09031135d9a58",
+      "match": true
+    },
+    {
+      "source": "apps/desktop/dist/resources/speech-worker.py",
+      "installed": "/opt/Jarvis/resources/app/dist/resources/speech-worker.py",
+      "sha256": "446a91e1f4fe19034677cd3046dd68559a8641234d73df34d08d1d32dabf1068",
+      "match": true
+    },
+    {
+      "source": "apps/desktop/dist/resources/speak.py",
+      "installed": "/opt/Jarvis/resources/app/dist/resources/speak.py",
+      "sha256": "dd5b0491014921fbfabaa7632cb6c3908444b5320e40fcf2d3e368c966dbc58b",
+      "match": true
+    }
+  ],
+  "artifacts": [
+    {
+      "path": "apps/vscode/jarvis-0.9.3.vsix",
+      "bytes": 723935,
+      "sha256": "910570e420388deeaeec5740d5e112de191b0b6ff69683764f3000adb30fa86f"
+    },
+    {
+      "path": "apps/desktop/release/jarvis_0.9.3_amd64.deb",
+      "bytes": 100306752,
+      "sha256": "38e42155c0b4f72a210f898ac5740029c71812aca175facffb4c4ff8dcf065e1"
+    },
+    {
+      "path": "apps/desktop/release/Jarvis-0.9.3-linux-x86_64.AppImage",
+      "bytes": 126056672,
+      "sha256": "d18f1039051bb9fe23cb578da375d5ad3ce785c01598dcb49338c8809addf635"
+    },
+    {
+      "path": "apps/desktop/release/Jarvis-0.9.3-win-x64.zip",
+      "bytes": 154261794,
+      "sha256": "ad8ed6b113fe8711a369bc79ea3d8c6d8c5e5d6e5139fed4e2676baa914c7eae"
+    }
+  ],
+  "manualPlanItemsChanged": false
+}

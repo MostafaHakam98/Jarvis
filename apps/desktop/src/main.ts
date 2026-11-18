@@ -72,9 +72,11 @@ let quitting = false;
 
 function start() {
   const userData = app.getPath('userData');
-  const settings = new DesktopSettings(new JsonFile<Record<string, unknown>>(join(userData, 'settings.json'), {}));
-  const state = new JsonFile<DesktopState>(join(userData, 'state.json'), { global: {}, folders: {} });
-  const secrets = new DesktopSecrets(new JsonFile<Record<string, string>>(join(userData, 'secrets.json'), {}));
+  const recoveryMessages: string[] = [];
+  const recovered = (message: string) => { recoveryMessages.push(message); console.warn(message); };
+  const settings = new DesktopSettings(new JsonFile<Record<string, unknown>>(join(userData, 'settings.json'), {}, recovered));
+  const state = new JsonFile<DesktopState>(join(userData, 'state.json'), { global: {}, folders: {} }, recovered);
+  const secrets = new DesktopSecrets(new JsonFile<Record<string, string>>(join(userData, 'secrets.json'), {}, recovered));
   const storage = speechStorage(userData, app.getPath('appData'));
   let folder = folderFromArgs(process.argv, process.cwd()) ?? (isFolder(process.env.JARVIS_FOLDER) ? process.env.JARVIS_FOLDER : undefined)
     ?? (isFolder(state.data.global.lastFolder as string) ? state.data.global.lastFolder as string : undefined);
@@ -86,6 +88,7 @@ function start() {
     webPreferences: { preload: join(dist, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: true },
   });
   window = win;
+  win.webContents.once('did-finish-load', () => { if (recoveryMessages.length) void dialog.showMessageBox(win, { type: 'warning', title: 'Jarvis recovered profile data', message: 'Some profile data was damaged. A private backup was saved before using defaults.', detail: recoveryMessages.join('\n') }); });
 
   const html = () => renderWorkspace({ nonce: crypto.randomUUID().replaceAll('-', ''), cspSource: ORIGIN, script: `${ORIGIN}/webview.js`, style: `${ORIGIN}/style.css`, theme: `${ORIGIN}/theme.css`, app: 'desktop' });
   protocol.handle('jarvis', request => {

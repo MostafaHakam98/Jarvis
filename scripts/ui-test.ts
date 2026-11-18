@@ -979,6 +979,16 @@ try {
     await page.click('#optionsButton');
     await page.click('[data-display="follow"]');
     assert.deepEqual(await page.evaluate('JSON.parse(localStorage.getItem("testView")).display'), { thinking: true, compact: true, follow: false, wide: true });
+    assert.equal(await page.locator('.codeFrameHeader .codeCopy').count(), 1, 'code controls stay outside the horizontal scroller');
+    assert.equal(await page.locator('.codeFrame pre').getAttribute('tabindex'), '0', 'code is keyboard-scrollable');
+    const originalWidth = page.viewportSize()!;
+    await page.setViewportSize({ width: 320, height: 900 });
+    await page.locator('.codeFrameHeader').scrollIntoViewIfNeeded();
+    await page.locator('.codeFrame pre').evaluate(node => { node.scrollLeft = node.scrollWidth; });
+    const copyPosition = await page.locator('.codeCopy').boundingBox();
+    assert.ok(copyPosition && copyPosition.x >= 0 && copyPosition.x + copyPosition.width <= 320, 'Copy remains visible after horizontal code scrolling');
+    await page.screenshot({ path: `.tmp/ui/${app}-${theme}-audit-code-320.png`, animations: 'disabled' });
+    await page.setViewportSize(originalWidth);
     await page.click('.codeCopy');
     assert.deepEqual((await posted(page)).at(-1), { type: 'copy', text: 'const total = Math.round(subtotal) * (1 + tax);' });
     // Restore display defaults for the remaining scenarios.

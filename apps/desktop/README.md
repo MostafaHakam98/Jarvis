@@ -4,7 +4,7 @@ The Jarvis panel as its own window, for Ubuntu and Windows, without VS Code. Sam
 
 Everything in the [VS Code guide](../vscode/README.md) applies, except where this page says otherwise.
 
-Version 0.9.2, **Jarvis Remote**, adds Telegram text control and desktop completion notifications.
+Version 0.9.3, **Jarvis Remote**, includes Telegram text control, voice notes, routines and desktop completion notifications, with bounded speech/RPC waits and profile recovery.
 
 ## Install
 

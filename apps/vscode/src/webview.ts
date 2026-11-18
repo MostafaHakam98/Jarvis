@@ -1,3 +1,4 @@
+import { enhanceCodeBlocks } from './code-blocks.js';
 import { AGENT_IDS, AGENT_NAMES } from './agents/types.js';
 import { modelChoices, modelEfforts } from './composer-options.js';
 import { MicrophoneRecorder, captureErrorReason } from '@jarvis/audio';
@@ -448,11 +449,7 @@ function renderEntry(entry: Entry): HTMLElement {
       const node = element('div', `msg assistant${entry.history ? ' history' : ''}`);
       node.dir = 'auto';
       node.append(element('div', 'messageRole', 'Assistant'), element('div', 'markdown', renderMarkdown(entry.text)));
-      node.querySelectorAll('pre').forEach(pre => {
-        const code = pre.querySelector('code'); if (!code) return;
-        const button = element('button', 'codeCopy', 'Copy code'); button.setAttribute('aria-label', 'Copy code block');
-        button.addEventListener('click', () => { post({ type: 'copy', text: code.textContent ?? '' }); showToast('Code copied'); }); pre.append(button);
-      });
+      enhanceCodeBlocks(node, text => post({ type: 'copy', text }));
       const listen = element('button', 'msgAction listen', `<span class="listenIcon" aria-hidden="true">${icon('speaker')}<span class="bars"><i></i><i></i><i></i></span></span><span class="listenLabel">Listen</span>`) as HTMLButtonElement;
       listen.dataset.entry = entry.id;
       listen.addEventListener('click', () => { void readAloud(entry.id); });

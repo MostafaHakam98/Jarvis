@@ -70,6 +70,7 @@ ${options.theme ? `<link rel="stylesheet" href="${options.theme}">` : ''}<link r
 <button id="addChat" class="workspaceAction" title="Open an independent chat">${icon('plus')}<span>New chat</span></button>
 <button id="splitChats" class="workspaceAction" aria-pressed="false" aria-controls="chatPanes" title="Show open chats side by side; stack them in narrow panels">${icon('columns')}<span>Split</span></button>
 <button id="closeChat" class="icon" aria-label="Close current chat" title="Close current chat">${icon('x')}</button></div></header>
+<aside id="workspaceAttention" class="workspaceAttention" hidden><span id="attentionSummary" role="status" aria-live="polite"></span><button id="nextWaiting" class="secondary" aria-label="Review the next chat waiting for your answer">Review chat</button></aside>
 <div id="workspaceNotice" class="workspaceNotice" role="status" hidden></div><main id="chatPanes" class="chatPanes"></main>
 <template id="chatTemplate">${escaped}</template><script nonce="${options.nonce}" src="${options.script}"></script></body></html>`;
 }

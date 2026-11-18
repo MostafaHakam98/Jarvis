@@ -3,6 +3,8 @@
 // On Linux the Windows installer needs Wine, so without it only the zip is built. Use --require-installer
 // to fail instead of falling back to a zip. Windows packages are unsigned but retain the app icon and metadata.
 import { spawnSync } from 'node:child_process';
+import { packagingGlobMitigation } from './patch-packaging-globs.mjs';
+packagingGlobMitigation();
 const run = (args) => spawnSync(process.execPath, ['node_modules/electron-builder/cli.js', '--projectDir', 'apps/desktop', '--x64', '--publish', 'never', ...args], { stdio: 'inherit' });
 const only = process.argv.slice(2).filter(arg => arg === '--linux' || arg === '--win');
 const wanted = only.length ? only : ['--linux', '--win'];

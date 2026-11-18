@@ -8,7 +8,7 @@ Build and install the extension from the Saycraft checkout:
 
 ```bash
 npm run package:extension
-code --install-extension apps/vscode/jarvis-0.9.2.vsix --force
+code --install-extension apps/vscode/jarvis-0.9.3.vsix --force
 ```
 
 Run **Developer: Reload Window** after installing. Open your real repository with **File > Open Folder**, then open Jarvis. The commands **Jarvis: Connect this chat to Telegram** and **Jarvis: Connections** are also in the command palette. Telegram requires a trusted, file-backed workspace. In a remote VS Code workspace, the connection and agents run on that remote machine, which has its own credentials and local owner.

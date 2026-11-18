@@ -17,6 +17,12 @@ export async function startWorkspace() {
   const split = document.getElementById('splitChats')!;
   const close = document.getElementById('closeChat') as HTMLButtonElement;
   const notice = document.getElementById('workspaceNotice')!;
+  const attention = document.getElementById('workspaceAttention')!;
+  let waitingChats: string[] = [];
+  document.getElementById('nextWaiting')!.addEventListener('click', () => {
+    const index = waitingChats.indexOf(active); const id = waitingChats[(index + 1) % waitingChats.length];
+    if (id) post({ type: 'activateChat', id });
+  });
   const remote = document.getElementById('remoteIndicator');
   const connectButton = document.getElementById('connectSession') as HTMLButtonElement;
   let remoteSheet: RemoteSheet | undefined;
@@ -115,6 +121,13 @@ export async function startWorkspace() {
     const previous = new Map(changed ? [...frames].filter(([, frame]) => !frame.hidden).map(([id, frame]) => [id, frame.getBoundingClientRect()] as const) : []);
     layoutKey = nextKey;
     active = message.active;
+    waitingChats = message.chats.filter(chat => chat.waiting).map(chat => chat.id);
+    attention.hidden = !waitingChats.length;
+    const summary = waitingChats.length === 1 ? '1 chat needs your answer' : `${waitingChats.length} chats need your answer`;
+    const working = message.chats.filter(chat => chat.busy && !chat.waiting).length;
+    const text = summary + (working ? ` · ${working} working` : '');
+    const summaryNode = document.getElementById('attentionSummary')!;
+    if (summaryNode.textContent !== text) summaryNode.textContent = text;
     connectionLabel();
     const ids = new Set(message.chats.map(chat => chat.id));
     for (const [id, frame] of frames) if (!ids.has(id)) { frame.remove(); frames.delete(id); connected.delete(id); pending.delete(id); delete states[id]; }
