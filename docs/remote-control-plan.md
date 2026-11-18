@@ -2,9 +2,15 @@
 
 Status: Telegram text and voice input are implemented and user-confirmed after connection fixes. Voice replies are implemented; full playback/approval acceptance remains recorded below. Phase 4 adds approved repositories, phone agent/mode controls, persistent routines, login startup, and the speech/UI reliability fixes. Automated verification and remaining live checks are listed per item.
 Scope: Telegram and routines run natively in both desktop and VS Code. Login startup remains desktop-only. A shared session connection action selects the existing chat and an authenticated local owner transfers the saved bot/pairing between idle hosts without competing pollers. WhatsApp and a Jarvis app remain future adapters. See [the connection walkthrough](using-vscode-and-telegram.md).
-Last checked against the code: 2026-11-18 (0.9.3 packaged and installed; see the current audit for verification). Earlier installation/source records below are historical. Current release verification is in the component audit.
+Last checked against the code: 2026-11-18 (0.9.5 source/packages; normal installed desktop/extension remain 0.9.4). Earlier installation/source records below are historical. Current release verification is in the component audit.
 
 Installation verification on 2026-11-16: upgraded the machine's `.deb` installation from 0.8.0 to 0.9.1, installed extension 0.9.0 and verified installed bundle hashes. Existing desktop data was backed up before importing the encrypted development-profile token and pairing. The installed desktop passed its isolated UI smoke test without `--no-sandbox`, then started on the Bespoke repository and recorded successful Telegram polling. Typecheck, build, 270 unit tests, browser/workspace UI checks and the native extension-host connection test passed; real local OGG/Opus transcription and voice encoding checks passed too. Native extension protocol tests use a fake Telegram adapter and paired fixture; phone playback and the remaining live acceptance items below are not inferred from those tests. Reload VS Code to activate the installed extension.
+
+## Acceptance and Windows setup — 0.9.5, 2026-11-18
+
+The four next-step recommendations are tracked in [the current verification record](component-audit-0.9.5.md): independent Telegram/voice/host regressions passed, CI definitions now include native Windows CLI/bootstrap/installed-app checks, the Windows setup offers optional provider/developer tools, and current release documentation is reconciled. Source has 317 passing unit tests plus PowerShell, browser, native Linux host and package verification. Normal installed apps remain 0.9.4; active work was not reloaded.
+
+Physical paired-client acceptance and native Windows provider/hardware behavior are not inferred from fakes, local speech or cross-built packages. No authenticated Telegram client/phone was accessible. There is no configured remote or remote pipeline run; the authoritative destination URL is pending. Items 2.4/2.5 and all existing manual gates below remain unchanged. See [Windows setup](windows-setup.md) for selections, manual provider sign-in, retries and disposable-machine verification. The picomatch exception remains temporary and expires 2026-12-18.
 
 ## Audit hardening — 0.9.3, 2026-11-18
 

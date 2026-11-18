@@ -273,6 +273,7 @@ test('Codex items map to readable tool rows', () => {
 /** A scripted Codex app-server: replies to requests and lets the test push notifications. */
 function fakeCodex(respond: (method: string, params: Record<string, unknown>, server: { send(message: unknown): void }) => unknown) {
   const stdout = new PassThrough(); const stderr = new PassThrough();
+  const acknowledged = new Set<string>();
   const received: { method: string; params: Record<string, unknown>; id?: number; result?: unknown }[] = [];
   const server = { send: (message: unknown) => stdout.write(`${JSON.stringify(message)}\n`) };
   let buffer = '';
@@ -283,13 +284,13 @@ function fakeCodex(respond: (method: string, params: Record<string, unknown>, se
       received.push(message);
       if (message.method && message.id !== undefined) {
         const result = respond(message.method, message.params ?? {}, server);
-        setImmediate(() => server.send(result && typeof result === 'object' && '$error' in result ? { id: message.id, error: result.$error } : { id: message.id, result }));
+        setImmediate(() => { server.send(result && typeof result === 'object' && '$error' in result ? { id: message.id, error: result.$error } : { id: message.id, result }); acknowledged.add(message.method); });
       }
     }
     done();
   } });
   const child = Object.assign(new EventEmitter(), { stdin, stdout, stderr, kill: () => true }) as unknown as ChildProcessWithoutNullStreams;
-  return { child, received, server };
+  return { child, received, server, acknowledged };
 }
 
 test('Codex sign-in opens the provider link and waits for the matching completion', async () => {
@@ -575,8 +576,9 @@ test('separate Codex adapters isolate identical session IDs, streaming and inter
   const agents = servers.map(server => new CodexAgent(() => '/bin/sh', () => '', () => server.child));
   const aborts = [new AbortController(), new AbortController()]; const outputs = [hooks(), hooks()];
   const runs = agents.map((agent, index) => agent.run({ text: `chat ${index}`, mode: 'ask', cwd: '/w' }, outputs[index]!.hooks, aborts[index]!.signal));
-  for (let i = 0; i < 100 && !servers.every(server => server.received.some(message => message.method === 'turn/start')); i++) await new Promise(resolve => setTimeout(resolve, 1));
-  assert.ok(servers.every(server => server.received.some(message => message.method === 'turn/start')));
+  // This tests interruption of streaming turns. Cancellation before the start acknowledgement tears down the RPC instead.
+  for (let i = 0; i < 100 && !servers.every(server => server.acknowledged.has('turn/start')); i++) await new Promise(resolve => setTimeout(resolve, 1));
+  assert.ok(servers.every(server => server.acknowledged.has('turn/start')));
   servers[0]!.server.send({ method: 'item/agentMessage/delta', params: { threadId: 'SAME', itemId: 'reply', delta: 'A only' } });
   servers[1]!.server.send({ method: 'item/agentMessage/delta', params: { threadId: 'SAME', itemId: 'reply', delta: 'B only' } });
   assert.ok(outputs[0]!.events.some(event => event.type === 'text' && event.delta === 'A only'));

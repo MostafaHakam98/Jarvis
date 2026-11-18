@@ -10,7 +10,8 @@ function extraFolders(platform: NodeJS.Platform): string[] {
   if (platform !== 'win32') return [...common, '/usr/local/bin', '/opt/homebrew/bin', '/usr/bin'];
   const appData = process.env.APPDATA ?? join(home, 'AppData', 'Roaming');
   const localAppData = process.env.LOCALAPPDATA ?? join(home, 'AppData', 'Local');
-  return [...common, join(appData, 'npm'), join(localAppData, 'Programs', 'claude'), join(localAppData, 'OpenAI', 'Codex', 'bin'), join(home, '.cargo', 'bin')];
+  return [...common, join(appData, 'npm'), join(localAppData, 'Jarvis', 'tools'), join(localAppData, 'Jarvis', 'tools', 'node'),
+    join(localAppData, 'Programs', 'Python', 'Python312'), join(localAppData, 'Programs', 'claude'), join(localAppData, 'OpenAI', 'Codex', 'bin'), join(home, '.cargo', 'bin')];
 }
 
 /**
@@ -19,6 +20,8 @@ function extraFolders(platform: NodeJS.Platform): string[] {
  */
 export async function locate(name: string, install: string, platform: NodeJS.Platform = process.platform): Promise<string> {
   const folders = [...(process.env.PATH ?? '').split(delimiter), ...extraFolders(platform)].filter(Boolean);
+  // Windows' Store aliases can exist even when Python is not installed. Prefer real PATH/managed installs.
+  if (platform === 'win32' && /^python(?:3)?(?:\.exe)?$/i.test(name)) folders.sort((a, b) => Number(/(?:^|[\\/])WindowsApps(?:[\\/]|$)/i.test(a)) - Number(/(?:^|[\\/])WindowsApps(?:[\\/]|$)/i.test(b)));
   const bases = isAbsolute(name) ? [name] : folders.map(folder => join(folder, name));
   const extensions = platform === 'win32' && !extname(name) ? (process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean).map(item => item.toLowerCase()) : [''];
   for (const base of bases) {
@@ -47,7 +50,9 @@ export async function launcher(path: string, platform: NodeJS.Platform = process
   if (!target) throw new ActionFailure(`Could not start "${path}". Point the Jarvis setting for this agent at its .exe or .js file instead.`);
   const resolved = win32.join(folder, target);
   if (!/\.(c|m)?js$/i.test(resolved)) return { file: resolved, args: [] };
-  const bundledNode = win32.join(folder, 'node.exe');
-  const node = await access(bundledNode).then(() => bundledNode, () => locate('node', 'Install Node.js, or point the Jarvis setting at the agent\'s .exe file.', platform));
-  return { file: node, args: [resolved] };
+  // Setup's private npm prefix carries its runtime in node/. A stale system Node must not override it.
+  for (const bundledNode of [join(folder, 'node.exe'), join(folder, 'node', 'node.exe')]) {
+    if (await access(bundledNode).then(() => true, () => false)) return { file: bundledNode, args: [resolved] };
+  }
+  return { file: await locate('node', 'Install Node.js, or point the Jarvis setting at the agent\'s .exe file.', platform), args: [resolved] };
 }

@@ -1,6 +1,6 @@
 # Development, verification and profile recovery
 
-## Reproduce the 0.9.3 checks
+## Reproduce the 0.9.5 checks
 
 Use Node 22 or newer. The lockfile is part of the release.
 
@@ -57,3 +57,11 @@ Neural voice workers have 120-second readiness/render deadlines. A timeout rejec
 Missing files still mean first run. Invalid JSON/root shape is copied to a unique neighboring `*.corrupt-<time>-<uuid>.bak`, protected with private file mode, before defaults are allowed. Desktop shows a warning with the backup location; VS Code shows one for its Telegram state. Access or backup failures stop loading rather than silently replacing the original.
 
 To restore, stop the affected host when its work is finished, keep a copy of the current file, inspect/repair the backup locally, then replace the damaged JSON with a valid object and relaunch. Backups may contain sensitive state or encrypted secrets; do not attach them to public reports. Permissions, keyring access and irreversible loss of data already overwritten by older versions cannot be repaired automatically.
+
+## Windows optional tools and release evidence
+
+See [Windows setup](windows-setup.md) for installer selections, retries, private runtime discovery and native acceptance. `npm run test:windows-setup` exercises PowerShell setup plans and failure handling without downloading tools; Windows CI additionally installs/probes the providers and runs the installed app UI smoke test. This is not provider sign-in or live phone acceptance.
+
+After packaging, run `node scripts/release-evidence.mjs --linux` or `--windows` to record package hashes, host platform and revision context. Missing expected packages fail. Local dirty source is recorded explicitly; remote pipelines use their supplied commit SHA. CI artifacts retain this manifest and dependency reports. No authoritative remote is configured in the current checkout, so no remote green result is claimed.
+
+On this machine, the installed desktop's Wayland smoke initially crashed in the compositor. An isolated `env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 JARVIS_DESKTOP_EXECUTABLE=/opt/Jarvis/jarvis node scripts/desktop-test.mjs ui` passed without changing the desktop session or app settings. Native Wayland behavior remains a separate environment-specific check.

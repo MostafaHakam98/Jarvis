@@ -183,3 +183,9 @@ The header and **Jump to latest** float over the list without resizing it. Each 
 ## Continue from your phone
 
 Telegram is included in the extension. Click the compact **Telegram** button above the chats to continue the selected conversation from your phone, including text, voice notes, approvals and hourly routines. Setup is once per bot; later sessions reuse the saved token and pairing. An explicit click can transfer the bot from desktop or another VS Code window when its work is idle. Keep this VS Code window running while using its connection. **Connections** manages setup, pairing, approved folders and Disconnect. In the source checkout, follow `docs/using-vscode-and-telegram.md` for the complete setup and hourly routine examples.
+
+## Windows agent setup
+
+The Jarvis desktop 0.9.5 installer can install Claude Code and Codex CLI (selected by default), optional Gemini, a private Node runtime, Git, Python and VS Code. The extension finds the per-user tools automatically, including their private runtime; provider account sign-in remains separate under Accounts. The VS Code checkbox installs the editor; install the Jarvis VSIX separately. Existing CLI versions and accounts are retained. You can uncheck all options for an app-only install.
+
+For manual CLI setup, use the [official Claude guide](https://code.claude.com/docs/en/setup), [official OpenAI Codex guide](https://learn.chatgpt.com/docs/cli), and [official Gemini guide](https://geminicli.com/docs/get-started/installation/). Native Windows and WSL have separate tools and credentials.

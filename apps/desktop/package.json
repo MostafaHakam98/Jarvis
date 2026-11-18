@@ -1,7 +1,7 @@
 {
   "name": "jarvis-desktop",
   "productName": "Jarvis",
-  "version": "0.9.4",
+  "version": "0.9.5",
   "description": "Talk to Claude Code, Codex or Gemini from a desktop window: speak or type, watch the work, approve changes.",
   "private": true,
   "type": "module",
@@ -58,13 +58,28 @@
         "zip"
       ],
       "icon": "resources/icon.png",
-      "signExecutable": false
+      "signExecutable": false,
+      "extraResources": [
+        {
+          "from": "resources/windows",
+          "to": "setup",
+          "filter": [
+            "tools.json",
+            "Install-Tools.ps1",
+            "Setup-Helpers.ps1",
+            "tool-sources.html"
+          ]
+        }
+      ]
     },
     "nsis": {
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
-      "artifactName": "Jarvis-Setup-${version}-${arch}.${ext}"
+      "artifactName": "Jarvis-Setup-${version}-${arch}.${ext}",
+      "include": "resources/windows/installer.nsh",
+      "allowElevation": false,
+      "selectPerMachineByDefault": false
     }
   }
 }

@@ -1,6 +1,6 @@
 # Telegram remote acceptance test
 
-Use a disposable project folder, one Telegram bot, and your phone on mobile data. Enter the token yourself in Jarvis Settings; never include it in test notes. These checks require a running Jarvis host, a signed-in agent CLI and internet access. Telegram features run in desktop and VS Code; tray and login checks apply only to desktop. Use the updated source build or an updated installed package; a successful build alone does not upgrade installed apps. Manual checks are deferred to the next user test session.
+Use a disposable project folder, one Telegram bot, and your phone on mobile data. Enter the token yourself in Jarvis Settings; never include it in test notes. These checks require a running Jarvis host, a signed-in agent CLI and internet access. Telegram features run in desktop and VS Code; tray and login checks apply only to desktop. Use the updated source build or an updated installed package; a successful build alone does not upgrade installed apps. Automated checks run independently; paired-client, physical playback and mobile-data checks require access to that client/device. Record those results separately.
 
 ## Automated checks
 
@@ -80,3 +80,7 @@ To exercise the installed Linux desktop binary with an isolated profile, run `JA
 Live status: **basic text requests, voice input and the repaired Telegram connection are user-confirmed. The explicit remaining voice-policy, approval, routine, OS-startup and new steps 26–29 still need recorded results. Automated coverage is not live phone acceptance.**
 
 Record the date, Jarvis version, operating system, agent used, whether the phone used mobile data, checks passed/failed and relevant screenshot paths. Do not include bot tokens, active pairing codes or private message contents. Update the verification notes in `apps/desktop/README.md` and item 1.20 in `docs/remote-control-plan.md` only after the live run succeeds.
+
+## Current independent verification
+
+For the 0.9.5 work, unit/remote regressions, real local speech and both isolated installed 0.9.4 host smokes passed. The desktop required an X11 fallback after a Wayland compositor crash. These checks did not send paired-user messages through a real Telegram client, play audio on a phone, move the real bot or prove mobile-data connectivity. See [the exact release record](component-audit-0.9.5.md). Existing acceptance checkboxes remain open.

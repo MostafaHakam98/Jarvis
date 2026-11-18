@@ -4,9 +4,11 @@ The Jarvis panel as its own window, for Ubuntu and Windows, without VS Code. Sam
 
 Everything in the [VS Code guide](../vscode/README.md) applies, except where this page says otherwise.
 
-Version 0.9.3, **Jarvis Remote**, includes Telegram text control, voice notes, routines and desktop completion notifications, with bounded speech/RPC waits and profile recovery.
+Version 0.9.5, **Jarvis Remote**, includes Telegram text control, voice notes, routines and desktop completion notifications, with bounded speech/RPC waits and profile recovery.
 
 ## Install
+
+On Windows, the 0.9.5 setup offers Claude/Codex CLI checkboxes plus Gemini, private Node, Git, Python and VS Code. Existing CLIs are kept; provider sign-in remains separate. See [Windows setup and acceptance](../../docs/windows-setup.md).
 
 | System | File in `apps/desktop/release/` | How |
 | --- | --- | --- |

@@ -9,6 +9,7 @@ verify-linux:
     - export JARVIS_CHROME_PATH="$(node --input-type=module -e 'import {chromium} from "playwright-core"; process.stdout.write(chromium.executablePath())')"
     - node scripts/ci-check.mjs
     - node scripts/package-desktop.mjs --linux
+    - node scripts/release-evidence.mjs --linux
   artifacts:
     when: always
     expire_in: 14 days
@@ -17,3 +18,5 @@ verify-linux:
       - apps/desktop/release/*.deb
       - apps/desktop/release/*.AppImage
       - .tmp/ui/
+      - .tmp/dependency-audit*.json
+      - .tmp/release-evidence.json

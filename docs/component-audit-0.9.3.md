@@ -1,5 +1,7 @@
 # Jarvis 0.9.3 — hardening and view audit
 
+> Historical component baseline. See [0.9.5 acceptance, CI and Windows setup evidence](component-audit-0.9.5.md) for the subsequent release state.
+
 Date: 2026-11-18. Baseline: [the historical 0.9.2 survey](component-audit-2026-11-17.md). Scope: all 40 implemented/supporting component categories from that survey, with deeper source/failure review of its open findings and the shared desktop/VS Code views.
 
 ## Assessment

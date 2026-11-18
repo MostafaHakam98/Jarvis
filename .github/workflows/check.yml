@@ -20,6 +20,7 @@ jobs:
           node scripts/ci-check.mjs
       - name: Build Linux packages
         run: node scripts/package-desktop.mjs --linux
+      - run: node scripts/release-evidence.mjs --linux
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -29,9 +30,11 @@ jobs:
             apps/desktop/release/*.deb
             apps/desktop/release/*.AppImage
             .tmp/ui/
+            .tmp/dependency-audit*.json
+            .tmp/release-evidence.json
   windows-package:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -41,10 +44,34 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
+      - name: Verify optional tool selection, download checks and process failures
+        run: npm run test:windows-setup
       - run: node scripts/package-desktop.mjs --win --require-installer
+      - run: node scripts/windows-package-check.mjs
+      - name: Install selected provider CLIs on the disposable Windows runner
+        shell: powershell
+        run: |
+          try {
+            & ./apps/desktop/resources/windows/Install-Tools.ps1 -ComponentsCsv 'claude,codex,gemini'
+          } finally {
+            New-Item -ItemType Directory -Path .tmp -Force | Out-Null
+            $report = Join-Path $env:LOCALAPPDATA 'Jarvis\tools\setup-report.json'
+            if (Test-Path -LiteralPath $report) { Copy-Item -LiteralPath $report -Destination .tmp/windows-setup-report.json }
+          }
+      - name: Verify native CLI versions and Codex control protocol without signing in
+        run: node --import tsx scripts/windows-cli-check.ts
+      - name: Install Jarvis and smoke-test the installed Windows app
+        shell: powershell
+        run: ./scripts/windows-release-smoke.ps1
+      - run: node scripts/release-evidence.mjs --windows
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: jarvis-windows-packages
           path: |
             apps/desktop/release/*.exe
             apps/desktop/release/*.zip
+            .tmp/desktop/*.png
+            .tmp/windows-cli-evidence.json
+            .tmp/windows-setup-report.json
+            .tmp/release-evidence.json
