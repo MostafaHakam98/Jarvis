@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { JarvisPanel } from './panel.js';
+import { CHECKPOINT_LIMITS, checkpointBudget } from './checkpoints.js';
 import type { Agent, AgentId } from './agents/types.js';
 import type { Memento, Platform } from './platform.js';
 import type { HostMessage } from './protocol.js';
@@ -68,7 +69,8 @@ test('real panel automatically checkpoints an agent edit and routes review/resto
   const cwd=join(root,'repo');await mkdir(cwd);
   await promisify(execFile)('safe-git',['init',cwd]);
   await writeFile(join(cwd,'a.ts'),'my starting edit');
-  for (let i=0;i<11;i++) await writeFile(join(cwd,'asset'+i+'.bin'),Buffer.alloc(950_000));
+  // One more asset than the byte budget holds. Identical contents, so the shared store keeps a single copy.
+  for (let i=0;i<=Math.ceil(CHECKPOINT_LIMITS.bytes/950_000);i++) await writeFile(join(cwd,'asset'+i+'.bin'),Buffer.alloc(950_000));
   const settings=memory();await settings.update('refinePrompts','off');
   const platform: Platform={
     folder:{name:'fixture',path:cwd},storage:join(root,'storage'),resource:name=>join(root,name),remote:true,
@@ -84,7 +86,7 @@ test('real panel automatically checkpoints an agent edit and routes review/resto
     await panel.sendRemote('Edit a.ts',{via:'telegram',modeCeiling:'ask'});
     const items=await panel.listCheckpoints();assert.equal(items.length,1);assert.equal(items[0]!.complete,true);
     assert.equal(items[0]!.limited, true);
-    assert.ok(panel.transcript.some(entry => entry.kind === 'notice' && entry.tone === 'info' && /coverage is limited/.test(entry.text)));
+    assert.ok(panel.transcript.some(entry => entry.kind === 'notice' && entry.tone === 'info' && /coverage is limited/.test(entry.text) && entry.text.includes(checkpointBudget())));
     assert.equal(panel.queued, 0, 'capacity limits do not strand the request in a paused queue');
     const review=await panel.reviewCheckpoint(items[0]!.id);
     assert.equal(review.changes[0]!.before,'my starting edit');

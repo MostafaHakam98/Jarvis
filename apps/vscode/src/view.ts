@@ -29,6 +29,7 @@ export const icons = {
   bot: '<rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 4v4M9 14h.01M15 14h.01"/>',
   bolt: '<path d="M13 3 5 13.5h6L10 21l8-10.5h-6Z"/>',
   shield: '<path d="M12 3 5 6v5c0 4.5 3 8.3 7 10 4-1.7 7-5.5 7-10V6Z"/>',
+  clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
   map: '<path d="m9 4-6 2.5v14L9 18l6 2.5 6-2.5V4l-6 2.5Z"/><path d="M9 4v14M15 6.5v14"/>',
   help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.6 2.6 0 0 1 5 .9c0 1.7-2.5 2.2-2.5 3.6M12 17h.01"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
@@ -39,6 +40,8 @@ export const icons = {
   diff: '<path d="M12 3v8M8 7h8M8 17h8"/><rect x="3" y="3" width="18" height="18" rx="3"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
   sliders: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+  message: '<path d="M20 12a8 8 0 0 1-11.8 7L4 20l1-4.2A8 8 0 1 1 20 12Z"/><path d="M8.5 12h.01M12 12h.01M15.5 12h.01"/>',
+  arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
 };
 export function icon(name: keyof typeof icons): string {
   return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
@@ -53,7 +56,24 @@ const optionItem = (id: string, glyph: keyof typeof icons, title: string, detail
  * The Jarvis view. app "desktop" adds what VS Code otherwise provides: a folder button, an in-view picker and settings,
  * and theme colours (theme: a stylesheet defining the --vscode-* variables).
  */
-export interface WebviewOptions { script: string; style: string; nonce: string; cspSource: string; app?: 'vscode' | 'desktop'; theme?: string }
+export interface WebviewOptions { script: string; style: string; nonce: string; cspSource: string; app?: 'vscode' | 'desktop'; theme?: string;
+  /** Desktop only: the OS, which decides who draws the window controls, and the app icon for the title bar. */
+  platform?: string; icon?: string }
+
+/** Thin, pixel-aligned glyphs like VS Code's window controls. */
+const windowGlyph = (path: string) => `<svg viewBox="0 0 10 10" aria-hidden="true">${path}</svg>`;
+/**
+ * The desktop window's title bar. Linux draws its window controls here; Windows shows its native buttons as an overlay
+ * in the space the bar leaves free; macOS shows its traffic lights in the bar. The bar itself moves the window.
+ */
+function titleBar(options: WebviewOptions): string {
+  const controls = options.platform === 'linux' ? `<div class="windowControls" role="group" aria-label="Window">
+<button id="windowMinimize" class="windowControl" type="button" aria-label="Minimize" title="Minimize">${windowGlyph('<path d="M0 5.5h10"/>')}</button>
+<button id="windowMaximize" class="windowControl" type="button" aria-label="Maximize" title="Maximize">${windowGlyph('<rect class="maximizeGlyph" x=".5" y=".5" width="9" height="9"/><g class="restoreGlyph"><rect x=".5" y="2.5" width="7" height="7"/><path d="M2.5 2.5v-2h7v7h-2"/></g>')}</button>
+<button id="windowClose" class="windowControl close" type="button" aria-label="Close" title="Close">${windowGlyph('<path d="M.5.5l9 9M9.5.5l-9 9"/>')}</button></div>` : '';
+  return `<div id="titleBar" class="titleBar"><div class="titleBrand">${options.icon ? `<img src="${options.icon}" alt="" width="16" height="16">` : ''}<span>Jarvis</span></div>
+<div id="titleText" class="titleText"></div>${controls}</div>`;
+}
 
 /** A small workspace shell keeps every chat's DOM and streaming scroll state mounted independently. */
 export function renderWorkspace(options: WebviewOptions): string {
@@ -62,17 +82,17 @@ export function renderWorkspace(options: WebviewOptions): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${options.nonce}'; style-src ${options.cspSource} 'nonce-${options.nonce}'; connect-src ${options.cspSource}; img-src ${options.cspSource} data:; media-src blob: data:; frame-src 'self' about:;">
 ${options.theme ? `<link rel="stylesheet" href="${options.theme}">` : ''}<link rel="stylesheet" href="${options.style}"><title>Jarvis</title></head>
-<body data-surface="workspace" data-host="${options.app ?? 'vscode'}" data-nonce="${options.nonce}">
+<body data-surface="workspace" data-host="${options.app ?? 'vscode'}" data-nonce="${options.nonce}"${options.app === 'desktop' && options.platform ? ` data-platform="${options.platform}"` : ''}>${options.app === 'desktop' ? titleBar(options) : ''}
 <header class="chatWorkspaceBar" aria-label="Chat workspace">
 <div class="chatPicker"><label class="chatSwitchLabel" for="chatSwitch">Chats <span id="chatCount" class="chatCount">1</span></label><div class="chatSwitchField"><button id="chatSwitch" type="button" aria-label="Open chats" aria-haspopup="listbox" aria-expanded="false" aria-controls="chatChoices"><span>Open chats</span>${icon('chevron')}</button><div id="chatChoices" class="chatChoices" role="listbox" aria-label="Open chats" hidden></div></div></div>
 <div class="chatWorkspaceActions">
-<button id="connectSession" class="workspaceAction" aria-label="Connect selected chat to Telegram" title="Connect this chat to Telegram">${icon('telegram')}<span class="connectionButtonLabel">Telegram</span><span id="remoteIndicator" class="connectionSignal" role="status" hidden></span></button>
+<button id="connections" class="workspaceAction" aria-label="Connections" title="Connections: Telegram pairing, this chat and agent tools">${icon('link')}<span class="connectionButtonLabel">Connections</span><span id="remoteIndicator" class="connectionSignal" role="status" hidden></span></button>
 <button id="awayButton" class="workspaceAction" aria-label="Away mode" aria-pressed="false" title="Away mode: readiness and live work">${icon('shield')}<span>Away</span></button>
-<button id="connections" class="icon" aria-label="Connections" title="Connections">${icon('link')}</button>
+<button id="routinesButton" class="workspaceAction" aria-label="Routines" title="Routines: scheduled repository tasks">${icon('clock')}<span>Routines</span></button>
 <button id="addChat" class="workspaceAction" title="Open an independent chat">${icon('plus')}<span>New chat</span></button>
 <button id="splitChats" class="workspaceAction" aria-pressed="false" aria-controls="chatPanes" title="Show open chats side by side; stack them in narrow panels">${icon('columns')}<span>Split</span></button>
 <button id="closeChat" class="icon" aria-label="Close current chat" title="Close current chat">${icon('x')}</button></div></header>
-<aside id="workspaceAttention" class="workspaceAttention" hidden><span id="attentionSummary" role="status" aria-live="polite"></span><button id="nextWaiting" class="secondary" aria-label="Review the next chat waiting for your answer">Review chat</button></aside>
+<aside id="workspaceAttention" class="workspaceAttention" aria-label="Chats waiting for you" hidden><span class="attentionIcon">${icon('message')}</span><div class="attentionText" role="status" aria-live="polite"><strong id="attentionSummary"></strong><span id="attentionDetail"></span></div><button id="nextWaiting" class="primary attentionAction" aria-label="Review the next chat waiting for your answer">Review chat${icon('arrow')}</button></aside>
 <div id="workspaceNotice" class="workspaceNotice" role="status" hidden></div><main id="chatPanes" class="chatPanes"></main>
 <template id="chatTemplate">${escaped}</template><script nonce="${options.nonce}" src="${options.script}"></script></body></html>`;
 }
@@ -122,7 +142,10 @@ ${theme ? `<link rel="stylesheet" href="${theme}">` : ''}<link rel="stylesheet" 
     <button id="earlier" class="chipButton" hidden>Load earlier messages</button>
     <div id="entries" class="entries" aria-live="polite"></div>
   </main>
-  <button id="latest" class="latest chipButton" hidden aria-controls="log" aria-label="Jump to latest messages">Jump to latest</button>
+  <div class="jumpControls">
+    <button id="previousMessage" class="jumpButton previous chipButton" hidden aria-controls="log" aria-label="Jump to your previous message" title="Jump to your previous message">${icon('arrow')}<span>Previous message</span></button>
+    <button id="latest" class="jumpButton latest chipButton" hidden aria-controls="log" aria-label="Jump to latest messages">${icon('arrow')}<span>Jump to latest</span></button>
+  </div>
   </div>
   <div id="toast" class="toast" role="status" hidden></div>
   <section id="voiceMode" class="voiceMode" data-state="idle" hidden aria-live="polite" aria-label="Voice chat">
@@ -139,7 +162,7 @@ ${theme ? `<link rel="stylesheet" href="${theme}">` : ''}<link rel="stylesheet" 
     </div>
   </section>
   <footer class="composer">
-    <button id="reviewChanges" class="checkpointShortcut" hidden>Review changes from last task</button>
+    <button id="reviewChanges" class="checkpointShortcut" hidden>${icon('diff')}<span>Review changes from last task</span>${icon('arrow')}</button>
     <div id="status" class="status" hidden><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span id="statusText"></span>
       <button id="stop" class="stopRun" title="Stop current request and pause queue (Esc)" aria-label="Stop current request" hidden>${icon('stop')}<span>Stop</span></button></div>
     <section id="queue" class="queue" aria-label="Queued requests" hidden>

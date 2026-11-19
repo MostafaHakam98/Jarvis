@@ -89,6 +89,7 @@ try {
     await page.evaluate(() => { const host = window as any; host.emit({ type: 'workspace', active: 'main', split: false, chats: [{ id: 'main', title: 'First chat', busy: true, waiting: true }] }); });
     await page.locator('#workspaceAttention').waitFor();
     assert.equal(await page.locator('#attentionSummary').innerText(), '1 chat needs your answer');
+    assert.equal(await page.locator('#attentionDetail').innerText(), 'Its agent is paused until you reply.');
     await page.screenshot({ path: `.tmp/ui/${app}-${theme}-audit-attention.png`, animations: 'disabled' });
     await page.locator('#nextWaiting').click();
     assert.deepEqual(await page.evaluate('window.posted.at(-1)'), { type: 'activateChat', id: 'main' });
@@ -113,22 +114,25 @@ try {
     assert.equal(await first.locator('body').evaluate(node => getComputedStyle(node).color), theme === 'dark' ? 'rgb(204, 204, 204)' : 'rgb(51, 51, 51)');
     assert.equal(await page.isVisible('#remoteIndicator'), false, 'no phone remote indicator until the desktop reports one');
     {
-      await page.click('#connectSession');
-      assert.deepEqual(await page.evaluate('window.posted.at(-1)'), { type: 'connectSession', channel: 'telegram', paneId: 'main' });
+      assert.equal(await page.locator('#connectSession').count(), 0, 'connecting a chat lives in the Connections dialog');
       await page.click('#awayButton');
       assert.deepEqual(await page.evaluate('window.posted.at(-1)'), { type: 'away', action: 'status' });
       await page.evaluate(() => (window as any).emit({ type: 'awayStatus', away: { enabled: true } }));
       await page.waitForFunction(() => document.getElementById('awayButton')!.getAttribute('aria-pressed') === 'true');
       await page.evaluate(() => (window as any).emit({ type: 'awayStatus', away: { enabled: false } }));
+      await page.click('#routinesButton');
+      assert.deepEqual(await page.evaluate('window.posted.at(-1)'), { type: 'routines', action: 'status' });
       await page.click('#connections');
       assert.deepEqual(await page.evaluate('window.posted.at(-1)'), { type: 'connections' });
+      assert.equal(await page.locator('#connections').getAttribute('aria-label'), 'Connections: Telegram off');
       const remote = (on: boolean, connected: boolean) => page.evaluate(([on, connected]) => window.postMessage({ type: 'remoteStatus', remote: { token: 'saved', on, connected, paired: 'Mostafa', sessionId: 'main', status: connected ? 'Connected as @fixture_bot.' : 'Cannot reach Telegram; retrying.' } }, '*'), [on, connected] as const);
       await remote(true, true);
       await page.locator('#remoteIndicator.tone-green').waitFor();
-      assert.equal(await page.locator('#connectSession .connectionButtonLabel').innerText(), 'Telegram');
-      assert.equal(await page.locator('#connectSession').getAttribute('aria-label'), 'Telegram connected to this chat');
-      const pill = await page.locator('#connectSession').boundingBox();
-      assert.ok(pill!.width < 105 && pill!.height <= 28, 'Telegram stays compact while connected');
+      assert.equal(await page.locator('#connections .connectionButtonLabel').innerText(), 'Connections');
+      assert.equal(await page.locator('#connections').getAttribute('aria-label'), 'Connections: Telegram connected to this chat');
+      assert.equal(await page.locator('#connections.connected').count(), 1, 'the pill is tinted while Telegram serves this chat');
+      const pill = await page.locator('#connections').boundingBox();
+      assert.ok(pill!.width < 125 && pill!.height <= 28, 'Connections stays compact while connected');
       await page.evaluate(() => (window as any).emit({ type: 'connectionsForm', remote: { token: 'saved', on: true, connected: true, paired: 'Fixture', status: 'Connected.' } }));
       await first.locator('#sheetTitle', { hasText: 'Connections' }).waitFor();
       assert.match(await first.locator('.sheet').innerText(), /WhatsApp and the Jarvis app are not available yet/);
@@ -141,6 +145,7 @@ try {
       await remote(true, false);
       await page.locator('#remoteIndicator.tone-red').waitFor();
       assert.equal(await page.locator('#remoteIndicator').getAttribute('aria-label'), 'Telegram offline');
+      assert.equal(await page.locator('#connections').getAttribute('aria-label'), 'Connections: Telegram offline for this chat');
       await page.locator('.chatWorkspaceBar').screenshot({ path: `.tmp/ui/workspace-${app}-${theme}-telegram-offline.png` });
       await remote(false, false);
       await page.locator('#remoteIndicator').waitFor({ state: 'hidden' });

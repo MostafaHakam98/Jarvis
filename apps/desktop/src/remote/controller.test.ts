@@ -229,6 +229,40 @@ test('Telegram routines use approved folders, route approvals to their own sessi
   assert.equal(saved[0]!.enabled, false, 'unpairing persists paused schedules');
 });
 
+test('the Routines dialog shares the /routine store, owner, approved folders and permission ceiling', async () => {
+  const pushed: import('../../../vscode/src/protocol.js').RoutinesSnapshot[] = [];
+  const f = await fixture({}, { openRepository: () => {}, routinesChanged: snapshot => pushed.push(snapshot) });
+  const empty = await f.control.routineAction({ action: 'status' });
+  assert.deepEqual({ paired: empty.paired, repositories: empty.repositories, routines: empty.routines, autoAllowed: empty.autoAllowed, defaults: empty.defaults },
+    { paired: false, repositories: [], routines: [], autoAllowed: false, defaults: { agent: 'codex', mode: 'ask' } });
+  const fields = { name: 'hourly', every: '1h', prompt: 'Check recent commits without changing files.' };
+  await assert.rejects(f.control.routineAction({ action: 'create', ...fields, repository: 'missing' }), /approved|repository/i);
+  f.control.attach(undefined, f.userData); await f.control.allowCurrentFolder();
+  const repository = f.control.repositories.list()[0]!.name;
+  await assert.rejects(f.control.routineAction({ action: 'create', ...fields, repository }), /Pair your phone/, 'routines report to the paired Telegram owner');
+  f.state.data.global.remotePairing = { userId: '42', chatId: '42', pairedAt: 0 };
+  await assert.rejects(f.control.routineAction({ action: 'create', ...fields, repository, mode: 'auto' }), /ceiling/);
+  await assert.rejects(f.control.routineAction({ action: 'create', ...fields, every: '45d', repository }), /interval/);
+  const created = await f.control.routineAction({ action: 'create', ...fields, repository, agent: 'claude', mode: 'plan' });
+  assert.equal(created.currentRepository, repository);
+  assert.deepEqual(created.routines.map(task => [task.name, task.repository, task.every, task.agent, task.mode, task.enabled, task.status]),
+    [['hourly', repository, '1h', 'claude', 'plan', true, 'not run']]);
+  assert.ok(pushed.at(-1)?.routines.some(task => task.name === 'hourly'), 'an open dialog is told about the new routine');
+  const edited = await f.control.routineAction({ action: 'edit', name: 'hourly', every: '30m', prompt: 'Summarize open branches.', agent: 'gemini', mode: 'ask' });
+  assert.deepEqual(edited.routines.map(task => [task.every, task.prompt, task.agent, task.mode]), [['30m', 'Summarize open branches.', 'gemini', 'ask']]);
+  await assert.rejects(f.control.routineAction({ action: 'edit', name: 'hourly', mode: 'auto' }), /ceiling/);
+  assert.equal((await f.control.routineAction({ action: 'pause', name: 'hourly' })).routines[0]!.enabled, false);
+  assert.equal((await f.control.routineAction({ action: 'resume', name: 'hourly' })).routines[0]!.enabled, true);
+  await f.control.routineAction({ action: 'run', name: 'hourly' });
+  await assert.rejects(f.control.routineAction({ action: 'run', name: 'hourly' }), /already running or queued/);
+  await f.settings.update('remoteModeCeiling', 'auto');
+  assert.equal((await f.control.routineAction({ action: 'edit', name: 'hourly', mode: 'auto' })).routines[0]!.mode, 'auto');
+  assert.deepEqual((await f.control.routineAction({ action: 'remove', name: 'hourly' })).routines, []);
+  await assert.rejects(f.control.routineAction({ action: 'pause', name: 'hourly' }), /No such routine/);
+  f.state.data.global.remotePairing = { userId: '7', chatId: '7', pairedAt: 0 };
+  assert.equal((await f.control.routineAction({ action: 'status' })).routines.length, 0, 'another Telegram owner never sees these routines');
+});
+
 test('Away commands require the paired sender, summarize work, replay local approvals and leave permissions/settings intact', async t => {
   const power: boolean[] = [];
   const f = await fixture({ [TELEGRAM_TOKEN_ENV]: '123:fixture' }, {

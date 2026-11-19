@@ -2,7 +2,7 @@
   "name": "saycraft-vscode",
   "displayName": "Jarvis",
   "description": "Talk to Claude Code, Codex or Gemini from a side panel. Speak or type; Jarvis turns it into an optimized prompt, then you watch the work and approve changes, all inside VS Code.",
-  "version": "0.11.1",
+  "version": "0.11.2",
   "publisher": "saycraft-local",
   "private": true,
   "type": "module",
@@ -379,7 +379,7 @@
         "jarvis.checkpointsEnabled": {
           "type": "boolean",
           "default": true,
-          "description": "Capture bounded code checkpoints before tasks in Git repositories. Source/configuration files are prioritized within 2,000 captured files and 10 MB. Larger repositories continue with a visible limited-coverage notice and excluded-file list. Ignored files, credentials, symlinks and files over 1 MB remain excluded. Review in More options > This chat > Code checkpoints."
+          "description": "Capture bounded code checkpoints before tasks in Git repositories. Each snapshot holds up to 10,000 files and 64 MB; files with uncommitted changes come first, then source/configuration files, smallest first. Unchanged file versions are stored once and shared between checkpoints. Larger repositories continue with a visible limited-coverage notice and excluded-file list. Ignored files, credentials, symlinks and files over 1 MB remain excluded. Review in More options > This chat > Code checkpoints."
         },
         "jarvis.browserPath": {
           "type": "string",

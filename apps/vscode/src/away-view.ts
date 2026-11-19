@@ -75,7 +75,7 @@ export class AwayView {
       row.append(node('strong', task.name + ' · ' + task.repository), node('span', task.status + (task.enabled ? ' · next ' + new Date(task.nextAt).toLocaleString() : ' · paused') + (task.reportPending ? ' · report waiting for delivery' : '')));
       this.routines.append(row);
     }
-    if (!snapshot.routines.length) this.routines.append(node('p', 'No routines on this host. Create one with /routine in Telegram.'));
+    if (!snapshot.routines.length) this.routines.append(node('p', 'No routines on this host. Create one from Routines in the toolbar, or with /routine in Telegram.'));
     this.recent.replaceChildren();
     for (const item of snapshot.recent) { const row = node('div'); row.className = 'awayWork'; row.append(node('strong', item.title), node('span', item.outcome + ' · ' + new Date(item.at).toLocaleTimeString())); this.recent.append(row); }
     if (!snapshot.recent.length) this.recent.append(node('p', 'Completed tasks will appear here after Away mode starts.'));

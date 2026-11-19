@@ -198,12 +198,7 @@ export class ChatWorkspace {
     if (!parsed.success) return;
     const message = parsed.data;
     switch (message.type) {
-      case 'away': this.current.receive(message); return;
-      case 'connectSession':
-        if (!this.panes.has(message.paneId)) return;
-        try { await this.base.connections?.connect(message.paneId, message.channel); }
-        catch (error) { this.toast(error instanceof Error ? error.message : 'Could not connect this chat.'); await this.base.connections?.show(); }
-        return;
+      case 'away': case 'routines': this.current.receive(message); return;
       case 'connections': await this.base.connections?.show(); return;
       case 'workspaceReady': this.ready = true; this.lastLayout = ''; this.emit(); return;
       case 'createChat':

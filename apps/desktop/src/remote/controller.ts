@@ -4,7 +4,7 @@ import { AwayMode, awaySummary, type AwayCheck } from '../../../vscode/src/away.
 import { appendFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import type { RemoteSheet } from '../../../vscode/src/protocol.js';
+import type { RemoteSheet, RoutineRequest, RoutinesSnapshot } from '../../../vscode/src/protocol.js';
 import type { Secrets, Settings } from '../../../vscode/src/platform.js';
 import type { DesktopState } from '../platform.js';
 import type { JsonFile } from '../store.js';
@@ -43,6 +43,8 @@ export interface RemoteControlOptions {
   ownership?: { acquire(token: string): Promise<boolean>; release(token?: string): void };
   awayHost?: { label: string; inspect(): Promise<AwayCheck[]>; keepAwake?(enabled: boolean): void; lifecycle(): AwayCheck };
   awayChanged?(snapshot: import('../../../vscode/src/away.js').AwaySnapshot): void;
+  /** Saved routines or their run state changed: an open Routines dialog updates. */
+  routinesChanged?(snapshot: RoutinesSnapshot): void;
   settings: Settings;
   secrets: Secrets;
   state: JsonFile<DesktopState>;
@@ -109,7 +111,8 @@ export class RemoteControl {
       command: (name, args) => this.command(name, args),
     });
     this.routines = new Routines({ state: options.state, pairing: () => this.bridge.pairing, available: () => this.connected && !!this.bridge.pairing,
-      run: (task, signal) => this.runRoutine(task, signal), report: (text, owner) => this.report(text, owner) });
+      run: (task, signal) => this.runRoutine(task, signal), report: (text, owner) => this.report(text, owner),
+      changed: () => options.routinesChanged?.(this.routinesSnapshot()) });
     this.away = new AwayMode({
       host: options.awayHost?.label ?? 'Jarvis host',
       context: () => {
@@ -354,12 +357,9 @@ export class RemoteControl {
     if (action === 'create') {
       const match = /^create\s+(\S+)\s+(\S+)\s+(\S+)\s+--\s+([\s\S]+)$/.exec(args);
       if (!match) return 'Use /routine create <name> <interval> <repository> -- <task>. See /routine help.';
-      const ms = interval(match[2]!); if (!ms) return 'Use an interval such as 30m, 1h or 1d (1m to 30d).';
-      const repo = this.repositories.resolve(match[3]!);
-      const chat = this.workspace?.chats().find(item => item.id === stateStore(this.options.state).remotePane(this.folder ?? ''));
-      const mode: RoutineMode = chat?.mode === 'plan' ? 'plan' : chat?.mode === 'auto' && this.options.settings.get<string>('remoteModeCeiling', 'ask') === 'auto' ? 'auto' : 'ask';
-      const task = await this.routines.create({ name: match[1]!, intervalMs: ms, repository: repo.name, repositoryPath: repo.path, prompt: match[4]!, agent: chat?.agent ?? 'codex', mode });
-      return `Created ${task.name}: first run shortly, then every ${duration(ms)} while Jarvis is running and awake. Agent ${task.agent}, mode ${task.mode}.`;
+      if (!interval(match[2]!)) return 'Use an interval such as 30m, 1h or 1d (1m to 30d).';
+      const task = await this.createRoutine({ name: match[1]!, every: match[2]!, repository: match[3]!, prompt: match[4]!, ...this.routineDefaults() });
+      return `Created ${task.name}: first run shortly, then every ${duration(task.intervalMs)} while Jarvis is running and awake. Agent ${task.agent}, mode ${task.mode}.`;
     }
     if (action === 'show') { const task = this.routines.find(target); return `${task.name}: every ${duration(task.intervalMs)} in ${task.repository}\n${task.agent}/${task.mode}; ${task.enabled ? 'on' : 'paused'}; ${task.status ?? 'not run yet'}\nNext: ${new Date(task.nextAt).toLocaleString()}\nTask: ${task.prompt}`; }
     if (action === 'every') {
@@ -384,6 +384,47 @@ export class RemoteControl {
       await this.routines.configure(target, { mode: value as RoutineMode }); return `${target}: mode ${value}.`;
     }
     return 'Unknown routine action. Use /routine help.';
+  }
+
+  private get autoAllowed() { return this.options.settings.get<string>('remoteModeCeiling', 'ask') === 'auto'; }
+  /** New routines inherit the agent and mode of the chat connected to Telegram, within the phone permission ceiling. */
+  private routineDefaults(): { agent: AgentId; mode: RoutineMode } {
+    const chat = this.workspace?.chats().find(item => item.id === stateStore(this.options.state).remotePane(this.folder ?? ''));
+    return { agent: chat?.agent ?? 'codex', mode: chat?.mode === 'plan' ? 'plan' : chat?.mode === 'auto' && this.autoAllowed ? 'auto' : 'ask' };
+  }
+  /** One creation path for /routine create and the Routines dialog: approved repositories only, auto only within the ceiling. */
+  private createRoutine(input: { name: string; every: string; repository: string; prompt: string; agent: AgentId; mode: RoutineMode }) {
+    const ms = interval(input.every); if (!ms) throw new Error('Use an interval such as 30m, 1h or 1d (1m to 30d).');
+    if (input.mode === 'auto' && !this.autoAllowed) throw new Error('Auto exceeds the phone permission ceiling. Raise "Phone requests may" in settings first.');
+    const repo = this.repositories.resolve(input.repository);
+    return this.routines.create({ name: input.name, intervalMs: ms, repository: repo.name, repositoryPath: repo.path, prompt: input.prompt, agent: input.agent, mode: input.mode });
+  }
+  routinesSnapshot(): RoutinesSnapshot {
+    const repositories = this.repositories.list();
+    const current = repositories.find(repo => repo.path === this.folder)?.name;
+    return { paired: !!this.bridge.pairing, connected: this.connected, repositories: repositories.map(repo => repo.name), ...(current ? { currentRepository: current } : {}),
+      defaults: this.routineDefaults(), autoAllowed: this.autoAllowed,
+      routines: this.routines.list().map(task => ({ name: task.name, repository: task.repository, prompt: task.prompt, every: duration(task.intervalMs), agent: task.agent, mode: task.mode,
+        enabled: task.enabled, status: task.status ?? 'not run', nextAt: task.nextAt, ...(task.lastAt !== undefined ? { lastAt: task.lastAt } : {}), reportPending: !!task.pendingReport })) };
+  }
+  /** Local Routines dialog actions. They use the same store, owner and limits as the /routine Telegram commands. */
+  async routineAction(request: Omit<RoutineRequest, 'type'>): Promise<RoutinesSnapshot> {
+    const { action, name } = request;
+    if (action !== 'status') {
+      if (!name) throw new Error('Choose a routine first.');
+      if (action === 'create') {
+        if (!request.every || !request.repository || !request.prompt) throw new Error('Fill in the name, repository, interval and task.');
+        const defaults = this.routineDefaults();
+        await this.createRoutine({ name, every: request.every, repository: request.repository, prompt: request.prompt, agent: request.agent ?? defaults.agent, mode: request.mode ?? defaults.mode });
+      } else if (action === 'edit') {
+        const intervalMs = request.every === undefined ? undefined : interval(request.every);
+        if (request.every !== undefined && !intervalMs) throw new Error('Use an interval such as 30m, 1h or 1d (1m to 30d).');
+        if (request.mode === 'auto' && !this.autoAllowed) throw new Error('Auto exceeds the phone permission ceiling. Raise "Phone requests may" in settings first.');
+        await this.routines.configure(name, { ...(intervalMs ? { intervalMs } : {}), ...(request.prompt !== undefined ? { prompt: request.prompt } : {}),
+          ...(request.agent ? { agent: request.agent } : {}), ...(request.mode ? { mode: request.mode } : {}) });
+      } else await this.routines.change(name, action);
+    }
+    return this.routinesSnapshot();
   }
 
   async awayAction(action: 'status' | 'start' | 'stop' | 'summary', reviewed = false) {

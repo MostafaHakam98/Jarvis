@@ -1,4 +1,5 @@
 import { AwayView } from './away-view.js';
+import { RoutinesView } from './routines-view.js';
 import { McpView } from './mcp-view.js';
 import { checkpointList, checkpointReview } from './checkpoint-view.js';
 import { enhanceCodeBlocks } from './code-blocks.js';
@@ -213,6 +214,7 @@ let readingAnchor: ReadingAnchor | undefined;
 let messageNavigation: { id: string; target: number } | undefined;
 let navigationFrame = 0;
 const pinned = $<HTMLButtonElement>('pinnedMessage');
+const previousMessage = $<HTMLButtonElement>('previousMessage');
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
 /** Follow a visible paragraph across streamed replacements and width/layout changes. */
@@ -252,8 +254,35 @@ function finishMessageNavigation() {
 }
 function scrollToSentMessage() {
   const entry = [...entries].reverse().find(entry => entry.kind === 'user');
-  const node = entry && nodes.get(entry.id);
-  if (!entry || !node?.isConnected) return;
+  if (entry) scrollToMessage(entry);
+}
+/**
+ * The user message just above the reading position, or above the target of a jump still in progress, so repeated
+ * clicks keep walking back one message at a time.
+ */
+function previousSent(): Entry | undefined {
+  if (!log.clientHeight) return undefined;
+  const reference = messageNavigation?.target ?? log.scrollTop;
+  const top = log.getBoundingClientRect().top;
+  for (let index = entries.length - 1; index >= 0; index--) {
+    const entry = entries[index]!;
+    const node = entry.kind === 'user' ? nodes.get(entry.id) : undefined;
+    // Hidden by the current view (a worker view, final-only): not a place to jump to.
+    if (!node?.isConnected || !node.getClientRects().length) continue;
+    // Where a jump to it would land: the log cannot scroll above its top, so the first request may sit lower.
+    const landing = Math.max(0, Math.min(log.scrollHeight - log.clientHeight, log.scrollTop + node.getBoundingClientRect().top - top - 16));
+    if (landing < reference - 2) return entry;
+  }
+  return undefined;
+}
+function scrollToPreviousMessage() {
+  const entry = previousSent();
+  if (entry) scrollToMessage(entry);
+}
+/** Smoothly brings a message to the top of the log, following it while streamed content changes the layout. */
+function scrollToMessage(entry: Entry) {
+  const node = nodes.get(entry.id);
+  if (!node?.isConnected) return;
   cancelMessageNavigation(); followPaused = true;
   const target = Math.max(0, Math.min(log.scrollHeight - log.clientHeight, log.scrollTop + node.getBoundingClientRect().top - log.getBoundingClientRect().top - 16));
   messageNavigation = { id: entry.id, target };
@@ -299,6 +328,8 @@ function keepBottom(update: () => void) {
 function updateLatest() {
   if (!log.clientHeight) return;
   $('latest').hidden = !entries.length || nearBottom();
+  // Paired with Jump to latest: shown once the reader has scrolled up and there is an earlier request to go back to.
+  previousMessage.hidden = !entries.length || nearBottom() || !previousSent();
   const entry = [...entries].reverse().find((entry): entry is Extract<Entry, { kind: 'user' }> => entry.kind === 'user');
   const original = entry && nodes.get(entry.id)?.querySelector<HTMLElement>('.msg.user');
   const show = !!original?.isConnected && original.getBoundingClientRect().bottom <= log.getBoundingClientRect().top + 1;
@@ -543,28 +574,57 @@ function renderProjection() {
   for (const entry of shown) { const node = nodes.get(entry.id); if (node) place(entry, node); }
   list.querySelectorAll<HTMLElement>(':scope > .activity').forEach(refreshGroup);
 }
+type TreeStatus = Extract<Entry, { kind: 'worker' }>['status'] | 'idle';
+const TREE_STATUS: Record<TreeStatus, { label: string; glyph: keyof typeof icons | undefined }> = {
+  running: { label: 'Working', glyph: undefined }, done: { label: 'Done', glyph: 'check' }, error: { label: 'Failed', glyph: 'x' },
+  stopped: { label: 'Stopped', glyph: 'stop' }, unknown: { label: 'No live updates', glyph: 'info' }, idle: { label: 'Idle', glyph: undefined },
+};
+const span = (className: string, text = '') => { const item = document.createElement('span'); item.className = className; item.textContent = text; return item; };
 function renderAgentViews() {
   const tree = agentTree(entries);
   if (selectedWorker && !tree.some(({ entry }) => entry.id === `worker:${selectedWorker}`)) selectedWorker = undefined;
   $('agentMap').hidden = !tree.length;
-  const key = JSON.stringify([tree.map(({ entry, depth }) => [entry.id, entry.label, entry.status, depth]), selectedWorker]);
+  const busy = !!view?.chat.busy;
+  const key = JSON.stringify([tree.map(({ entry, depth }) => [entry.id, entry.label, entry.status, depth]), selectedWorker, busy]);
   if (key === treeKey) return;
   treeKey = key;
   const active = tree.filter(({ entry }) => entry.status === 'running').length;
-  $('agentMapSummary').textContent = `Agents · ${tree.length} subagent${tree.length === 1 ? '' : 's'}${active ? ` · ${active} working` : ''}${selectedWorker ? ' · viewing subagent' : ''}`;
+  const summary = $('agentMapSummary');
+  summary.replaceChildren(span('agentMapChevron'), span('agentMapTitle', 'Agents'), span('agentMapChip', `${tree.length} subagent${tree.length === 1 ? '' : 's'}`));
+  summary.firstElementChild!.innerHTML = icon('chevron');
+  if (active) summary.append(span('agentMapChip working', `${active} working`));
+  if (selectedWorker) summary.append(span('agentMapChip viewing', 'Viewing subagent'));
   const nav = $('agentViews');
   const focused = document.activeElement instanceof HTMLElement ? document.activeElement.dataset.worker : undefined;
   nav.replaceChildren();
-  const add = (name: string, id?: string, depth = 0) => {
-    const button = element('button', 'agentView', escapeHtml(name));
-    button.dataset.worker = id ?? ''; button.style.marginInlineStart = `${Math.min(depth, 10) * 12}px`;
+  /** Whether a later row sits at `level` before the tree climbs above it: the branch line at that level continues. */
+  const continues = (index: number, level: number) => {
+    for (let next = index + 1; next < tree.length; next++) { const depth = tree[next]!.depth; if (depth < level) return false; if (depth === level) return true; }
+    return false;
+  };
+  const add = (name: string, status: TreeStatus, id: string | undefined, guides: string[], parent: boolean) => {
+    const button = document.createElement('button'); button.type = 'button';
+    button.className = `agentView${id ? '' : ' root'}${parent ? ' parent' : ''}`;
+    button.dataset.worker = id ?? ''; button.dataset.status = status;
     button.setAttribute('aria-pressed', String(selectedWorker === id));
+    const { label, glyph } = TREE_STATUS[status];
+    button.title = `${name}: ${label}`;
+    const lines = span('agentGuides'); lines.setAttribute('aria-hidden', 'true');
+    for (const guide of guides) lines.append(span(`agentGuide ${guide}`));
+    const node = span('agentNode'); node.setAttribute('aria-hidden', 'true');
+    node.innerHTML = id ? glyph ? icon(glyph) : '' : icon('bot');
+    button.append(lines, node, span('agentName', name), span('agentState', label));
     button.addEventListener('click', () => keepBottom(() => { selectedWorker = id; renderView(); }));
     nav.append(button);
     if (focused === button.dataset.worker) button.focus({ preventScroll: true });
   };
-  add('Main agent');
-  for (const { entry, depth } of tree) add(`${entry.label} · ${workerStatus(entry.status)}`, entry.id.slice('worker:'.length), depth);
+  add('Main agent', busy ? 'running' : 'idle', undefined, [], tree.length > 0);
+  tree.forEach(({ entry, depth }, index) => {
+    // Deep nesting keeps its last levels; the cap only bounds indentation.
+    const levels = Array.from({ length: depth }, (_, at) => at + 1).slice(-8);
+    const guides = levels.map(level => level === depth ? continues(index, level) ? 'tee' : 'elbow' : continues(index, level) ? 'pipe' : 'blank');
+    add(entry.label, entry.status, entry.id.slice('worker:'.length), guides, (tree[index + 1]?.depth ?? 0) > depth);
+  });
 }
 function resetEntries(next: Entry[]) {
   cancelMessageNavigation();
@@ -873,6 +933,7 @@ $('stop').addEventListener('click', () => post({ type: 'stop' }));
 $('resumeQueue').addEventListener('click', () => post({ type: 'resumeQueue' }));
 $('latest').addEventListener('click', jumpToLatest);
 pinned.addEventListener('click', scrollToSentMessage);
+previousMessage.addEventListener('click', scrollToPreviousMessage);
 log.addEventListener('wheel', event => {
   cancelMessageNavigation();
   if (event.deltaY < 0 && log.scrollHeight > log.clientHeight + 2) followPaused = true;
@@ -1154,6 +1215,8 @@ function openSheet(title: string, body: HTMLElement[], onClose: () => void) {
   if (!modal || !sheet) return;
   closeSheet?.();
   sheet.classList.toggle('connectionsSheet', title === 'Connections');
+  sheet.classList.toggle('routinesSheet', title === 'Routines');
+  sheet.classList.toggle('checkpointSheet', title === 'Review changes' || title === 'Code checkpoints');
   const returnFocus = document.activeElement as HTMLElement | null;
   const siblings = [...modal.parentElement!.children].filter(node => node !== modal) as HTMLElement[];
   const previous = siblings.map(node => node.inert);
@@ -1183,6 +1246,8 @@ modal?.addEventListener('keydown', event => {
 });
 
 let awayView: AwayView | undefined;
+let routinesView: RoutinesView | undefined;
+let checkpointView: ReturnType<typeof checkpointReview> | undefined;
 let accountState: AccountState | undefined;
 let accountRows: Map<AgentId, { status: HTMLElement; login: HTMLButtonElement; logout: HTMLButtonElement }> | undefined;
 let accountNotice: HTMLElement | undefined;
@@ -1652,7 +1717,7 @@ window.addEventListener('message', (event: MessageEvent<HostMessage>) => {
       renderView(); break;
     case 'append': appendText(message.id, message.delta); break;
     case 'toast':
-      awayView?.failed(); showToast(message.text, message.attachment); break;
+      awayView?.failed(); routinesView?.failed(); checkpointView?.failed(message.text); showToast(message.text, message.attachment); break;
     case 'focus': input.focus(); break;
     case 'capture': capture(message.action); break;
     case 'speech': speech.receive(message.id, message.base64, message.error, message.done); break;
@@ -1660,7 +1725,11 @@ window.addEventListener('message', (event: MessageEvent<HostMessage>) => {
     case 'level': orb.listen(message.value); break;
     case 'history': showHistory(message); break;
     case 'checkpointList': openSheet('Code checkpoints', [checkpointList(message.items, post)], () => {}); break;
-    case 'checkpointReview': openSheet('Review changes', [checkpointReview(message.review, post)], () => {}); break;
+    case 'checkpointReview': {
+      const current = checkpointReview(message.review, post);
+      openSheet('Review changes', [current], () => { if (checkpointView === current) checkpointView = undefined; });
+      checkpointView = current; break;
+    }
     case 'picker': showPicker(message); break;
     case 'settingsForm': showSettings(message); break;
     case 'awayForm':
@@ -1671,6 +1740,14 @@ window.addEventListener('message', (event: MessageEvent<HostMessage>) => {
       }
       break;
     case 'awayStatus': awayView?.update(message.away); break;
+    case 'routinesForm':
+      if (routinesView) routinesView.update(message.routines, true);
+      else {
+        const current = new RoutinesView(message.routines, post); routinesView = current;
+        openSheet('Routines', [current.body], () => { if (routinesView === current) routinesView = undefined; });
+      }
+      break;
+    case 'routinesStatus': routinesView?.update(message.routines); break;
     case 'connectionsForm': showConnections(message.remote); break;
     case 'remoteSheet': {
       // Only while the settings sheet shows it; a token being typed survives the update.

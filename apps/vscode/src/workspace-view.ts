@@ -25,22 +25,25 @@ export async function startWorkspace() {
   const close = document.getElementById('closeChat') as HTMLButtonElement;
   const notice = document.getElementById('workspaceNotice')!;
   const attention = document.getElementById('workspaceAttention')!;
+  windowTitleBar();
   let waitingChats: string[] = [];
   document.getElementById('nextWaiting')!.addEventListener('click', () => {
     const index = waitingChats.indexOf(active); const id = waitingChats[(index + 1) % waitingChats.length];
     if (id) post({ type: 'activateChat', id });
   });
   const remote = document.getElementById('remoteIndicator');
-  const connectButton = document.getElementById('connectSession') as HTMLButtonElement;
+  const connectionsButton = document.getElementById('connections') as HTMLButtonElement;
   let remoteSheet: RemoteSheet | undefined;
+  /** Connections stays a status pill: tinted while Telegram serves this chat, with a dot for online or offline. */
   const connectionLabel = () => {
     const connectedHere = remoteSheet?.on && remoteSheet.sessionId === active;
-    connectButton.classList.toggle('connected', !!connectedHere && !!remoteSheet?.connected && !!remoteSheet.paired);
-    const action = connectedHere ? remoteSheet?.connected ? remoteSheet?.paired ? 'Telegram connected to this chat' : 'Pair your phone with Telegram' : 'Reconnect this chat to Telegram' : 'Connect selected chat to Telegram';
-    connectButton.setAttribute('aria-label', action);
-    connectButton.title = remoteSheet ? `${action}. ${remoteSheet.status} Open Connections to manage pairing.` : action;
+    connectionsButton.classList.toggle('connected', !!connectedHere && !!remoteSheet?.connected && !!remoteSheet.paired);
+    const state = !remoteSheet?.on ? 'Telegram off' : !remoteSheet.paired ? 'Telegram not paired' : !connectedHere ? 'Telegram serves another chat'
+      : remoteSheet.connected ? 'Telegram connected to this chat' : 'Telegram offline for this chat';
+    connectionsButton.setAttribute('aria-label', `Connections: ${state}`);
+    connectionsButton.title = `Connections: ${state}.${remoteSheet?.status ? ` ${remoteSheet.status}` : ''} Open to pair, connect this chat or manage agent tools.`;
   };
-  /** Desktop only: a green or red Telegram label while the phone remote is switched on; hidden while it is off. */
+  /** A green or red dot while the phone remote is switched on; hidden while it is off. */
   const showRemote = (sheet: RemoteSheet) => {
     remoteSheet = sheet; connectionLabel();
     if (!remote) return;
@@ -123,9 +126,9 @@ export async function startWorkspace() {
   new ResizeObserver(layoutColumns).observe(container);
   let timer: ReturnType<typeof setTimeout>;
   const post = (message: unknown) => api.postMessage(message);
-  connectButton.addEventListener('click', () => post({ type: 'connectSession', channel: 'telegram', paneId: active }));
+  connectionsButton.addEventListener('click', () => post({ type: 'connections' }));
   document.getElementById('awayButton')!.addEventListener('click', () => post({ type: 'away', action: 'status' }));
-  document.getElementById('connections')!.addEventListener('click', () => post({ type: 'connections' }));
+  document.getElementById('routinesButton')!.addEventListener('click', () => post({ type: 'routines', action: 'status' }));
   const deliver = (id: string, message: HostMessage | DesktopHostMessage) => {
     const frame = frames.get(id);
     if (frame && connected.has(id)) {
@@ -196,6 +199,7 @@ export async function startWorkspace() {
       button.title = message.away.enabled ? 'Away mode is on. Open dashboard.' : 'Away mode: readiness and live work';
       for (const id of frames.keys()) deliver(id, message); return;
     }
+    if (message.type === 'routinesStatus') { for (const id of frames.keys()) deliver(id, message); return; }
     if (message.type === 'remoteStatus') {
       showRemote(message.remote);
       for (const id of frames.keys()) deliver(id, { type: 'remoteSheet', remote: message.remote });
@@ -211,9 +215,13 @@ export async function startWorkspace() {
     attention.hidden = !waitingChats.length;
     const summary = waitingChats.length === 1 ? '1 chat needs your answer' : `${waitingChats.length} chats need your answer`;
     const working = message.chats.filter(chat => chat.busy && !chat.waiting).length;
-    const text = summary + (working ? ` · ${working} working` : '');
-    const summaryNode = document.getElementById('attentionSummary')!;
-    if (summaryNode.textContent !== text) summaryNode.textContent = text;
+    const detail = working ? `${working} other ${working === 1 ? 'chat is' : 'chats are'} still working.`
+      : waitingChats.length === 1 ? 'Its agent is paused until you reply.' : 'Review chat opens each one in turn.';
+    // Streamed updates resend the same counts often; unchanged text must not re-announce the live region.
+    for (const [id, text] of [['attentionSummary', summary], ['attentionDetail', detail]] as const) {
+      const node = document.getElementById(id)!;
+      if (node.textContent !== text) node.textContent = text;
+    }
     connectionLabel();
     const ids = new Set(message.chats.map(chat => chat.id));
     for (const [id, frame] of frames) if (!ids.has(id)) { frame.remove(); frames.delete(id); connected.delete(id); pending.delete(id); themeListeners.delete(id); delete states[id]; }
@@ -253,4 +261,50 @@ export async function startWorkspace() {
   split.addEventListener('click', () => post({ type: 'chatLayout', split: split.getAttribute('aria-pressed') !== 'true' }));
   close.addEventListener('click', () => post({ type: 'closeChat', id: active }));
   post({ type: 'workspaceReady' });
+}
+
+interface WindowState { maximized: boolean; fullScreen: boolean; focused: boolean; folder: string }
+/** Exposed by the desktop preload. Absent in VS Code, which draws its own window. */
+interface WindowBridge {
+  minimize(): void; toggleMaximize(): void; close(): void;
+  setOverlay(color: string, symbolColor: string): void; onState(listener: (state: WindowState) => void): void;
+}
+
+/** A computed CSS colour as #rrggbb. Painted once, so color-mix() and named colours resolve too. */
+function hexColor(value: string): string {
+  const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1;
+  const context = canvas.getContext('2d')!; context.fillStyle = value; context.fillRect(0, 0, 1, 1);
+  return '#' + [...context.getImageData(0, 0, 1, 1).data.slice(0, 3)].map(part => part.toString(16).padStart(2, '0')).join('');
+}
+
+/** The desktop title bar: window controls, the open folder, and the window's state (maximized, focused). */
+function windowTitleBar() {
+  const bridge = (window as unknown as { jarvisWindow?: WindowBridge }).jarvisWindow;
+  const bar = document.getElementById('titleBar');
+  if (!bridge || !bar) return;
+  const text = document.getElementById('titleText')!;
+  const maximize = document.getElementById('windowMaximize');
+  document.getElementById('windowMinimize')?.addEventListener('click', () => bridge.minimize());
+  maximize?.addEventListener('click', () => bridge.toggleMaximize());
+  document.getElementById('windowClose')?.addEventListener('click', () => bridge.close());
+  bridge.onState(state => {
+    document.body.classList.toggle('windowMaximized', state.maximized);
+    document.body.classList.toggle('windowFullScreen', state.fullScreen);
+    bar.classList.toggle('inactive', !state.focused);
+    if (maximize) { const label = state.maximized ? 'Restore' : 'Maximize'; maximize.setAttribute('aria-label', label); maximize.title = label; }
+    const name = state.folder.split(/[\\/]/).filter(Boolean).at(-1) ?? '';
+    if (text.textContent !== name) text.textContent = name;
+    text.title = state.folder;
+  });
+  if (document.body.dataset.platform !== 'win32') return;
+  // Windows draws its native buttons over the bar: keep them in the bar's colours as the theme changes.
+  let painted = '';
+  const paint = () => {
+    const style = getComputedStyle(bar);
+    const colors = [hexColor(style.backgroundColor), hexColor(style.color)];
+    if (colors.join() !== painted) { painted = colors.join(); bridge.setOverlay(colors[0]!, colors[1]!); }
+  };
+  paint();
+  new MutationObserver(paint).observe(document.body, { attributes: true, attributeFilter: ['data-jarvis-theme'] });
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', paint);
 }

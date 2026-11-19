@@ -54,10 +54,31 @@ export interface SettingField {
  */
 export interface RemoteSheet { token: 'saved' | 'environment' | 'none'; on: boolean; connected: boolean; paired?: string; code?: string; codeExpiresAt?: number; status: string;
   pairUrl?: string; sessionId?: string | undefined; repositories?: { name: string; path: string }[]; canAllowFolder?: boolean; currentRepository?: string }
+export type RoutineMode = 'ask' | 'auto' | 'plan';
+/** A saved routine as the Routines dialog shows it. every: the interval as typed on the phone, such as 30m, 1h or 1d. */
+export interface RoutineItem {
+  name: string; repository: string; prompt: string; every: string; agent: AgentId; mode: RoutineMode; enabled: boolean;
+  status: 'not run' | 'running' | 'done' | 'failed' | 'stopped' | 'interrupted'; nextAt: number; lastAt?: number; reportPending: boolean;
+}
+/** Routines are owned by the paired Telegram account and report there, so the dialog explains when they cannot run. */
+export interface RoutinesSnapshot {
+  paired: boolean; connected: boolean; repositories: string[]; currentRepository?: string;
+  defaults: { agent: AgentId; mode: RoutineMode }; autoAllowed: boolean; routines: RoutineItem[];
+}
+/** The Routines dialog's requests; the host checks every field again. */
+export const RoutineRequestSchema = z.object({
+  type: z.literal('routines'),
+  action: z.enum(['status', 'create', 'edit', 'run', 'pause', 'resume', 'stop', 'remove']),
+  name: z.string().min(1).max(40).optional(), every: z.string().min(2).max(6).optional(), repository: z.string().min(1).max(50).optional(),
+  prompt: z.string().min(1).max(6000).optional(), agent: z.enum(['claude', 'codex', 'gemini']).optional(), mode: z.enum(['ask', 'auto', 'plan']).optional(),
+});
+export type RoutineRequest = z.infer<typeof RoutineRequestSchema>;
 /** Only the desktop app sends these: VS Code provides a quick pick and a settings editor itself. */
 export type DesktopHostMessage =
   | { type: 'awayForm'; away: AwaySnapshot }
   | { type: 'awayStatus'; away: AwaySnapshot }
+  | { type: 'routinesForm'; routines: RoutinesSnapshot }
+  | { type: 'routinesStatus'; routines: RoutinesSnapshot }
   | { type: 'connectionsForm'; remote: RemoteSheet }
   | { type: 'picker'; id: string; title: string; placeholder: string; items: { label: string; description?: string }[]; loading: boolean }
   | { type: 'settingsForm'; fields: SettingField[]; voiceKey: boolean; remote?: RemoteSheet }
@@ -136,7 +157,7 @@ export type ClientMessage = z.infer<typeof ClientMessageSchema>;
 /** The workspace routes opaque pane messages; each pane validates its own existing protocol. */
 export const WorkspaceClientSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('away'), action: z.enum(['status', 'start', 'stop', 'summary']), reviewed: z.boolean().optional() }),
-  z.object({ type: z.literal('connectSession'), channel: z.literal('telegram'), paneId: z.string().min(1).max(40) }),
+  z.object({ type: z.literal('routines'), action: z.literal('status') }),
   z.object({ type: z.literal('connections') }),
   z.object({ type: z.literal('workspaceReady') }),
   z.object({ type: z.literal('createChat') }),
@@ -148,6 +169,7 @@ export const WorkspaceClientSchema = z.discriminatedUnion('type', [
 export interface OpenChat { id: string; title: string; busy: boolean; waiting: boolean }
 export type WorkspaceHostMessage =
   | { type: 'awayStatus'; away: AwaySnapshot }
+  | { type: 'routinesStatus'; routines: RoutinesSnapshot }
   | { type: 'workspace'; chats: OpenChat[]; active: string; split: boolean }
   | { type: 'pane'; id: string; message: HostMessage }
   | { type: 'workspaceToast'; text: string }
@@ -169,5 +191,6 @@ export const DesktopClientMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('remoteUnpair') }),
   z.object({ type: z.literal('remoteAllowFolder') }),
   z.object({ type: z.literal('remoteRevokeFolder'), name: z.string().min(1).max(50) }),
+  RoutineRequestSchema,
 ]);
 export type DesktopClientMessage = z.infer<typeof DesktopClientMessageSchema>;

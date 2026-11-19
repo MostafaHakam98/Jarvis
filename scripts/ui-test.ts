@@ -143,7 +143,15 @@ async function chatViewChecks(page: Page, app: string, theme: string) {
   assert.equal(await page.locator('#pinnedMessage').isVisible(), false, 'worker views do not offer navigation to a hidden main-agent message');
   assert.match(await page.locator('#input').getAttribute('placeholder') ?? '', /main agent/);
   await page.screenshot({ path: `.tmp/ui/${app}-${theme}-agent-view.png`, animations: 'disabled' });
-  assert.ok(await page.locator('[data-worker="test"]').evaluate(node => parseFloat((node as HTMLElement).style.marginInlineStart) > 12));
+  // The tree: Main agent is the root, Reviewer branches from it, Tester from Reviewer, each with its own status.
+  assert.equal(await page.locator('[data-worker=""]').getAttribute('data-status'), 'running', 'the root reflects the busy main agent');
+  assert.deepEqual(await page.locator('[data-worker="test"] .agentGuide').evaluateAll(nodes => nodes.map(node => node.className)), ['agentGuide blank', 'agentGuide elbow']);
+  assert.deepEqual(await page.locator('[data-worker="review"] .agentGuide').evaluateAll(nodes => nodes.map(node => node.className)), ['agentGuide elbow']);
+  assert.equal(await page.locator('[data-worker="review"] .agentState').innerText(), 'Done');
+  assert.equal(await page.locator('[data-worker="test"] .agentState').innerText(), 'Working');
+  assert.notEqual(await page.locator('[data-worker="review"] .agentState').evaluate(node => getComputedStyle(node).color),
+    await page.locator('[data-worker="test"] .agentState').evaluate(node => getComputedStyle(node).color), 'states are colour coded');
+  assert.match(await page.locator('#agentMapSummary').innerText(), /Agents\s+2 subagents\s+1 working\s+Viewing subagent/);
   await send(page, { type: 'entry', entry: { kind: 'ask', id: 'views-ask', state: 'pending', ask: { kind: 'permission', title: 'Run checks', canAlways: false } } });
   assert.equal(await page.getByRole('button', { name: 'Allow', exact: true }).count(), 1, 'approval stays reachable from a worker view');
   await page.locator('[data-worker=""]').click();
@@ -632,6 +640,81 @@ async function awayChecks(page: Page, app: string, theme: string) {
   await page.setViewportSize({ width: 380, height: 760 });
 }
 
+async function routinesChecks(page: Page, app: string, theme: string) {
+  type Snapshot = import('../apps/vscode/src/protocol.js').RoutinesSnapshot;
+  const now = Date.now();
+  const snapshot: Snapshot = { paired: true, connected: true, repositories: ['saycraft', 'docs'], currentRepository: 'saycraft', defaults: { agent: 'claude', mode: 'plan' }, autoAllowed: false,
+    routines: [{ name: 'hourly-check', repository: 'saycraft', prompt: '<img src=x onerror=alert(1)> Check git status and summarize.', every: '1h', agent: 'codex', mode: 'ask', enabled: true, status: 'done', nextAt: now + 3_600_000, lastAt: now - 60_000, reportPending: true }] };
+  await send(page, { type: 'routinesForm', routines: snapshot });
+  await page.locator('#sheetTitle', { hasText: 'Routines' }).waitFor();
+  const body = page.locator('.routinesBody');
+  assert.equal(await body.locator('img').count(), 0, 'routine text is never HTML');
+  assert.match(await body.innerText(), /hourly-check · saycraft[\s\S]*Every 1h · codex \/ ask · Last run done[\s\S]*Report waiting for Telegram/);
+  await page.getByRole('button', { name: 'Run now', exact: true }).click();
+  assert.deepEqual((await posted(page)).at(-1), { type: 'routines', action: 'run', name: 'hourly-check' });
+  assert.equal(await page.getByRole('button', { name: 'Run now', exact: true }).isDisabled(), true, 'one request at a time');
+  await send(page, { type: 'routinesForm', routines: { ...snapshot, routines: [{ ...snapshot.routines[0]!, status: 'running' }] } });
+  assert.equal(await page.getByRole('button', { name: 'Run now', exact: true }).isDisabled(), true, 'a running routine cannot be queued again');
+  const stop = page.getByRole('button', { name: 'Stop', exact: true }); await stop.focus();
+  await send(page, { type: 'routinesStatus', routines: { ...snapshot, routines: [{ ...snapshot.routines[0]!, status: 'running', reportPending: false }] } });
+  assert.equal(await stop.evaluate(node => document.activeElement === node), true, 'live updates keep row focus');
+  await send(page, { type: 'routinesStatus', routines: snapshot });
+  const before = (await posted(page)).length;
+  await page.getByRole('button', { name: 'Remove', exact: true }).click();
+  assert.equal((await posted(page)).length, before, 'removal needs confirmation');
+  await page.getByRole('button', { name: 'Confirm remove', exact: true }).click();
+  assert.deepEqual((await posted(page)).at(-1), { type: 'routines', action: 'remove', name: 'hourly-check' });
+  assert.equal(await page.getByRole('button', { name: 'Confirm remove', exact: true }).count(), 0, 'a sent removal disarms the confirmation');
+  await send(page, { type: 'routinesForm', routines: snapshot });
+
+  await page.getByRole('button', { name: 'New routine', exact: true }).click();
+  const form = page.locator('.routineForm');
+  assert.equal(await form.locator('select').nth(0).inputValue(), 'saycraft', 'the open repository is preselected');
+  assert.equal(await form.locator('select').nth(2).inputValue(), 'claude', 'new routines start from the Telegram chat agent');
+  assert.equal(await form.locator('select').nth(3).inputValue(), 'plan');
+  assert.equal(await form.locator('option[value="auto"]').count(), 0, 'auto is offered only within the phone ceiling');
+  const submit = page.getByRole('button', { name: 'Create routine', exact: true });
+  await form.getByLabel('Name').fill('Hourly Check');
+  await form.getByLabel('Task').fill('Summarize new commits.');
+  assert.equal(await submit.isDisabled(), true); assert.match(await form.innerText(), /lowercase letters/);
+  await form.getByLabel('Name').fill('hourly-check');
+  assert.match(await form.innerText(), /already exists/);
+  await form.getByLabel('Name').fill('nightly');
+  await form.getByLabel('Interval count').fill('12'); await form.getByLabel('Interval unit').selectOption('h');
+  await form.getByLabel('Repository').selectOption('docs');
+  await submit.click();
+  assert.deepEqual((await posted(page)).at(-1), { type: 'routines', action: 'create', name: 'nightly', repository: 'docs', every: '12h', prompt: 'Summarize new commits.', agent: 'claude', mode: 'plan' });
+  await send(page, { type: 'toast', text: 'At most 20 routines can be saved.' });
+  await send(page, { type: 'routinesForm', routines: snapshot });
+  assert.equal(await form.isVisible(), true, 'a refused create keeps the draft');
+  assert.equal(await form.getByLabel('Task').inputValue(), 'Summarize new commits.');
+  await submit.click();
+  await send(page, { type: 'routinesForm', routines: { ...snapshot, routines: [...snapshot.routines, { name: 'nightly', repository: 'docs', prompt: 'Summarize new commits.', every: '12h', agent: 'claude', mode: 'plan', enabled: true, status: 'not run', nextAt: now, reportPending: false }] } });
+  assert.equal(await form.isVisible(), false, 'a saved routine closes the form');
+
+  await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+  assert.equal(await form.getByLabel('Name').isDisabled(), true); assert.equal(await form.getByLabel('Repository').isDisabled(), true);
+  await form.getByLabel('Interval count').fill('30'); await form.getByLabel('Interval unit').selectOption('m');
+  await page.getByRole('button', { name: 'Save changes', exact: true }).click();
+  assert.deepEqual((await posted(page)).at(-1), { type: 'routines', action: 'edit', name: 'hourly-check', every: '30m', prompt: snapshot.routines[0]!.prompt, agent: 'codex', mode: 'ask' });
+  await send(page, { type: 'routinesForm', routines: { ...snapshot, routines: [{ ...snapshot.routines[0]!, every: '30m' }] } });
+  assert.equal(await form.isVisible(), false);
+
+  for (const width of [650, 320]) {
+    await page.setViewportSize({ width, height: 820 });
+    await page.getByRole('button', { name: 'New routine', exact: true }).click();
+    assert.equal(await body.evaluate(node => node.scrollWidth <= node.clientWidth + 1), true, 'Routines fits a narrow panel');
+    await page.screenshot({ path: '.tmp/ui/routines-' + app + '-' + theme + '-' + width + '.png', animations: 'disabled' });
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  }
+  await send(page, { type: 'routinesForm', routines: { ...snapshot, paired: false, routines: [] } });
+  assert.match(await body.innerText(), /Pair your phone in Connections first/);
+  assert.equal(await page.getByRole('button', { name: 'New routine', exact: true }).isDisabled(), true);
+  await page.locator('.sheetHead button').click();
+  await send(page, { type: 'routinesStatus', routines: snapshot }); assert.equal(await page.locator('#modal').isVisible(), false, 'background updates never reopen a closed dialog');
+  await page.setViewportSize({ width: 380, height: 760 });
+}
+
 async function mcpChecks(page: Page) {
   await send(page,{type:'view',state:state()});
   await openOptionsSection(page,'chat');await page.click('#mcpButton');
@@ -669,29 +752,112 @@ async function browserPreviewChecks(page: Page) {
   await page.locator('.sheetHead button').click();
 }
 
-async function checkpointChecks(page: Page) {
+async function checkpointChecks(page: Page, app: string, theme: string) {
   await send(page, { type: 'view', state: state() });
+  await send(page, { type: 'checkpointReady', id: 'last-task' });
+  await page.getByRole('button', { name: 'Review changes from last task', exact: true }).click();
+  assert.deepEqual((await posted(page)).at(-1), { type: 'checkpoints', id: 'last-task' });
+  await page.locator('#reviewChanges').screenshot({ path: `.tmp/ui/${app}-${theme}-review-shortcut.png`, animations: 'disabled' });
+  await page.evaluate(() => { document.getElementById('reviewChanges')!.hidden = true; });
   await openOptionsSection(page, 'chat'); await page.click('#checkpointsButton');
-  assert.equal((await posted(page)).at(-1)!.type,'checkpoints');
-  const id='23ce04f6-af77-479d-ae99-c103fa188927';
-  const checkpoint={id,label:'Fix tests',createdAt:1,complete:true,overlap:false,skipped:1,limited:true};
-  await send(page,{type:'checkpointList',items:[checkpoint]});
-  assert.match(await page.locator('.checkpointListItem').innerText(), /limited coverage/);
+  assert.equal((await posted(page)).at(-1)!.type, 'checkpoints');
+  const id = '23ce04f6-af77-479d-ae99-c103fa188927';
+  const checkpoint = { id, label: 'Improve session recovery and review', createdAt: Date.UTC(2026, 10, 19, 17, 12), complete: true, overlap: false, skipped: 1, limited: true };
+  await send(page, { type: 'checkpointList', items: [checkpoint] });
+  assert.match(await page.locator('.checkpointListItem').innerText(), /Limited coverage/);
   await page.locator('.checkpointListItem').click();
-  assert.deepEqual((await posted(page)).at(-1),{type:'checkpoints',id});
-  const review={checkpoint,skipped:['.env'],changes:[{path:'src/<unsafe>.ts',kind:'modified' as const,binary:false,restored:false,before:'my changes',after:'agent changes'}]};
-  await send(page,{type:'checkpointReview',review});
-  assert.match(await page.locator('.checkpointBody').innerText(), /Limited coverage/);
-  assert.equal(await page.locator('.checkpointFile img').count(),0);
-  await page.getByRole('checkbox').check();
-  const count=(await posted(page)).length;
-  await page.getByRole('button',{name:'Review selected restore',exact:true}).click();
-  assert.equal((await posted(page)).length,count,'review alone cannot write files');
-  await page.getByRole('button',{name:'Confirm restore selected files',exact:true}).click();
-  assert.deepEqual((await posted(page)).at(-1),{type:'restoreCheckpoint',id,paths:['src/<unsafe>.ts'],confirmed:true});
-  await send(page,{type:'checkpointReview',review:{...review,checkpoint:{...checkpoint,overlap:true}}});
-  assert.equal(await page.getByRole('checkbox').isDisabled(),true,'overlapping tasks are review-only');
-  await page.locator('.sheetHead button').click();
+  assert.deepEqual((await posted(page)).at(-1), { type: 'checkpoints', id });
+  const same = Array.from({length: 20}, (_, i) => 'unchanged line ' + i).join('\n');
+  const review = { checkpoint, skipped: ['.env'], changes: [
+    {path: 'src/<unsafe>.ts', kind: 'modified' as const, binary: false, restored: false, before: same + '\nold value\n', after: same + '\nnew value <img src=x onerror=alert(1)>\n'},
+    {path: 'docs/recovery-notes.md', kind: 'added' as const, binary: false, restored: false, after: 'New recovery documentation'},
+    {path: 'assets/icon.bin', kind: 'modified' as const, binary: true, restored: false},
+    {path: 'src/large.ts', kind: 'modified' as const, binary: false, restored: false, truncated: true, before: 'same preview', after: 'same preview'},
+    {path: 'scripts/check.sh', kind: 'modified' as const, binary: false, restored: false, before: 'echo check', after: 'echo check', beforeMode: 420, afterMode: 493},
+    {path: 'restored.ts', kind: 'deleted' as const, binary: false, restored: true, before: 'already restored'},
+    {path: 'reverted-new.ts', kind: 'added' as const, binary: false, restored: true, after: 'removed by restore'},
+  ] };
+  await send(page, { type: 'checkpointReview', review });
+  assert.match(await page.locator('.checkpointCoverage').innerText(), /Limited coverage/);
+  assert.equal(await page.locator('.checkpointReview img').count(), 0);
+  assert.match(await page.locator('.checkpointLine.remove').innerText(), /old value/);
+  assert.match(await page.locator('.checkpointLine.add').innerText(), /new value <img/);
+  assert.equal(await page.locator('.checkpointGap').count(), 1);
+  await page.getByRole('button', {name: 'Show unchanged lines', exact: true}).click();
+  assert.equal(await page.locator('.checkpointGap').count(), 0);
+  assert.equal(await page.locator('.checkpointFileButton').first().locator('.checkpointKind').innerText(), 'M');
+  assert.equal(await page.locator('.checkpointFileButton').nth(1).locator('.checkpointKind').innerText(), 'A');
+  assert.equal((await page.locator('.checkpointDelta').innerText()).replace(/\s+/g, ' '), '+1 \u22121');
+  await page.getByRole('radio', {name: 'Before task', exact: true}).click();
+  assert.match(await page.locator('.checkpointCode').innerText(), /old value/);
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await page.getByRole('radio', {name: 'After task', exact: true}).getAttribute('aria-checked'), 'true', 'arrow keys move between views');
+  assert.match(await page.locator('.checkpointCode').innerText(), /new value/);
+  await page.getByRole('radio', {name: 'Changes', exact: true}).click();
+  await page.getByRole('checkbox', {name: 'Wrap code lines'}).uncheck();
+  assert.equal(await page.locator('.checkpointCode.wrap').count(), 0);
+  await page.getByRole('checkbox', {name: 'Wrap code lines'}).check();
+  await page.getByRole('button', {name: 'Open file', exact: true}).click();
+  assert.deepEqual((await posted(page)).at(-1), {type: 'openFile', path: 'src/<unsafe>.ts'});
+  await page.getByRole('checkbox', {name: 'Restore src/<unsafe>.ts', exact: true}).check();
+  await page.getByRole('searchbox', {name: 'Filter changed files'}).fill('docs/');
+  assert.equal(await page.locator('.checkpointFile:visible').count(), 1);
+  await page.getByRole('button', {name: 'Select visible', exact: true}).click();
+  assert.match(await page.locator('.checkpointSelection').innerText(), /2 selected/);
+  await page.getByRole('searchbox', {name: 'Filter changed files'}).fill('not-found');
+  assert.match(await page.locator('.checkpointNavigator').innerText(), /No matching files/);
+  assert.match(await page.locator('.checkpointSelection').innerText(), /2 selected/);
+  await page.getByRole('searchbox', {name: 'Filter changed files'}).fill('');
+  const count = (await posted(page)).length;
+  await page.getByRole('button', {name: 'Review selected restore', exact: true}).click();
+  assert.equal((await posted(page)).length, count, 'review alone cannot write files');
+  await page.getByRole('button', {name: 'Cancel restore', exact: true}).click();
+  assert.equal(await page.locator('.checkpointConfirmation').isVisible(), false);
+  await page.getByRole('button', {name: 'Review selected restore', exact: true}).click();
+  await page.getByRole('button', {name: 'Confirm restore selected files', exact: true}).click();
+  assert.deepEqual((await posted(page)).at(-1), {type: 'restoreCheckpoint', id, paths: ['src/<unsafe>.ts', 'docs/recovery-notes.md'], confirmed: true});
+  assert.equal(await page.getByRole('button', {name: 'Confirm restore selected files', exact: true}).isDisabled(), true);
+  await send(page, {type: 'toast', text: 'File changed after this task.'});
+  assert.match(await page.locator('.checkpointSelection').innerText(), /Reopen this checkpoint/);
+  await page.getByRole('searchbox', {name: 'Filter changed files'}).fill('docs/');
+  assert.equal(await page.getByRole('button', {name: 'Review selected restore', exact: true}).isDisabled(), true, 'stale review cannot retry a partial restore');
+  assert.match(await page.locator('.checkpointSelection').innerText(), /Reopen this checkpoint/);
+  await send(page, {type: 'checkpointReview', review});
+  await page.locator('.checkpointFileButton').nth(2).click();
+  assert.match(await page.locator('.checkpointCode').innerText(), /Binary file/);
+  await page.locator('.checkpointFileButton').nth(3).click();
+  assert.match(await page.locator('.checkpointDetail').innerText(), /Preview truncated/);
+  await page.locator('.checkpointFileButton').nth(4).click();
+  assert.match(await page.locator('.checkpointDetail').innerText(), /permissions: 644 to 755/);
+  assert.equal(await page.getByRole('checkbox', {name: 'Restore restored.ts', exact: true}).isDisabled(), true);
+  await page.locator('.checkpointFileButton').nth(6).click();
+  assert.equal(await page.getByRole('button', {name: 'Open file', exact: true}).count(), 0, 'restored additions no longer exist');
+  await page.locator('.checkpointFileButton').nth(5).click();
+  assert.equal(await page.getByRole('button', {name: 'Open file', exact: true}).count(), 1, 'restored deletions exist again');
+  await page.locator('.checkpointFileButton').first().click();
+  const viewport = page.viewportSize()!;
+  for (const width of [1100, 650, 320]) {
+    await page.setViewportSize({width, height: 820});
+    assert.ok(await page.locator('.checkpointSheet').evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'review fits width ' + width);
+    assert.ok(await page.locator('.checkpointActions').evaluate(el => el.getBoundingClientRect().bottom <= innerHeight), 'restore controls remain visible');
+    const layout = await page.evaluate(() => ({ sheet: Math.round(document.querySelector('.checkpointSheet')!.getBoundingClientRect().width), basis: getComputedStyle(document.querySelector('.checkpointSegments')!).flexBasis,
+      heights: Object.fromEntries(['.checkpointHeading', '.checkpointCoverage', '.checkpointNavigator', '.checkpointFileHead', '.checkpointDiffTools', '.checkpointCode', '.checkpointActions'].map(selector => [selector, Math.round(document.querySelector(selector)?.getBoundingClientRect().height ?? -1)])),
+      tools: [...document.querySelector('.checkpointDiffTools')!.children].map(child => { const box = child.getBoundingClientRect(); return [child.className, Math.round(box.width), Math.round(box.height), Math.round(box.top)]; }) }));
+    assert.ok(await page.locator('.checkpointCode').evaluate(el => el.clientHeight >= 70), 'code remains readable at width ' + width + ' ' + JSON.stringify(layout));
+    await page.screenshot({path: '.tmp/ui/checkpoint-' + app + '-' + theme + '-' + width + '.png', animations: 'disabled'});
+  }
+  await page.setViewportSize({width: 320, height: 480});
+  assert.ok(await page.locator('.checkpointActions').evaluate(el => el.getBoundingClientRect().bottom <= innerHeight), 'restore controls reachable in a short panel');
+  await page.screenshot({path: '.tmp/ui/checkpoint-' + app + '-' + theme + '-short.png', animations: 'disabled'});
+  assert.ok(await page.locator('.checkpointCode').evaluate(el => { const r = el.getBoundingClientRect(); return r.height >= 55 && r.bottom <= document.querySelector('.checkpointActions')!.getBoundingClientRect().top + 1; }), 'code stays visible in a short panel: ' + JSON.stringify(await page.locator('.checkpointSheet').evaluate(el => [...el.querySelectorAll('.checkpointHeading, .checkpointCoverage, .checkpointWorkspace, .checkpointNavigator, .checkpointDetail, .checkpointCode, .checkpointActions')].map(el => ({name: el.className, y: el.getBoundingClientRect().y, height: el.getBoundingClientRect().height})))));
+  await page.setViewportSize(viewport);
+  await send(page, {type: 'checkpointReview', review: {...review, checkpoint: {...checkpoint, overlap: true}}});
+  assert.equal(await page.getByRole('checkbox', {name: 'Restore src/<unsafe>.ts', exact: true}).isDisabled(), true, 'overlapping tasks are review-only');
+  await send(page, {type: 'checkpointReview', review: {...review, checkpoint: {...checkpoint, complete: false}, changes: []}});
+  assert.match(await page.locator('.checkpointDetail').innerText(), /No protected file changes/);
+  assert.equal(await page.getByRole('button', {name: 'Select visible', exact: true}).isDisabled(), true);
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('#modal').isVisible(), false);
 }
 
 /** Markdown links in replies: web links open externally, local paths go to the host to open or reveal. */
@@ -948,6 +1114,24 @@ async function pinnedMessageChecks(page: Page, app: string, theme: string) {
   assert.equal((await page.evaluate('window.scrollBehaviors') as string[]).at(-1), 'auto', 'reduced motion skips smooth animation');
   await page.click('[data-scroll-key="pin-images"] .enhanced');
 
+  // Previous message walks back one sent request per click, and is offered only while reading above the bottom.
+  await page.click('#latest');
+  assert.equal(await page.isVisible('#previousMessage'), false, 'at the bottom there is nothing to go back to from here');
+  await page.locator('#log').evaluate(log => {
+    const target = document.querySelectorAll('[data-scroll-key="pin-second-reply"] .markdown p')[30]!;
+    log.scrollTop += target.getBoundingClientRect().top - log.getBoundingClientRect().top;
+  });
+  await page.locator('#previousMessage').waitFor({ state: 'visible' });
+  assert.equal(await page.isVisible('#latest'), true, 'both jump pills are offered together');
+  await page.locator('.jumpControls').screenshot({ path: `.tmp/ui/${app}-${theme}-jump-pills.png`, animations: 'disabled' });
+  const landed = (key: string) => page.evaluate(key => document.querySelector(`[data-scroll-key="${key}"]`)!.getBoundingClientRect().top - document.getElementById('log')!.getBoundingClientRect().top, key);
+  await page.click('#previousMessage');
+  await page.waitForFunction(() => document.activeElement?.getAttribute('data-scroll-key') === 'pin-second');
+  assert.ok(Math.abs(await landed('pin-second') - 16) <= 2, 'the previous request lands at the top of the log');
+  await page.click('#previousMessage');
+  await page.waitForFunction(() => document.activeElement?.getAttribute('data-scroll-key') === 'pin-user');
+  await page.waitForFunction(() => (document.getElementById('previousMessage') as HTMLButtonElement).hidden);
+
   // Preserve the paragraph being read when output above it, footer height or pane width changes.
   await page.locator('#log').evaluate(log => {
     const target = document.querySelectorAll('[data-scroll-key="pin-images-reply"] .markdown p')[20]!;
@@ -1031,6 +1215,11 @@ try {
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await open(page, theme, app);
     assert.deepEqual((await posted(page))[0], { type: 'ready' });
+    if (process.argv.includes('--routines')) {
+      await routinesChecks(page, app, theme); assert.deepEqual(errors, []);
+      console.log('PASS Routines UI ' + app + ', ' + theme + ': list, create, edit, confirmations, drafts and narrow layout');
+      await page.close(); continue;
+    }
     if (process.argv.includes('--away')) {
       await awayChecks(page, app, theme); assert.deepEqual(errors, []);
       console.log('PASS Away UI ' + app + ', ' + theme + ': gates, work, routines, summaries, keyboard and narrow layout');
@@ -1047,7 +1236,7 @@ try {
       await page.close(); continue;
     }
     if (process.argv.includes('--checkpoints')) {
-      await checkpointChecks(page); assert.deepEqual(errors, []);
+      await checkpointChecks(page, app, theme); assert.deepEqual(errors, []);
       console.log('PASS checkpoints '+app+', '+theme+': review, selective confirmation and overlap guard');
       await page.close(); continue;
     }
@@ -1348,10 +1537,11 @@ try {
 
     await multipleAttachments(page);
     await queueEditorChecks(page, app, theme);
-    await checkpointChecks(page);
+    await checkpointChecks(page, app, theme);
     await browserPreviewChecks(page);
     await mcpChecks(page);
     await awayChecks(page, app, theme);
+    await routinesChecks(page, app, theme);
     await fileLinkChecks(page);
     await connectionsChecks(page, app, theme);
     await replyWidthChecks(page, app, theme);

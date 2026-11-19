@@ -45,6 +45,7 @@ export class ExtensionTelegram {
         inspect: () => powerReadiness(nativePowerProbe({ remote: base.remote, desktop: false, inhibited: false })),
         lifecycle: () => ({ id: 'lifecycle', label: 'VS Code window', level: 'warning', detail: 'Keep this VS Code window and its extension host running. Hiding Jarvis is fine; closing the window stops phone work.' }) },
       awayChanged: away => this.post({ type: 'awayStatus', away }),
+      routinesChanged: routines => this.post({ type: 'routinesStatus', routines }),
       settings, secrets: context.secrets, state, userData: base.storage, speech: this.speech, replies: this.replies,
       changed: () => this.publish(),
       openRepository: async path => {
@@ -89,6 +90,12 @@ export class ExtensionTelegram {
           if (!vscode.workspace.isTrusted) throw new Error('Trust this workspace before using Away mode.');
           this.post({ type: 'awayForm', away: await remote.awayAction(message.action, message.reviewed ?? false) });
           return;
+        case 'routines': {
+          if (!vscode.workspace.isTrusted) throw new Error('Trust this workspace before using routines.');
+          const { type: _type, ...request } = message;
+          this.post({ type: 'routinesForm', routines: await remote.routineAction(request) });
+          return;
+        }
         case 'saveRemoteToken': await remote.saveToken(message.key); if (message.key) await this.connect(this.workspace.activeChatId); break;
         case 'remotePair': await remote.pair(); break;
         case 'remoteUnpair': await this.connection.unpair(); break;
@@ -99,7 +106,8 @@ export class ExtensionTelegram {
         default: return;
       }
       await this.show(); this.publish();
-    } catch (error) { this.failed(error); if (message.type === 'away') this.post({ type: 'awayForm', away: remote.away.snapshot() }); else await this.show(); }
+    } catch (error) { this.failed(error); if (message.type === 'away') this.post({ type: 'awayForm', away: remote.away.snapshot() });
+      else if (message.type === 'routines') this.post({ type: 'routinesForm', routines: remote.routinesSnapshot() }); else await this.show(); }
   }
   dispose() { for (const sub of this.subscriptions) sub.dispose(); this.connection.dispose(); this.speech.dispose(); this.replies.dispose(); }
 }

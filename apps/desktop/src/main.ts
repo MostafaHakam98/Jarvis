@@ -25,7 +25,22 @@ import { linuxStartup } from './startup.js';
 const ORIGIN = 'jarvis://app';
 const dist = __dirname;
 /** Files the view may load. Everything else under the app scheme is refused. */
-const assets: Record<string, string> = { '/webview.js': 'text/javascript', '/style.css': 'text/css', '/theme.css': 'text/css' };
+const assets: Record<string, string> = { '/webview.js': 'text/javascript', '/style.css': 'text/css', '/theme.css': 'text/css', '/icon.png': 'image/png' };
+/** Matches --titlebar-height in style.css. */
+const TITLE_BAR_HEIGHT = 34;
+/**
+ * The page draws a slim title bar in the app's theme instead of the system frame, as VS Code does. Linux gets the
+ * page's own window controls. Windows keeps its native buttons (and Snap Layouts) as an overlay recoloured to match
+ * the bar. macOS keeps its traffic lights inside the bar.
+ */
+function frameOptions(): Electron.BrowserWindowConstructorOptions {
+  if (process.platform === 'darwin') return { titleBarStyle: 'hidden', trafficLightPosition: { x: 12, y: 10 } };
+  if (process.platform === 'win32') {
+    const dark = nativeTheme.shouldUseDarkColors;
+    return { titleBarStyle: 'hidden', titleBarOverlay: { color: dark ? '#141414' : '#dddddd', symbolColor: dark ? '#cccccc' : '#333333', height: TITLE_BAR_HEIGHT } };
+  }
+  return { frame: false };
+}
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'jarvis', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
 // Replies are spoken without a click first, like in a call.
@@ -86,12 +101,31 @@ function start() {
     width: 1000, height: 860, minWidth: 380, minHeight: 520, title: 'Jarvis', show: false, autoHideMenuBar: true,
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#181818' : '#f8f8f8',
     icon: join(dist, 'icon.png'),
+    ...frameOptions(),
     webPreferences: { preload: join(dist, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: true },
   });
   window = win;
+  // The page draws the title bar; it follows the window's state and asks the window to move between states.
+  let shownFolder: string | undefined;
+  const sendWindowState = () => {
+    if (win.isDestroyed()) return;
+    win.webContents.send('jarvis:window-state', { maximized: win.isMaximized(), fullScreen: win.isFullScreen(), focused: win.isFocused(), folder: shownFolder ?? '' });
+  };
+  for (const event of ['maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen', 'focus', 'blur', 'restore'] as const) win.on(event as 'maximize', sendWindowState);
+  ipcMain.on('jarvis:window', (event, action: unknown, color: unknown, symbolColor: unknown) => {
+    if (event.sender !== win.webContents || win.isDestroyed()) return;
+    if (action === 'minimize') win.minimize();
+    else if (action === 'toggleMaximize') { if (win.isMaximized()) win.unmaximize(); else win.maximize(); }
+    // The same path as a native close button: background mode still hides to the tray.
+    else if (action === 'close') win.close();
+    else if (action === 'state') sendWindowState();
+    else if (action === 'overlay' && process.platform === 'win32' && [color, symbolColor].every(value => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value))) {
+      win.setTitleBarOverlay({ color: color as string, symbolColor: symbolColor as string, height: TITLE_BAR_HEIGHT });
+    }
+  });
   win.webContents.once('did-finish-load', () => { if (recoveryMessages.length) void dialog.showMessageBox(win, { type: 'warning', title: 'Jarvis recovered profile data', message: 'Some profile data was damaged. A private backup was saved before using defaults.', detail: recoveryMessages.join('\n') }); });
 
-  const html = () => renderWorkspace({ nonce: crypto.randomUUID().replaceAll('-', ''), cspSource: ORIGIN, script: `${ORIGIN}/webview.js`, style: `${ORIGIN}/style.css`, theme: `${ORIGIN}/theme.css`, app: 'desktop' });
+  const html = () => renderWorkspace({ nonce: crypto.randomUUID().replaceAll('-', ''), cspSource: ORIGIN, script: `${ORIGIN}/webview.js`, style: `${ORIGIN}/style.css`, theme: `${ORIGIN}/theme.css`, app: 'desktop', platform: process.platform, icon: `${ORIGIN}/icon.png` });
   protocol.handle('jarvis', request => {
     const { host, pathname } = new URL(request.url);
     if (host !== 'app') return new Response('Not found', { status: 404 });
@@ -146,6 +180,7 @@ function start() {
       inspect: () => powerReadiness(nativePowerProbe({ remote: false, desktop: true, inhibited: background.keepingAwake, onBattery: powerMonitor.isOnBatteryPower() })),
       lifecycle: () => ({ id: 'lifecycle', label: 'Background host', level: tray ? 'ok' : 'warning', detail: tray ? 'Telegram keeps the window in the tray when closed. Quit still stops all work.' : 'No tray is available. Keep this window open; closing it stops work.' }) },
     awayChanged: away => { if (!win.isDestroyed()) win.webContents.send('jarvis', { type: 'awayStatus', away }); },
+    routinesChanged: routines => { if (!win.isDestroyed()) win.webContents.send('jarvis', { type: 'routinesStatus', routines }); },
     settings, secrets, state, userData, speech: remoteSpeech, replies: remoteReplies,
     openRepository: path => { if (panel?.busy || panel?.queued) throw new Error('Stop the current request and clear queued work before switching repository.'); open(path); },
     routineSession: (task, path) => {
@@ -224,8 +259,9 @@ function start() {
     folder = path;
     if (path) { state.data.global.lastFolder = path; void state.save(); }
     win.setTitle(path ? `Jarvis · ${path}` : 'Jarvis');
+    shownFolder = path; sendWindowState();
     const platform = desktopPlatform({ window: win, folder: path, storage, resources: join(dist, 'resources'), settings, state, secrets, openFolder: chooseFolder,
-      remote: { away: (action, reviewed) => remote.awayAction(action, reviewed), sheet: () => remote.sheet(), saveToken: async token => { await remote.saveToken(token); if (token && panel) await connection.connect(panel.activeChatId); }, pair: () => remote.pair(), unpair: () => connection.unpair(), connect: async paneId => { if (!panel) throw new Error('Open a chat first.'); await connection.connect(paneId ?? panel.activeChatId); if (!remote.bridge.pairing) win.webContents.send('jarvis', { type: 'connectionsForm', remote: await remote.sheet() }); }, disconnect: () => connection.disconnect(),
+      remote: { away: (action, reviewed) => remote.awayAction(action, reviewed), routines: request => remote.routineAction(request), routinesSnapshot: () => remote.routinesSnapshot(), sheet: () => remote.sheet(), saveToken: async token => { await remote.saveToken(token); if (token && panel) await connection.connect(panel.activeChatId); }, pair: () => remote.pair(), unpair: () => connection.unpair(), connect: async paneId => { if (!panel) throw new Error('Open a chat first.'); await connection.connect(paneId ?? panel.activeChatId); if (!remote.bridge.pairing) win.webContents.send('jarvis', { type: 'connectionsForm', remote: await remote.sheet() }); }, disconnect: () => connection.disconnect(),
         allowFolder: () => remote.allowCurrentFolder(), revokeFolder: name => remote.revokeRepository(name) } });
     const workspace = new ChatWorkspace(platform, message => {
       if (win.isDestroyed()) return;

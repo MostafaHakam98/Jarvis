@@ -3,7 +3,7 @@ import { emptyCatalog, selectedSkills, checkOptions } from './composer-options.j
 import type { AgentCatalog, RunOptions, Effort } from './agents/types.js';
 import { join } from 'node:path';
 import { HistoryStore, importHistory } from './history.js';
-import { Checkpoints } from './checkpoints.js';
+import { Checkpoints, checkpointBudget } from './checkpoints.js';
 import { BrowserPreview } from './browser-preview.js';
 import { McpManager } from './mcp-manager.js';
 import { randomUUID } from 'node:crypto';
@@ -100,7 +100,7 @@ export class JarvisPanel {
         async text => {
           if (!config.get('checkpointsEnabled', true)) return undefined;
           const run = await this.checkpoints?.begin(text); if (!run) return undefined;
-          return { ...(run.coverage.limited ? { notice: 'Checkpoint coverage is limited: ' + run.coverage.captured + ' files captured, ' + run.coverage.excluded + ' excluded. Source files are prioritized within the 10 MB / 2,000-file budget. Review Code checkpoints for the exclusions; excluded files cannot be restored.' } : {}), finish: async () => {
+          return { ...(run.coverage.limited ? { notice: 'Checkpoint coverage is limited: ' + run.coverage.captured + ' files captured, ' + run.coverage.excluded + ' excluded. Files with uncommitted changes come first, then source files, smallest first, within the ' + checkpointBudget() + ' budget. Review Code checkpoints for the exclusions; excluded files cannot be restored.' } : {}), finish: async () => {
             await run.finish(); await platform.workspaceState.update('jarvis.lastCheckpoint', run.id);
             this.post({ type: 'checkpointReady', id: run.id });
           } };

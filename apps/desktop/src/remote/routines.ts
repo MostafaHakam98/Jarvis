@@ -19,6 +19,8 @@ export const duration = (ms: number) => ms % 86_400_000 === 0 ? `${ms / 86_400_0
 interface RoutineHost {
   state: JsonFile<DesktopState>; pairing(): Pairing | undefined; available(): boolean;
   run(task: Routine, signal: AbortSignal): Promise<string>; report(text: string, owner: Routine['owner']): Promise<void>; now?(): number;
+  /** A routine was created, changed, started or finished. */
+  changed?(): void;
 }
 /** One routine at a time. Tasks and undelivered results survive restarts; missed intervals are never replayed in a burst. */
 export class Routines {
@@ -31,7 +33,7 @@ export class Routines {
   constructor(private readonly host: RoutineHost) {
     this.now = host.now ?? Date.now;
     for (const task of this.all()) if (task.status === 'running') { task.status = 'interrupted'; task.nextAt = this.now() + task.intervalMs; }
-    void this.save();
+    void this.host.state.save();
   }
   private all(): Routine[] {
     const data = this.host.state.data.global.remoteRoutines;
@@ -77,7 +79,7 @@ export class Routines {
   start() { if (!this.timer) { this.timer = setInterval(() => { void this.tick().catch(() => {}); }, 15_000); this.timer.unref(); } }
   stop() { if (this.timer) clearInterval(this.timer); this.timer = undefined; this.active?.abort.abort(); this.once.clear(); }
   async pauseAll() { for (const task of this.all()) task.enabled = false; this.stop(); await this.save(); }
-  private save() { return this.host.state.save(); }
+  private async save() { try { await this.host.state.save(); } finally { this.host.changed?.(); } }
   async tick(): Promise<void> {
     if (this.ticking || !this.host.available()) return;
     this.ticking = true;

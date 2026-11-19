@@ -40,6 +40,26 @@ export async function runSmokeTest(win: BrowserWindow, current: () => ChatWorksp
     if (!panel) throw new Error('No panel');
     await shot('1-empty');
 
+    if (process.platform === 'linux') {
+      // The title bar is drawn by the page: the window has no system frame, and the page's controls drive it.
+      const top = <T>(script: string) => win.webContents.executeJavaScript(script) as Promise<T>;
+      const frame = win.getBounds(), content = win.getContentBounds();
+      if (frame.width !== content.width || frame.height !== content.height) throw new Error('The window still has a system frame');
+      await wait(() => top<boolean>(`!!document.querySelector('#titleBar .windowControls') && document.getElementById('titleText').textContent.length > 0`), 5_000, 'the title bar shows its controls and the folder');
+      const regions = await top<string[]>(`['#titleBar', '#windowMaximize'].map(selector => getComputedStyle(document.querySelector(selector)).getPropertyValue('-webkit-app-region'))`);
+      if (regions.join() !== 'drag,no-drag') throw new Error(`Title bar drag regions are wrong: ${regions.join()}`);
+      const maximized = win.isMaximized();
+      const label = () => top<string>(`document.getElementById('windowMaximize').getAttribute('aria-label')`);
+      await top(`document.getElementById('windowMaximize').click()`);
+      await wait(() => win.isMaximized() !== maximized, 5_000, 'the maximize control changes the window');
+      await wait(async () => await label() === (maximized ? 'Maximize' : 'Restore'), 5_000, 'the control follows the window state');
+      await shot('0-titlebar-toggled');
+      await top(`document.getElementById('windowMaximize').click()`);
+      await wait(() => win.isMaximized() === maximized, 5_000, 'the control restores the window');
+      await wait(async () => await label() === (maximized ? 'Restore' : 'Maximize'), 5_000, 'the control follows the restored state');
+      log(`PASS custom title bar: no system frame, drag regions, folder "${await top<string>(`document.getElementById('titleText').textContent`)}", maximize/restore round-trip`);
+    }
+
     await win.webContents.executeJavaScript("document.getElementById('awayButton').click()");
     await wait(() => page<boolean>("!!document.querySelector('.awayBody')"), 15_000, 'Away readiness opens from the native workspace toolbar');
     if (!await page<boolean>("document.querySelector('.awayPrimary').disabled")) throw new Error('Away must block an unpaired smoke host');

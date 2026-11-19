@@ -1,6 +1,6 @@
 # Connect a Jarvis session to Telegram
 
-Both Jarvis desktop and the VS Code extension include Telegram text, voice notes, approvals and routines. Click **Telegram** above the chats to connect the selected chat, including its current conversation. Switching to another chat and clicking **Telegram** moves future phone requests there without restarting the bot.
+Both Jarvis desktop and the VS Code extension include Telegram text, voice notes, approvals and routines. Open **Connections** above the chats and choose **Connect this chat** to connect the selected chat, including its current conversation. Switching to another chat and choosing **Connect this chat** again moves future phone requests there without restarting the bot. The **Connections** button shows a green or red dot while Telegram is on and is tinted while Telegram serves the selected chat.
 
 ## Install or upgrade
 
@@ -17,13 +17,13 @@ Build Linux desktop packages with `npm run build` followed by `node scripts/pack
 
 ## Connect once, then use one click
 
-If a configured Jarvis session is already connected on this computer, clicking **Telegram** transfers its bot token and pairing to the selected session. There is no new token entry or phone pairing. Credentials cross an authenticated local OS socket and are saved using the receiving host's secret storage. The previous host disconnects before the new host polls; it does not automatically take the connection back.
+If a configured Jarvis session is already connected on this computer, choosing **Connect existing bot** in **Connections** transfers its bot token and pairing to the selected session. There is no new token entry or phone pairing. Credentials cross an authenticated local OS socket and are saved using the receiving host's secret storage. The previous host disconnects before the new host polls; it does not automatically take the connection back.
 
 A move is refused while the old host has active or queued work, a voice note being transcribed, a voice confirmation, an unanswered approval, or an active routine. Finish or stop that work first. One bot controls one host at a time. The desktop window and different VS Code windows can each offer a session, but only an explicit click transfers ownership.
 
 For a new bot:
 
-1. Click **Telegram** to open **Connections**.
+1. Click **Connections** above the chats.
 2. Create a bot once with Telegram's **@BotFather**, disable group joining, and save its token in the password field. The token stays in encrypted secret storage.
 3. Use **Open Telegram to pair**, or send the displayed `/start <code>` to your bot from your phone. Codes expire after ten minutes.
 4. Once paired, future sessions use the header button. **Connections** separates status, pairing and approved repositories. Saved bot-token controls are folded under **Bot token**; expand that section to replace or remove a token. Disconnect and Unpair remain available alongside the session controls. Disconnect preserves pairing; Unpair revokes it.
@@ -32,7 +32,7 @@ If the old host has already closed, its token must have been saved in the new ho
 
 ## Work on a real repository
 
-Open the repository root, select Claude, Codex or Gemini, and start with **Ask first**. For the Bespoke project, the repository root is `/home/mostafahakam/Desktop/Personal/Bespoke`; `workbench` is a subfolder. Click **Telegram** on the chat you want to continue from the phone.
+Open the repository root, select Claude, Codex or Gemini, and start with **Ask first**. For the Bespoke project, the repository root is `/home/mostafahakam/Desktop/Personal/Bespoke`; `workbench` is a subfolder. Select the chat you want to continue from the phone, then choose **Connect this chat** in **Connections**.
 
 From Telegram, send `/status`, then a harmless request such as "Read the README and report the test command without modifying files." The request appears in the same chat. Try `/agent codex`, `/mode ask`, `/chats` and `/use <number>`. Full access is never available remotely; Auto requires **Phone requests may** / `jarvis.remoteModeCeiling` to allow it.
 
@@ -62,7 +62,11 @@ Agent answers and routine reports support emphasis, links and code formatting. L
 
 ## Hourly repository updates
 
-In **Connections**, click **Allow current folder** once. Telegram addresses approved names, never arbitrary paths. Check `/folders` for the exact name. For a repository named `bespoke`:
+In **Connections**, click **Allow current folder** once. Telegram addresses approved names, never arbitrary paths.
+
+On the computer, click **Routines** above the chats, choose **New routine**, pick the approved repository, set **Every** to `1 hours`, enter the task and choose **Create routine**. The list then offers **Run now**, **Pause**/**Resume**, **Stop**, **Edit** and **Remove**.
+
+From the phone, check `/folders` for the exact name. For a repository named `bespoke`:
 
 ```text
 /routine create repo-watch 1h bespoke -- Check git status and recent commits. Do not fetch, pull, edit, commit or push. Send a concise update even if nothing changed.
@@ -92,7 +96,7 @@ The shared session-connection interface and channel adapter contract separate ho
 
 ## Away mode (0.11.0 source)
 
-Away requires 0.11.0 or newer. Version 0.11.1 is now installed in both hosts; reload VS Code or restart desktop when idle to activate the update. Copy queued text before restarting because queues are in memory. Click **Away** beside Telegram, resolve blocked checks and review warnings. Start it before leaving, then use **/away** on mobile data to inspect the host. Desktop Away holds its sleep blocker between jobs; VS Code reports its sleep/window limitations and requires the window to stay running. No existing routine needs to be recreated.
+Away requires 0.11.0 or newer. Version 0.11.1 is now installed in both hosts; reload VS Code or restart desktop when idle to activate the update. Copy queued text before restarting because queues are in memory. Click **Away** beside Connections, resolve blocked checks and review warnings. Start it before leaving, then use **/away** on mobile data to inspect the host. Desktop Away holds its sleep blocker between jobs; VS Code reports its sleep/window limitations and requires the window to stay running. No existing routine needs to be recreated.
 
 **/away summary** reports running work, pending approvals, routines and recent completions. Changes are sent automatically while Away is on; unchanged summaries are suppressed. **/away off** ends oversight and releases the desktop Away blocker without canceling work. The current session's recent outcomes are kept in memory; existing chat history and routine report persistence are separate. Explicit disconnect, project changes and host shutdown end Away. Closing the laptop lid or manually suspending can still stop work.
 

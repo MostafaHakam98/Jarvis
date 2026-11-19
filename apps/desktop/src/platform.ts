@@ -60,7 +60,9 @@ export interface DesktopContext {
   workspaceState?: Memento;
   globalState?: Memento;
   /** The phone remote's token and pairing, for the settings sheet. */
-  remote?: { away?(action: 'status' | 'start' | 'stop' | 'summary', reviewed: boolean): Promise<import('../../vscode/src/away.js').AwaySnapshot>; sheet(): Promise<RemoteSheet>; saveToken(token: string): Promise<void>; pair(): Promise<void>; unpair(): Promise<void>; connect?(paneId?: string): Promise<void>; disconnect?(): Promise<void>; allowFolder?(): Promise<void>; revokeFolder?(name: string): Promise<void> };
+  remote?: { away?(action: 'status' | 'start' | 'stop' | 'summary', reviewed: boolean): Promise<import('../../vscode/src/away.js').AwaySnapshot>;
+    routines?(request: Omit<import('../../vscode/src/protocol.js').RoutineRequest, 'type'>): Promise<import('../../vscode/src/protocol.js').RoutinesSnapshot>; routinesSnapshot?(): import('../../vscode/src/protocol.js').RoutinesSnapshot;
+    sheet(): Promise<RemoteSheet>; saveToken(token: string): Promise<void>; pair(): Promise<void>; unpair(): Promise<void>; connect?(paneId?: string): Promise<void>; disconnect?(): Promise<void>; allowFolder?(): Promise<void>; revokeFolder?(name: string): Promise<void> };
 }
 
 /** Jarvis in a desktop window. Messages the desktop handles itself (folder, picker, settings) never reach the panel. */
@@ -116,6 +118,14 @@ export function desktopPlatform(context: DesktopContext): Platform & { receive(r
           if (context.remote?.away) void context.remote.away(message.action, message.reviewed ?? false)
             .then(away => post({ type: 'awayForm', away }), failed);
           return;
+        case 'routines': {
+          const remote = context.remote; if (!remote?.routines) return;
+          const { type: _type, ...request } = message;
+          // A refused request still repaints the dialog, so its buttons leave their busy state.
+          void remote.routines(request).then(routines => post({ type: 'routinesForm', routines }),
+            error => { failed(error); if (remote.routinesSnapshot) post({ type: 'routinesForm', routines: remote.routinesSnapshot() }); });
+          return;
+        }
         case 'remotePair': if (context.remote) void context.remote.pair().then(showSettings, failed); return;
         case 'remoteConnect': if (context.remote?.connect) void context.remote.connect().then(showSettings, failed); return;
         case 'remoteDisconnect': if (context.remote?.disconnect) void context.remote.disconnect().then(showSettings, failed); return;

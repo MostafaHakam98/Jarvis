@@ -101,6 +101,34 @@ svg { width: 16px; height: 16px; flex: none; }
 .chatPanes.split iframe { border-width: 1px; border-radius: 12px; box-shadow: 0 2px 8px #0001; }
 .chatPanes.split iframe.active { border-color: color-mix(in srgb, var(--focus) 55%, var(--edge)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--focus) 12%, transparent), 0 3px 12px #0001; }
 body[data-surface="workspace"] { display: flex; flex-direction: column; height: 100vh; }
+/* Desktop title bar, drawn by the page in place of the system frame (as in VS Code). The whole bar moves the window
+   and a double click maximizes it; buttons opt out of dragging. --titlebar-height matches TITLE_BAR_HEIGHT in main.ts. */
+.titleBar { --titlebar-height: 34px; --titlebar-bg: color-mix(in srgb, var(--bg) 84%, #000);
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(0, 1fr); align-items: center; flex: none; box-sizing: border-box;
+  height: var(--titlebar-height); padding-left: 12px; background: var(--titlebar-bg); border-bottom: 1px solid color-mix(in srgb, var(--edge) 70%, #000);
+  color: var(--muted); font-size: 12px; line-height: 1; user-select: none; -webkit-app-region: drag; app-region: drag; }
+.titleBrand { display: flex; align-items: center; gap: 7px; min-width: 0; color: var(--fg); font-weight: 600; letter-spacing: .01em; }
+.titleBrand img { flex: none; width: 16px; height: 16px; }
+.titleBrand span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.titleText { min-width: 0; padding-inline: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; }
+.titleBar.inactive .titleBrand, .titleBar.inactive .titleText { opacity: .55; }
+.windowControls { justify-self: end; display: flex; height: 100%; -webkit-app-region: no-drag; app-region: no-drag; }
+.windowControl { display: grid; place-items: center; width: 46px; height: 100%; border-radius: 0; color: var(--fg); opacity: .8; transition: background-color var(--quick), opacity var(--quick); }
+.windowControl svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1; shape-rendering: crispEdges; overflow: visible; }
+.windowControl:hover { opacity: 1; background: var(--hover); }
+.windowControl:active { background: color-mix(in srgb, var(--fg) 16%, transparent); }
+.windowControl:focus-visible { opacity: 1; outline: 2px solid var(--focus); outline-offset: -2px; }
+.windowControl.close:hover, .windowControl.close:focus-visible { color: #fff; background: #e81123; }
+.windowControl.close:active { color: #fff; background: #f1707a; }
+.titleBar.inactive .windowControl:not(:hover) { opacity: .5; }
+.windowControl .restoreGlyph, body.windowMaximized .windowControl .maximizeGlyph { display: none; }
+body.windowMaximized .windowControl .restoreGlyph { display: inline; }
+body.windowFullScreen .windowControls { display: none; }
+/* macOS: room for the traffic lights, except in full screen where they hide. Windows: room for the native overlay. */
+body[data-platform="darwin"]:not(.windowFullScreen) .titleBar { padding-left: 78px; }
+body[data-platform="win32"] .titleBar { padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)); }
+@media (max-width: 520px) { .titleBrand span { display: none; } }
+@media (forced-colors: active) { .titleBar { border-bottom-color: CanvasText; } .windowControl:hover { forced-color-adjust: none; background: Highlight; color: HighlightText; } }
 .workspaceNotice { padding: 6px 12px; font-size: 12px; background: var(--surface); border-bottom: 1px solid var(--edge); }
 @media (max-width: 540px) {
   .chatWorkspaceBar { padding: 12px; gap: 10px; }
@@ -218,11 +246,52 @@ body[data-app="desktop"] .pinnedMessage { max-width: 820px; margin-inline: auto;
 .markdown .resizedTable th, .markdown .resizedTable td { overflow-wrap: anywhere; white-space: normal; }
 .columnResize { position: absolute; inset-block: 0; right: -3px; width: 8px; cursor: col-resize; touch-action: none; z-index: 1; }
 .columnResize:hover, .columnResize:focus-visible { background: color-mix(in srgb, var(--focus) 50%, transparent); outline: 1px solid var(--focus); }
-.agentMap { flex: none; max-height: 180px; overflow: auto; border-bottom: 1px solid var(--border); padding: 6px var(--pane-space); font-size: 12px; }
-.agentMap summary { cursor: pointer; color: var(--muted); }
-.agentMap nav { display: flex; flex-direction: column; align-items: stretch; padding-block: 4px; }
-.agentView { text-align: start; padding: 5px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.agentView[aria-pressed="true"] { background: var(--surface); outline: 1px solid var(--focus); }
+/* Agent tree: the main agent is the root, subagents branch from it. Geometry: rows are --row tall, each nesting
+   level adds one --branch column, and every connector runs through the centre of a --node, so lines meet exactly. */
+.agentMap { --row: 30px; --branch: 18px; --node: 16px; --guide: color-mix(in srgb, var(--fg) 22%, transparent);
+  flex: none; max-height: 240px; overflow: auto; border-bottom: 1px solid var(--border); padding: 6px var(--pane-space) 8px; font-size: 12px; }
+.agentMap > summary { display: flex; align-items: center; gap: 7px; width: fit-content; max-width: 100%; margin-inline: -5px; padding: 3px 7px 3px 5px; border-radius: 6px; list-style: none; cursor: pointer; color: var(--muted); user-select: none; }
+.agentMap > summary::-webkit-details-marker { display: none; }
+.agentMap > summary:hover { color: var(--fg); background: var(--hover); }
+.agentMap > summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.agentMapChevron { display: grid; place-items: center; }
+.agentMapChevron svg { width: 12px; height: 12px; transform: rotate(-90deg); transition: transform var(--quick) var(--ease); }
+.agentMap[open] .agentMapChevron svg { transform: none; }
+.agentMapTitle { font-weight: 600; color: var(--fg); }
+.agentMapChip { padding: 1px 7px; border: 1px solid var(--edge); border-radius: 999px; background: var(--quiet); font-size: 10.5px; line-height: 1.5; white-space: nowrap; }
+.agentMapChip.working { color: var(--blue); border-color: color-mix(in srgb, var(--blue) 35%, var(--edge)); background: color-mix(in srgb, var(--blue) 10%, var(--bg)); }
+.agentMapChip.viewing { color: var(--fg); border-color: color-mix(in srgb, var(--focus) 45%, var(--edge)); background: color-mix(in srgb, var(--focus) 12%, var(--bg)); }
+.agentMap nav { display: flex; flex-direction: column; margin-top: 6px; padding: 4px; border: 1px solid var(--edge); border-radius: 9px; background: var(--quiet); }
+.agentView { --tone: var(--muted); position: relative; display: flex; align-items: center; gap: 8px; height: var(--row); padding: 0 6px 0 5px; border-radius: 6px; text-align: start; color: var(--fg); }
+.agentView[data-status="running"] { --tone: var(--blue); }
+.agentView[data-status="done"] { --tone: var(--green); }
+.agentView[data-status="error"] { --tone: var(--red); }
+.agentView[data-status="stopped"] { --tone: var(--amber); }
+.agentView:hover { background: var(--hover); }
+.agentView:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.agentView[aria-pressed="true"] { background: color-mix(in srgb, var(--focus) 14%, var(--bg)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--focus) 45%, transparent); }
+.agentGuides { display: flex; flex: none; align-self: stretch; margin-inline-end: -8px; }
+.agentGuides:empty { display: none; }
+.agentGuide { position: relative; width: var(--branch); }
+.agentGuide::before { content: ''; position: absolute; top: 0; bottom: 0; left: calc(var(--node) / 2 - .5px); border-left: 1px solid var(--guide); }
+.agentGuide.blank::before { content: none; }
+.agentGuide.elbow::before { bottom: 50%; right: 3px; border-bottom: 1px solid var(--guide); border-bottom-left-radius: 7px; }
+.agentGuide.tee::after { content: ''; position: absolute; top: 50%; left: calc(var(--node) / 2 - .5px); right: 3px; border-top: 1px solid var(--guide); }
+.agentNode { position: relative; flex: none; display: grid; place-items: center; width: var(--node); height: var(--node); border-radius: 50%;
+  color: var(--tone); background: color-mix(in srgb, var(--tone) 16%, var(--bg)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) 50%, transparent); }
+.agentNode svg { width: 10px; height: 10px; stroke-width: 2.4; }
+.agentView[data-status="running"] .agentNode::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--tone); box-shadow: 0 0 0 3px color-mix(in srgb, var(--tone) 22%, transparent); }
+.agentView.parent .agentNode::after { content: ''; position: absolute; top: 100%; left: calc(50% - .5px); height: calc((var(--row) - var(--node)) / 2); border-left: 1px solid var(--guide); }
+.agentView.root { --tone: var(--agent); }
+.agentView.root[data-status="running"] { --tone: var(--blue); }
+.agentView.root .agentNode { border-radius: 5px; }
+.agentView.root .agentNode::before { content: none; }
+.agentName { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.agentView.root .agentName { font-weight: 600; }
+.agentState { flex: none; padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 600; line-height: 1.5; color: var(--tone);
+  background: color-mix(in srgb, var(--tone) 12%, transparent); border: 1px solid color-mix(in srgb, var(--tone) 30%, transparent); }
+.agentView[data-status="idle"] .agentState, .agentView[data-status="unknown"] .agentState { color: var(--muted); background: var(--quiet); border-color: var(--edge); }
+@media (forced-colors: active) { .agentView[aria-pressed="true"] { outline: 1px solid Highlight; } .agentNode { forced-color-adjust: none; } }
 .workerDetail { padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
 .workerStatus { margin-inline-start: 8px; color: var(--muted); }
 .workerPrompt { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 200px; overflow: auto; }
@@ -498,8 +567,21 @@ body[data-app="desktop"] .log { border-top: 1px solid var(--border); }
 .stopRun { display: inline-flex; align-items: center; gap: 5px; flex: none; margin-inline-start: auto; height: 24px; padding: 0 9px 0 7px; border-radius: 7px; font-size: 11.5px; font-weight: 600; color: color-mix(in srgb, var(--red) 70%, var(--fg)); background: color-mix(in srgb, var(--red) 9%, transparent); }
 .stopRun svg { width: 12px; height: 12px; }
 .stopRun:hover { background: color-mix(in srgb, var(--red) 16%, transparent); }
-.latest { position: absolute; z-index: 2; inset-inline-end: 22px; bottom: 10px; max-width: calc(100% - 36px); background: var(--surface); color: var(--fg); border: 1px solid var(--edge); box-shadow: 0 2px 8px #0002; }
-.latest:not([hidden]), .pinnedMessage:not([hidden]) { animation: fade var(--settle) ease-out; }
+/* Floating scroll pills: back to your previous request, or down to the latest. Tinted and outlined in the agent's colour. */
+.jumpControls { position: absolute; z-index: 2; inset-inline-end: 22px; bottom: 10px; display: flex; align-items: center; gap: 6px; max-width: calc(100% - 36px); pointer-events: none; }
+.jumpButton.chipButton { pointer-events: auto; flex: 0 1 auto; min-width: 0; height: 30px; gap: 6px; padding: 0 14px 0 11px; border-radius: 999px; color: var(--fg); font-size: 12px; font-weight: 600; white-space: nowrap;
+  background: color-mix(in srgb, var(--agent) 11%, var(--surface)); border: 1px solid color-mix(in srgb, var(--agent) 48%, var(--edge));
+  box-shadow: 0 6px 18px #0000002e, 0 1px 3px #0000001f, inset 0 1px 0 color-mix(in srgb, #fff 7%, transparent);
+  transition: background-color var(--quick), border-color var(--quick), box-shadow var(--quick), transform var(--quick) var(--ease); }
+.jumpButton span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.jumpButton svg { flex: none; width: 13px; height: 13px; color: var(--agent); }
+.jumpButton.previous svg { transform: rotate(-90deg); }
+.jumpButton.latest svg { transform: rotate(90deg); }
+.jumpButton.chipButton:hover:not(:disabled) { color: var(--fg); background: color-mix(in srgb, var(--agent) 19%, var(--surface)); border-color: color-mix(in srgb, var(--agent) 75%, var(--edge));
+  box-shadow: 0 8px 22px #00000038, 0 0 0 3px color-mix(in srgb, var(--agent) 14%, transparent); transform: translateY(-1px); }
+.jumpButton:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.jumpButton:not([hidden]), .pinnedMessage:not([hidden]) { animation: fade var(--settle) ease-out; }
+@media (max-width: 340px) { .jumpButton.previous span { display: none; } .jumpButton.previous.chipButton { padding-inline: 9px; } }
 .queue { border: 1px solid var(--edge); border-inline-start: 2px solid color-mix(in srgb, var(--agent) 65%, var(--border)); border-radius: 10px; padding: 9px 11px; margin-bottom: 10px; font-size: 12px; background: var(--quiet); transition: border-color var(--settle); }
 .queue.paused { border-inline-start-color: var(--amber); }
 .queue.paused .queueHead { color: color-mix(in srgb, var(--amber) 60%, var(--fg)); }
@@ -830,12 +912,11 @@ body[data-app="desktop"].wide .pinnedMessage { max-width: none; }
 .workspaceAction { min-height: 28px; padding: 4px 7px; gap: 5px; font-size: 11px; border-radius: 6px; }
 .workspaceAction svg { width: 14px; height: 14px; }
 .chatWorkspaceActions > .icon { width: 26px; height: 26px; margin: 0; }
-#connectSession { min-height: 26px; height: 26px; padding: 3px 7px; gap: 5px; border-color: var(--edge); color: var(--fg); font-size: 11px; }
-#connectSession > svg { width: 13px; height: 13px; color: var(--muted); }
-#connectSession.connected { border-color: color-mix(in srgb, var(--green) 25%, var(--edge)); background: color-mix(in srgb, var(--green) 5%, transparent); }
-#connectSession.connected > svg { color: var(--green); }
+#connections { min-height: 26px; height: 26px; padding: 3px 7px; gap: 5px; border-color: var(--edge); color: var(--fg); font-size: 11px; }
+#connections > svg { width: 13px; height: 13px; color: var(--muted); }
+#connections.connected { border-color: color-mix(in srgb, var(--green) 25%, var(--edge)); background: color-mix(in srgb, var(--green) 5%, transparent); }
+#connections.connected > svg { color: var(--green); }
 .connectionSignal { width: 5px; height: 5px; border-radius: 50%; background: var(--tone); }
-#connections { color: var(--muted); }
 .chatPanes.split { gap: 8px; padding: 8px; background: var(--bg); }
 .chatPanes.split iframe { border-radius: 7px; box-shadow: none; }
 .chatPanes.split iframe.active { border-color: color-mix(in srgb, var(--focus) 35%, var(--edge)); box-shadow: none; }
@@ -944,10 +1025,27 @@ details.connectionCredentials { border-top: 1px solid var(--edge); padding-top: 
   .connectionTokenRow > button { align-self: flex-start; }
 }
 
-/* Attention appears only when action is needed; it never competes with ordinary streamed status. */
-.workspaceAttention { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 12px; border-bottom: 1px solid color-mix(in srgb, var(--amber) 30%, var(--edge)); background: color-mix(in srgb, var(--amber) 9%, var(--bg)); font-size: 12px; }
-.workspaceAttention > span { min-width: 0; overflow-wrap: anywhere; }
-.workspaceAttention button { flex: none; font-size: 11px; padding: 4px 8px; }
+/* Attention appears only when action is needed; it never competes with ordinary streamed status.
+   It reads as a message addressed to the user: who is waiting, why, and one clear action. */
+.workspaceAttention { --tone: var(--amber); display: flex; align-items: center; gap: 12px; flex: none; margin: 10px 12px; padding: 10px 10px 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--tone) 35%, var(--edge)); border-radius: var(--radius);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--tone) 13%, var(--bg)), color-mix(in srgb, var(--tone) 4%, var(--bg)));
+  box-shadow: inset 3px 0 0 var(--tone), 0 4px 14px #0000001f; }
+.workspaceAttention:not([hidden]) { animation: attentionIn var(--settle) var(--ease); }
+@keyframes attentionIn { from { opacity: 0; transform: translateY(-4px); } }
+.attentionIcon { position: relative; flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; color: var(--tone); background: color-mix(in srgb, var(--tone) 18%, var(--bg)); }
+.attentionIcon svg { width: 17px; height: 17px; }
+.attentionIcon::after { content: ''; position: absolute; top: 1px; right: 1px; width: 8px; height: 8px; border-radius: 50%; background: var(--tone); box-shadow: 0 0 0 2px var(--bg); }
+.attentionText { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.attentionText strong { font-size: 13px; font-weight: 600; color: var(--fg); overflow-wrap: anywhere; }
+.attentionText span { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+/* Set here rather than through --tone: the shared .primary mix is too dark for amber under white text. */
+.workspaceAttention .attentionAction { flex: none; min-height: 30px; padding: 6px 12px; background: var(--tone); color: #1f1600; box-shadow: 0 2px 8px color-mix(in srgb, var(--tone) 30%, transparent); }
+.attentionAction svg { transition: transform var(--quick) var(--ease); }
+.attentionAction:hover svg { transform: translateX(2px); }
+.attentionAction:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+@media (max-width: 420px) { .workspaceAttention { flex-wrap: wrap; } .workspaceAttention .attentionAction { margin-left: 44px; } }
+@media (forced-colors: active) { .workspaceAttention { border-color: Highlight; } .workspaceAttention .attentionAction { border: 1px solid ButtonText; } }
 .codeFrame { min-width: 0; margin: 0 0 .8em; border: 1px solid var(--border); border-radius: 9px; overflow: hidden; background: var(--code-bg); }
 .codeFrameHeader { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 5px 8px 5px 12px; border-bottom: 1px solid var(--edge); font-size: 11px; color: var(--muted); }
 .codeFrameHeader .codeCopy { position: static; flex: none; min-height: 25px; }
@@ -1038,13 +1136,15 @@ body[data-jarvis-theme]:not([data-jarvis-theme="host"]) {
 .checkpointBody { overflow: auto; min-height: 0; padding: 16px; }
 .checkpointBody p { line-height: 1.5; overflow-wrap: anywhere; }
 .checkpointListItem { display: block; width: 100%; text-align: start; padding: 12px; border-bottom: 1px solid var(--edge); overflow-wrap: anywhere; }
-.checkpointFile { padding: 12px 0; border-bottom: 1px solid var(--edge); }
-.checkpointFile label { display: flex; align-items: baseline; gap: 8px; overflow-wrap: anywhere; }
-.checkpointFile details { margin: 8px 0; }
-.checkpointDiff { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(220px,100%),1fr)); gap: 12px; margin-top: 8px; }
 .checkpointBody pre { overflow: auto; max-height: 280px; padding: 10px; background: var(--code-bg); font: 12px/1.5 var(--mono); }
-.checkpointDiff > div { min-width: 0; }
-.checkpointShortcut { align-self: flex-start; padding: 5px 8px; color: var(--vscode-textLink-foreground, var(--focus)); font-size: 11px; text-decoration: underline; text-underline-offset: 3px; }
+.checkpointShortcut { align-self: flex-start; display: inline-flex; align-items: center; gap: 7px; max-width: 100%; margin-bottom: 4px; padding: 5px 10px 5px 8px; border: 1px solid color-mix(in srgb, var(--focus) 30%, var(--edge)); border-radius: 999px; background: color-mix(in srgb, var(--focus) 8%, var(--bg)); color: var(--fg); font-size: 11.5px; font-weight: 500; }
+.checkpointShortcut > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.checkpointShortcut svg { flex: none; width: 13px; height: 13px; }
+.checkpointShortcut > svg:first-child { color: var(--focus); }
+.checkpointShortcut > svg:last-child { color: var(--muted); transition: transform var(--quick) var(--ease), color var(--quick); }
+.checkpointShortcut:hover { background: color-mix(in srgb, var(--focus) 14%, var(--bg)); border-color: color-mix(in srgb, var(--focus) 50%, var(--edge)); }
+.checkpointShortcut:hover > svg:last-child { color: var(--fg); transform: translateX(2px); }
+.checkpointShortcut:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
 .previewUrlInput { display: block; width: 100%; padding: 8px; margin: 8px 0 12px; color: var(--fg); background: var(--vscode-input-background, var(--surface)); border: 1px solid var(--border); border-radius: 5px; font: inherit; }
 
@@ -1079,4 +1179,211 @@ body[data-jarvis-theme]:not([data-jarvis-theme="host"]) {
 .awayWork strong { font-weight: 500; font-size: 13px; }
 .awayWork span { color: var(--muted); font-size: 12px; }
 .awayWork[data-state="waiting"] { border-left: 2px solid var(--vscode-editorWarning-foreground, #c69c55); padding-left: 10px; }
-@media (max-width: 480px) { #awayButton span { display: none; } .awayBody { padding: 14px; } }
+@media (max-width: 480px) { .awayBody { padding: 14px; } }
+/* Narrow panels keep the Connections label and status dot; Away and Routines fall back to icons with tooltips. */
+@media (max-width: 560px) { #awayButton > span, #routinesButton > span { display: none; } #awayButton, #routinesButton { width: 28px; padding: 4px; } }
+
+/* Routines: the local face of /routine. */
+.routinesSheet { width: min(720px, 100%); }
+.routinesBody { padding: 18px 22px 24px; overflow: auto; min-width: 0; overscroll-behavior: contain; }
+.routinesHead { display: flex; gap: 16px; align-items: flex-start; justify-content: space-between; padding-bottom: 14px; border-bottom: 1px solid var(--edge); }
+.routinesHead .primary { flex: none; }
+.routinesLead, .routinesEmpty { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.55; max-width: 64ch; }
+.routinesEmpty { padding: 18px 0 4px; }
+.routinesNotice { margin: 12px 0 0; padding: 8px 10px; border-radius: 7px; font-size: 12px; line-height: 1.5; border-left: 2px solid var(--vscode-editorWarning-foreground, #c69c55); background: color-mix(in srgb, var(--vscode-editorWarning-foreground, #c69c55) 8%, transparent); }
+.routinesNotice[data-level="blocked"] { border-left-color: var(--vscode-errorForeground, #df7774); background: color-mix(in srgb, var(--vscode-errorForeground, #df7774) 8%, transparent); }
+.routineRow { display: flex; gap: 14px; align-items: flex-start; justify-content: space-between; padding: 12px 0; border-bottom: 1px solid var(--edge); }
+.routineRow[data-state="running"] { border-left: 2px solid var(--focus); padding-left: 10px; }
+.routineRow[data-state="paused"] .routineText > strong { color: var(--muted); }
+.routineText { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.routineText > strong { font-weight: 500; font-size: 13px; overflow-wrap: anywhere; }
+.routineMeta { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.routinePrompt { margin: 2px 0 0; color: var(--fg); opacity: .85; font-size: 12px; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.routineActions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; flex: 0 1 auto; }
+.routineActions button { padding: 4px 9px; font-weight: 500; }
+.routineRemove.confirming { color: var(--vscode-errorForeground, #df7774); }
+.routineForm { margin-top: 14px; padding: 14px; border: 1px solid var(--edge); border-radius: 10px; background: color-mix(in srgb, var(--fg) 3%, transparent); }
+.routineForm h3 { margin: 0 0 10px; font-size: 13px; font-weight: 600; }
+.routineGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.routineField { display: flex; flex-direction: column; gap: 5px; min-width: 0; font-size: 12px; }
+.routineField > span { font-weight: 500; }
+.routineField > small { color: var(--muted); font-size: 11px; line-height: 1.4; }
+.routineField input, .routineField select, .routineField textarea { width: 100%; min-width: 0; padding: 6px 9px; border-radius: 7px; border: 1px solid var(--vscode-input-border, var(--border)); background: var(--vscode-input-background, var(--bg)); color: var(--vscode-input-foreground, var(--fg)); font: inherit; outline: none; }
+.routineField textarea { min-height: 84px; max-height: 240px; resize: vertical; line-height: 1.5; }
+.routineField input:focus, .routineField select:focus, .routineField textarea:focus { border-color: var(--focus); }
+.routineField :disabled { opacity: .6; }
+.routineInterval { display: grid; grid-template-columns: minmax(56px, 1fr) minmax(84px, 1.3fr); gap: 6px; }
+.routineTask { margin-top: 12px; }
+.routineHint { margin: 0 0 10px; color: var(--vscode-editorWarning-foreground, #c69c55); font-size: 12px; }
+.routineProblem { min-height: 18px; margin: 8px 0 0; color: var(--muted); font-size: 12px; }
+.routineFormActions { display: flex; gap: 8px; margin-top: 6px; }
+@media (max-width: 520px) {
+  .routinesBody { padding: 14px; }
+  .routinesHead, .routineRow { flex-direction: column; }
+  .routineActions { justify-content: flex-start; }
+}
+
+/* A file review workbench, with one comparison and reachable restore controls. */
+.checkpointSheet { width: min(1120px, 100%); height: min(850px, calc(100vh - 70px)); container-type: inline-size; }
+.checkpointSheet .sheetHead { flex: none; padding-block: 10px; }
+.checkpointReview { display: flex; flex-direction: column; min-height: 0; flex: 1; overflow: hidden; }
+.checkpointGlyph { display: inline-grid; place-items: center; flex: none; }
+.checkpointGlyph svg { width: 13px; height: 13px; }
+.checkpointHeading { flex: none; padding: 14px 18px 12px; border-bottom: 1px solid var(--edge); }
+.checkpointBack { display: inline-flex; align-items: center; gap: 3px; margin-left: -3px; padding: 2px 7px 2px 2px; border-radius: 5px; color: var(--vscode-textLink-foreground, var(--focus)); font-size: 11px; font-weight: 500; }
+.checkpointBack svg { transform: rotate(90deg); }
+.checkpointBack:hover { background: var(--hover); }
+.checkpointHeading h2 { margin: 6px 0 2px; font-size: 17px; line-height: 1.35; font-weight: 600; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.checkpointHeading time, .checkpointHint { color: var(--muted); font-size: 11px; line-height: 1.5; }
+.checkpointStats { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 10px; font-size: 11px; }
+.checkpointStats strong { font-weight: 600; margin-right: 4px; }
+/* Status colours: added green, modified amber, deleted red, restored neutral. */
+:is(.checkpointBadge, .checkpointKind, .checkpointState).added { --tone: var(--green); }
+:is(.checkpointBadge, .checkpointKind, .checkpointState).modified { --tone: var(--amber); }
+:is(.checkpointBadge, .checkpointKind, .checkpointState).deleted { --tone: var(--red); }
+.checkpointBadge { --tone: var(--muted); display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px; border: 1px solid var(--edge); border-radius: 999px; background: var(--quiet); font-size: 11px; font-weight: 500; line-height: 1.5; white-space: nowrap; }
+.checkpointBadge:is(.added, .modified, .deleted) { color: var(--tone); background: color-mix(in srgb, var(--tone) 10%, transparent); border-color: color-mix(in srgb, var(--tone) 32%, transparent); }
+.checkpointStats .checkpointBadge::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.checkpointKind { --tone: var(--muted); flex: none; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 5px; font: 700 10px/1 var(--mono); color: var(--tone); background: color-mix(in srgb, var(--tone) 14%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) 34%, transparent); }
+.checkpointCoverage { flex: none; margin: 12px 18px 0; padding: 7px 10px; max-height: 115px; overflow: auto; border: 1px solid var(--edge); border-radius: 8px; background: var(--quiet); font-size: 11px; color: var(--muted); }
+.checkpointCoverage > summary { cursor: pointer; color: var(--fg); font-weight: 500; }
+.checkpointCoverage p { margin: 6px 0; max-width: 95ch; }
+.checkpointCoverage pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.checkpointWarning { flex: none; margin: 10px 18px 0; padding: 7px 10px; border: 1px solid color-mix(in srgb, var(--amber) 35%, var(--edge)); border-radius: 8px; color: var(--amber); background: color-mix(in srgb, var(--amber) 8%, var(--bg)); font-size: 11px; overflow-wrap: anywhere; }
+.checkpointWorkspace { display: grid; grid-template-rows: auto minmax(0, 1fr); flex: 1; min-height: 120px; margin: 12px 18px; border: 1px solid var(--edge); border-radius: 10px; overflow: hidden; background: var(--bg); }
+.checkpointNavigator { display: flex; flex-direction: column; gap: 6px; min-width: 0; max-height: 190px; padding: 8px; border-bottom: 1px solid var(--edge); background: var(--quiet); }
+.checkpointNavHead { display: flex; align-items: center; justify-content: space-between; padding: 0 4px; color: var(--muted); font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
+.checkpointCount { padding: 0 7px; border-radius: 999px; background: var(--edge); color: var(--fg); letter-spacing: 0; }
+.checkpointSearch { display: flex; flex: none; align-items: center; gap: 6px; padding: 0 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--vscode-input-background, var(--bg)); color: var(--muted); }
+.checkpointSearch:focus-within { border-color: var(--focus); }
+.checkpointSearch input { flex: 1; min-width: 0; padding: 6px 0; border: 0; outline: 0; background: none; color: var(--fg); font: inherit; font-size: 12px; }
+.checkpointFiles { overflow: auto; min-height: 0; }
+.checkpointFile { display: flex; align-items: center; gap: 2px; padding-left: 5px; border-radius: 7px; }
+.checkpointFile:hover { background: var(--hover); }
+.checkpointFile:has(> .checkpointFileButton[aria-pressed="true"]) { background: color-mix(in srgb, var(--focus) 14%, var(--bg)); box-shadow: inset 2px 0 var(--focus); }
+.checkpointFile > input { flex: none; width: 14px; height: 14px; margin: 0 2px; accent-color: var(--focus); cursor: pointer; }
+.checkpointFileButton { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; padding: 5px 6px; border-radius: 6px; text-align: left; }
+.checkpointFileButton:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.checkpointPath { display: flex; align-items: baseline; gap: 7px; flex: 1; min-width: 0; overflow: hidden; }
+.checkpointPath > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.checkpointPath strong { flex: none; max-width: 100%; }
+.checkpointPath small { min-width: 0; }
+.checkpointPath strong { font: 500 12px/1.4 var(--mono); }
+.checkpointPath small { color: var(--muted); font: 10.5px/1.4 var(--mono); }
+.checkpointState { flex: none; color: var(--tone, var(--muted)); font-size: 10.5px; font-weight: 500; }
+.checkpointDetail { display: flex; flex-direction: column; overflow: hidden; min-width: 0; min-height: 0; }
+.checkpointFileHead { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 10px 12px; border-bottom: 1px solid var(--edge); font-size: 11px; }
+.checkpointFilePath { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; flex: 1; min-width: 0; }
+.checkpointFilePath strong { font: 600 13px/1.4 var(--mono); overflow-wrap: anywhere; }
+.checkpointFilePath small { color: var(--muted); font: 11px/1.4 var(--mono); overflow-wrap: anywhere; }
+.checkpointDelta { display: inline-flex; gap: 6px; font: 600 11px/1 var(--mono); }
+.checkpointPlus { color: var(--green); }
+.checkpointMinus { color: var(--red); }
+.checkpointOpen { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border: 1px solid var(--border); border-radius: 6px; font-size: 11px; font-weight: 500; }
+.checkpointOpen:hover { background: var(--hover); }
+.checkpointDiffTools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 12px; border-bottom: 1px solid var(--edge); font-size: 11px; }
+.checkpointSegments { display: inline-flex; padding: 2px; border: 1px solid var(--edge); border-radius: 8px; background: var(--quiet); }
+.checkpointSegment { padding: 3px 10px; border-radius: 6px; color: var(--muted); font-size: 11px; font-weight: 500; white-space: nowrap; }
+.checkpointSegment:hover:not(:disabled) { color: var(--fg); }
+.checkpointSegment[aria-checked="true"] { color: var(--fg); background: var(--bg); box-shadow: 0 1px 2px #0003, inset 0 0 0 1px var(--edge); }
+.checkpointSegment:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.checkpointSwitch { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); cursor: pointer; }
+.checkpointSwitch input { appearance: none; position: relative; flex: none; width: 26px; height: 15px; margin: 0; border-radius: 999px; background: color-mix(in srgb, var(--fg) 22%, transparent); cursor: pointer; transition: background-color var(--quick); }
+.checkpointSwitch input::before { content: ''; position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px #0004; transition: transform var(--quick) var(--ease); }
+.checkpointSwitch input:checked { background: var(--focus); }
+.checkpointSwitch input:checked::before { transform: translateX(11px); }
+.checkpointSwitch input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.checkpointSwitch input:disabled { opacity: .5; cursor: default; }
+.checkpointExpand { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; padding: 3px 8px; border-radius: 6px; color: var(--muted); font-size: 11px; }
+.checkpointExpand:hover { color: var(--fg); background: var(--hover); }
+.checkpointExpand svg { transition: transform var(--quick) var(--ease); }
+.checkpointExpand.expanded svg { transform: rotate(180deg); }
+.checkpointDetail > .checkpointHint { margin: 0; padding: 6px 12px 0; }
+.checkpointDetail > .checkpointHint:empty { display: none; }
+.checkpointDetail > .checkpointWarning { margin: 8px 12px; }
+.checkpointCode { flex: 1; min-height: 55px; overflow: auto; background: var(--code-bg); padding-block: 4px; font: 12px/1.6 var(--mono); tab-size: 4; }
+.checkpointLine { display: grid; grid-template-columns: 5ch 5ch 2.5ch minmax(0, 1fr); min-width: 100%; width: max-content; }
+.checkpointCode.wrap .checkpointLine { width: auto; }
+.checkpointLine code { font: inherit; padding: 0 10px 0 2px; white-space: pre; background: none; border: none; color: var(--fg); }
+.checkpointCode.wrap code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.checkpointLineNumber { padding-right: 1ch; text-align: right; color: color-mix(in srgb, var(--muted) 80%, transparent); background: color-mix(in srgb, var(--fg) 3%, transparent); font-size: 11px; user-select: none; }
+.checkpointSign { text-align: center; font-weight: 600; }
+.checkpointLine.add { background: color-mix(in srgb, var(--green) 11%, transparent); }
+.checkpointLine.remove { background: color-mix(in srgb, var(--red) 11%, transparent); }
+.checkpointLine.add .checkpointLineNumber { background: color-mix(in srgb, var(--green) 14%, transparent); }
+.checkpointLine.remove .checkpointLineNumber { background: color-mix(in srgb, var(--red) 14%, transparent); }
+.checkpointLine.add .checkpointLineNumber:first-child { box-shadow: inset 3px 0 var(--green); }
+.checkpointLine.remove .checkpointLineNumber:first-child { box-shadow: inset 3px 0 var(--red); }
+.checkpointLine.add .checkpointSign { color: var(--green); }
+.checkpointLine.remove .checkpointSign { color: var(--red); }
+.checkpointGap { display: flex; align-items: center; gap: 8px; margin-block: 2px; padding: 2px 12px; border-block: 1px dashed var(--edge); color: var(--muted); background: var(--quiet); font: 11px/1.8 var(--vscode-font-family, system-ui); }
+.checkpointGap::before { content: '\22EF'; font-weight: 700; }
+.checkpointCode pre { margin: 0; padding: 6px 12px; font: inherit; white-space: pre; }
+.checkpointCode.wrap pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.checkpointEmpty { margin: 0; padding: 16px; color: var(--muted); font: 12px/1.6 var(--vscode-font-family, system-ui); overflow-wrap: anywhere; }
+.checkpointActions { flex: none; max-height: 40%; overflow: auto; padding: 10px 18px 12px; border-top: 1px solid var(--edge); background: var(--surface); }
+.checkpointSelection { margin: 0 0 8px; color: var(--muted); font-size: 11.5px; overflow-wrap: anywhere; }
+.checkpointActionRow { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.checkpointActionRow button { padding: 6px 11px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg); font-size: 11.5px; font-weight: 500; }
+.checkpointActionRow button:hover:not(:disabled) { background: var(--hover); }
+.checkpointActionRow .checkpointRestore { margin-left: auto; color: var(--fg); background: color-mix(in srgb, var(--red) 10%, var(--bg)); border-color: color-mix(in srgb, var(--red) 45%, var(--edge)); }
+.checkpointActionRow .checkpointRestore:hover:not(:disabled) { background: color-mix(in srgb, var(--red) 18%, var(--bg)); }
+/* The confirming step is the one that writes files: it alone gets the solid destructive style. */
+.checkpointActionRow:has(> .checkpointCancel:not([hidden])) .checkpointRestore:not(:disabled) { color: #fff; background: color-mix(in srgb, var(--red) 82%, #000); border-color: transparent; }
+.checkpointConfirmation { max-height: 100px; overflow: auto; margin-bottom: 8px; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--red) 35%, var(--edge)); border-radius: 8px; background: color-mix(in srgb, var(--red) 7%, var(--bg)); font-size: 11px; }
+.checkpointConfirmation p { margin: 0 0 4px; font-weight: 500; }
+.checkpointConfirmation ul { margin: 0; padding-left: 20px; overflow-wrap: anywhere; font-family: var(--mono); }
+.checkpointHistory { flex: 1; }
+.checkpointHistory .checkpointListItem { display: grid; grid-template-columns: 1fr auto; gap: 3px 10px; padding: 12px 4px; }
+.checkpointListItem strong { font-size: 13px; font-weight: 500; }
+.checkpointListItem time { color: var(--muted); font-size: 11px; grid-column: 1; }
+.checkpointListItem .checkpointBadge { grid-column: 2; grid-row: 1 / 3; align-self: center; }
+@container (min-width: 840px) {
+  .checkpointWorkspace { grid-template-columns: 240px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  .checkpointNavigator { max-height: none; border-bottom: none; border-right: 1px solid var(--edge); }
+}
+@container (max-width: 500px) {
+  .checkpointHeading { padding: 8px 12px; }
+  .checkpointHeading h2 { font-size: 14px; -webkit-line-clamp: 1; }
+  .checkpointHeading time { display: none; }
+  .checkpointCoverage, .checkpointWarning { margin-inline: 12px; }
+  .checkpointHeading { padding-bottom: 10px; }
+  .checkpointWorkspace { margin: 8px 10px; }
+  .checkpointNavigator { max-height: 128px; }
+  .checkpointNavHead, .checkpointState, .checkpointFileHead > .checkpointBadge { display: none; }
+  .checkpointFileHead, .checkpointDiffTools { padding-block: 6px; }
+  .checkpointSegments { flex: 1 1 100%; }
+  .checkpointSegment { flex: 1; padding-inline: 4px; }
+  .checkpointDiffTools { gap: 6px 8px; }
+  .checkpointExpand { padding-inline: 4px; }
+  .checkpointActions { padding-inline: 12px; }
+  .checkpointActionRow .checkpointRestore { flex: 1 1 100%; margin-left: 0; }
+}
+@media (max-height: 570px) {
+  .checkpointSheet { height: calc(100vh - 70px); }
+  .checkpointHeading { padding-block: 3px; }
+  .checkpointHeading h2 { -webkit-line-clamp: 1; font-size: 13px; margin-block: 2px; }
+  .checkpointHeading time { display: none; }
+  .checkpointStats { display: none; }
+  .checkpointHeading { border-bottom: none; }
+  .checkpointCoverage, .checkpointWarning { margin-top: 2px; padding-block: 2px; }
+  .checkpointWorkspace { margin: 4px 0 0; border-inline: none; border-bottom: none; border-radius: 0; }
+  .checkpointNavigator { max-height: 60px; gap: 4px; padding: 4px; }
+  .checkpointNavHead { display: none; }
+  .checkpointFileHead { gap: 4px 8px; }
+  .checkpointFileHead > .checkpointDelta { display: none; }
+  .checkpointCoverage > summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .checkpointDiffTools { padding-top: 4px; flex-wrap: nowrap; }
+  .checkpointSegments { flex: 1 1 auto; min-width: 0; }
+  .checkpointSegment { padding-block: 1px; }
+  .checkpointOpen { padding-block: 2px; }
+  .checkpointSwitch > span { display: none; }
+  .checkpointActions { padding: 6px 10px; }
+  .checkpointActionRow { gap: 4px; }
+  .checkpointActionRow button { font-size: 10px; padding: 4px 5px; }
+  .checkpointActionRow .checkpointRestore { flex: initial; margin-left: auto; }
+  .checkpointFileHead { padding-block: 4px; }
+  .checkpointFileHead > .checkpointBadge { display: none; }
+  .checkpointDiffTools { padding-bottom: 4px; }
+  .checkpointDiffTools > button { display: none; }
+}
