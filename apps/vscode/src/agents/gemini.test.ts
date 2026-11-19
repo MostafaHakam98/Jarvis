@@ -8,7 +8,7 @@ import { loginLink } from './auth.js';
 import { UsageLimitReached, type AgentEvent, type Ask, type TurnHooks } from './types.js';
 
 type Json = Record<string, any>;
-function fixture(options: { plan?: boolean; hang?: boolean; replay?: boolean; permission?: boolean } = {}) {
+function fixture(options: { plan?: boolean; hang?: boolean; replay?: boolean; permission?: boolean; modes?: string[]; modeError?: Json; silent?: boolean } = {}) {
   const child = new EventEmitter() as ChildProcessWithoutNullStreams;
   const stdout = new PassThrough(); const stderr = new PassThrough(); const received: Json[] = [];
   const send = (message: Json) => stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
@@ -22,8 +22,10 @@ function fixture(options: { plan?: boolean; hang?: boolean; replay?: boolean; pe
       if (message.method === 'initialize') answer(message, { protocolVersion: 1, agentCapabilities: { loadSession: true } });
       else if (message.method === 'session/new' || message.method === 'session/load') {
         if (options.replay && message.method === 'session/load') update('agent_message_chunk', { content: { type: 'text', text: 'Old reply' } });
-        answer(message, { sessionId: 'G1', modes: { availableModes: ['default', 'auto_edit', 'yolo', ...(options.plan ? ['plan'] : [])].map(id => ({ id })) } });
-      } else if (message.method === 'session/prompt') {
+        answer(message, { sessionId: 'G1', modes: { availableModes: (options.modes ?? ['default', 'auto_edit', 'yolo', ...(options.plan ? ['plan'] : [])]).map(id => ({ id })) } });
+      } else if (message.method === 'session/set_mode' && options.modeError) send({ id: message.id, error: options.modeError });
+      else if (message.method === 'session/prompt' && options.silent) answer(message, { stopReason: 'end_turn' });
+      else if (message.method === 'session/prompt') {
         held = message;
         update('agent_thought_chunk', { content: { type: 'text', text: 'Checking.' } });
         update('tool_call', { toolCallId: 'T1', title: 'Run tests', status: 'in_progress' });
@@ -119,4 +121,42 @@ test('Gemini quota errors are usage limits; other RPC errors are not', () => {
   const other = geminiFailure({ code: -32603, message: 'Internal error' });
   assert.ok(!(other instanceof UsageLimitReached));
   assert.equal(other.message, 'Gemini: Internal error');
+});
+
+test('a generic ACP "Internal error" shows the cause the CLI attached to it', () => {
+  assert.equal(geminiFailure({ code: -32603, message: 'Internal error', data: { details: 'Invalid or unavailable mode: x' } }).message, 'Gemini: Invalid or unavailable mode: x');
+  assert.equal(geminiFailure({ code: -32602, message: 'Session not found', data: 'G9' }).message, 'Gemini: Session not found: G9');
+});
+
+test('Full access in a folder Gemini does not trust explains the fix instead of "Internal error"', async () => {
+  // The CLI's reply, as captured from gemini --acp 0.68 in an untrusted folder.
+  const f = fixture({ modeError: { code: -32603, message: 'Internal error', data: { details: 'Cannot enable privileged approval modes in an untrusted folder.' } } });
+  try {
+    await assert.rejects(f.agent.run({ text: 'Hi', mode: 'full', cwd: '/media/drive' }, f.hooks, new AbortController().signal),
+      (error: Error) => /Full access/.test(error.message) && /\/media\/drive/.test(error.message) && /\/permissions trust/.test(error.message) && /Ask first or Plan/.test(error.message));
+    assert.ok(!f.received.some(message => message.method === 'session/prompt'), 'nothing is sent in a mode Gemini refused');
+  } finally { f.agent.dispose(); }
+});
+
+test('Auto mode uses the mode ID this Gemini CLI offers (autoEdit, or auto_edit on older CLIs)', async () => {
+  for (const [offered, expected] of [[['default', 'autoEdit', 'yolo', 'plan'], 'autoEdit'], [['default', 'auto_edit', 'yolo'], 'auto_edit']] as const) {
+    const f = fixture({ modes: [...offered] });
+    try {
+      await f.agent.run({ text: 'Edit', mode: 'auto', cwd: '/fixture' }, f.hooks, new AbortController().signal);
+      assert.equal(f.received.find(message => message.method === 'session/set_mode')?.params.modeId, expected);
+      // A resumed in-memory session has no mode list of its own; the offered IDs are remembered.
+      await f.agent.run({ text: 'Again', mode: 'auto', cwd: '/fixture', conversationId: 'G1' }, f.hooks, new AbortController().signal);
+      assert.deepEqual(f.received.filter(message => message.method === 'session/set_mode').map(message => message.params.modeId), [expected, expected]);
+    } finally { f.agent.dispose(); }
+  }
+});
+
+test('a turn Gemini ends without any reply is a visible failure, not "Done"; commands may print nothing', async () => {
+  const f = fixture({ silent: true });
+  try {
+    await assert.rejects(f.agent.run({ text: 'Hi', mode: 'ask', cwd: '/fixture' }, f.hooks, new AbortController().signal), /finished without replying.*send it again/);
+    assert.ok(!f.events.some(event => event.type === 'done'));
+    await f.agent.run({ text: '/memory refresh', mode: 'ask', cwd: '/fixture', conversationId: 'G1' }, f.hooks, new AbortController().signal);
+    assert.ok(f.events.some(event => event.type === 'done'));
+  } finally { f.agent.dispose(); }
 });

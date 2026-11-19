@@ -13,9 +13,24 @@ import { clip, LIMIT_TEXT, UsageLimitReached, type AccountAction, type Agent, ty
 import { VOICE_PREFIX } from './usage.js';
 
 type Json = Record<string, any>;
+/**
+ * The cause the CLI attached to an error. ACP turns any ordinary exception into -32603 "Internal error" and puts the
+ * real message in data (data.details, or the parsed JSON of the message).
+ */
+function errorCause(data: unknown): string {
+  if (typeof data === 'string') return data;
+  if (!data || typeof data !== 'object') return '';
+  const fields = data as Json;
+  for (const key of ['details', 'message', 'error']) if (typeof fields[key] === 'string' && fields[key].trim()) return fields[key].trim();
+  return '';
+}
 /** Gemini reports quota exhaustion as a JSON-RPC error; keep it apart from other failures so queued work waits. */
 export function geminiFailure(error: Json): ActionFailure {
-  const message = `Gemini: ${clip(String(error.message ?? 'Request failed.'), 600)}`;
+  const summary = String(error.message ?? '').trim();
+  const cause = errorCause(error.data);
+  const generic = !summary || /^internal error\.?$/i.test(summary);
+  const text = cause && generic ? cause : cause && !summary.includes(cause) ? `${summary}: ${cause}` : summary || 'Request failed.';
+  const message = `Gemini: ${clip(text, 600)}`;
   const detail = `${error.message ?? ''} ${typeof error.data === 'string' ? error.data : JSON.stringify(error.data ?? '')}`;
   return error.code === 429 || LIMIT_TEXT.test(detail) ? new UsageLimitReached(message) : new ActionFailure(message);
 }
@@ -71,7 +86,9 @@ export class AcpConnection {
   dispose() { this.stop('Gemini connection closed.'); this.child.kill(); }
 }
 
-const modes = { ask: 'default', auto: 'auto_edit', full: 'yolo', plan: 'plan' } as const;
+/** ACP mode IDs per Jarvis mode, newest name first: Gemini CLI renamed auto_edit to autoEdit. */
+const modes: Record<TurnInput['mode'], string[]> = { ask: ['default'], auto: ['autoEdit', 'auto_edit'], full: ['yolo'], plan: ['plan'] };
+const modeNames: Record<TurnInput['mode'], string> = { ask: 'Ask first', auto: 'Auto', full: 'Full access', plan: 'Plan' };
 const toolDetail = (call: Json) => (call.content ?? []).map((part: Json) => part.type === 'diff'
   ? `${part.path}\n- ${part.oldText ?? ''}\n+ ${part.newText ?? ''}` : part.content?.text ?? '').join('\n');
 
@@ -82,6 +99,8 @@ export class GeminiAgent implements Agent {
   private starting: Promise<AcpConnection> | undefined;
   private capabilities: Json = {};
   private sessions = new Set<string>();
+  /** Mode IDs this CLI offered in its last session/new or session/load reply. Resumed in-memory sessions reuse them. */
+  private offeredModes: string[] | undefined;
   private disposed = false;
   constructor(private readonly executable: () => string, private readonly model: () => string,
     private readonly launch?: (path: string) => ChildProcessWithoutNullStreams | Promise<ChildProcessWithoutNullStreams>) {}
@@ -172,6 +191,8 @@ export class GeminiAgent implements Agent {
     let sessionId = input.conversationId;
     let text = ''; let thinking = ''; let sequence = 0;
     let accepting = false;
+    /** Whether the turn produced anything visible: reply text or tool work. */
+    let answered = false;
     const turnId = randomUUID();
     const id = () => `gemini-${turnId}-${sequence}`;
     const flush = () => {
@@ -183,10 +204,12 @@ export class GeminiAgent implements Agent {
       if (!accepting || params.sessionId !== sessionId) return;
       const update = params.update ?? {};
       if (update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
+        if (update.content.text.trim()) answered = true;
         text += update.content.text; hooks.emit({ type: 'text', id: id(), delta: update.content.text });
       } else if (update.sessionUpdate === 'agent_thought_chunk' && update.content?.type === 'text') {
         thinking += update.content.text; hooks.emit({ type: 'thinking', id: `${id()}-thinking`, delta: update.content.text });
       } else if (['tool_call', 'tool_call_update'].includes(update.sessionUpdate)) {
+        answered = true;
         flush();
         hooks.emit({ type: 'tool', id: update.toolCallId, ...(update.title ? { title: update.title } : {}),
           status: update.status === 'completed' ? 'done' : update.status === 'failed' ? 'error' : 'running', ...(update.content ? { output: clip(toolDetail(update), 6000) } : {}) });
@@ -216,10 +239,18 @@ export class GeminiAgent implements Agent {
       signal.throwIfAborted();
       if (!sessionId) throw new ActionFailure('Gemini did not create a session.');
       this.sessions.add(sessionId); hooks.emit({ type: 'session', id: sessionId });
+      if (Array.isArray(session.modes?.availableModes)) this.offeredModes = session.modes.availableModes.map((mode: Json) => String(mode.id));
       // Fail closed if the CLI cannot enforce the requested permission mode, especially plan-only.
-      if (session.modes?.availableModes && !session.modes.availableModes.some((mode: Json) => mode.id === modes[input.mode]))
-        throw new ActionFailure(`This Gemini CLI does not support ${input.mode} mode. Update Gemini CLI or choose another mode.`);
-      await server.request('session/set_mode', { sessionId, modeId: modes[input.mode] });
+      const modeId = this.offeredModes ? modes[input.mode].find(candidate => this.offeredModes!.includes(candidate)) : modes[input.mode][0];
+      if (!modeId) throw new ActionFailure(`This Gemini CLI does not support ${input.mode} mode. Update Gemini CLI or choose another mode.`);
+      try { await server.request('session/set_mode', { sessionId, modeId }); }
+      catch (error) {
+        // Gemini refuses edit-without-asking modes in folders it does not trust; say how to fix it instead of "Internal error".
+        if (error instanceof ActionFailure && /untrusted folder/i.test(error.message)) {
+          throw new ActionFailure(`Gemini will not run in ${modeNames[input.mode]} mode in a folder it does not trust (${input.cwd}). Trust it in Gemini (start "gemini" in that folder and run /permissions trust), or switch this chat to Ask first or Plan.`);
+        }
+        throw error;
+      }
       const modelId = input.model || this.model();
       if (modelId) await server.request('session/set_model', { sessionId, modelId });
       accepting = true;
@@ -233,6 +264,11 @@ export class GeminiAgent implements Agent {
         ...(typeof result.usage.outputTokens === 'number' ? { outputTokens: result.usage.outputTokens } : {}),
       } });
       if (!signal.aborted && result.stopReason !== 'end_turn') throw new ActionFailure(`Gemini stopped: ${result.stopReason || 'unknown reason'}.`);
+      // After retrying an empty or thinking-only model response itself, the CLI ends the turn with nothing and drops
+      // the message from the session. That is not an answer. Commands ("/", "$") may legitimately print nothing.
+      if (!signal.aborted && !answered && !/^[/$]/.test(input.text.trim())) {
+        throw new ActionFailure('Gemini finished without replying: the model returned an empty response. Your message was not kept in the Gemini conversation; send it again.');
+      }
       if (!signal.aborted) hooks.emit({ type: 'done' });
     } finally { off(); server.permission = undefined; signal.removeEventListener('abort', abort); clearTimeout(cancelTimer); }
   }
