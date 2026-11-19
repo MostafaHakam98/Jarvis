@@ -55,10 +55,12 @@ exports.run = async () => {
     const send = panel.remote.send;
     panel.remote.send = async (paneId, text, request) => { deliveries.push({ paneId, text, request }); };
     try {
-      await panel.receive({ type: 'connectSession', channel: 'telegram', paneId: panel.activeChatId });
-      assert.equal(control.connected, true, 'the header action starts the native Telegram adapter');
       await phone.receive({ type: 'pane', id: panel.activeChatId, message: { type: 'remoteConnect' } });
-      assert.equal(control.connected, true, 'the Connections dialog can connect the selected chat too');
+      assert.equal(control.connected, true, 'Connect this chat in the Connections dialog starts the native Telegram adapter');
+      await phone.receive({ type: 'routines', action: 'status' });
+      const routines = control.routinesSnapshot();
+      assert.equal(routines.paired, true, 'the Routines toolbar request reaches the paired host');
+      assert.deepEqual(routines.routines, []);
       await inbound({ kind: 'text', from: { channel: 'telegram', userId: '9', chatId: '9' }, text: 'Continue this session' });
       assert.equal(deliveries[0].paneId, panel.activeChatId);
       assert.equal(deliveries[0].text, 'Continue this session');
