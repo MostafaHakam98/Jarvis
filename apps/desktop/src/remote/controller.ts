@@ -1,3 +1,6 @@
+import { stat } from 'node:fs/promises';
+import { basename } from 'node:path';
+import { AwayMode, awaySummary, type AwayCheck } from '../../../vscode/src/away.js';
 import { appendFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
@@ -38,6 +41,8 @@ export function stateStore(state: JsonFile<DesktopState>): RemoteStore {
 export interface RemoteControlOptions {
   /** Machine-local ownership, shared by desktop and VS Code. Tests may omit it. */
   ownership?: { acquire(token: string): Promise<boolean>; release(token?: string): void };
+  awayHost?: { label: string; inspect(): Promise<AwayCheck[]>; keepAwake?(enabled: boolean): void; lifecycle(): AwayCheck };
+  awayChanged?(snapshot: import('../../../vscode/src/away.js').AwaySnapshot): void;
   settings: Settings;
   secrets: Secrets;
   state: JsonFile<DesktopState>;
@@ -64,6 +69,7 @@ export interface RoutineSession {
 /** Starts and stops the phone remote with its setting and token, and keeps one bridge across restarts and folder changes. */
 export class RemoteControl {
   readonly bridge: RemoteBridge;
+  readonly away: AwayMode;
   private adapter: (ChannelAdapter & { call?<T>(method: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<T> }) | undefined;
   private abort: AbortController | undefined;
   private runningToken: string | undefined;
@@ -98,12 +104,47 @@ export class RemoteControl {
       confirmVoice: () => options.settings.get('remoteVoiceConfirm', false),
       ...(options.replies ? { replies: options.replies } : {}),
       replyPolicy: () => options.settings.get<ReplyPolicy>('remoteVoiceReplies', 'voice'),
-      notifyLocal: () => options.settings.get('remoteNotifyLocal', false),
+      notifyLocal: () => this.away?.enabled || options.settings.get('remoteNotifyLocal', false),
       reminderMinutes: () => options.settings.get('remoteAskReminderMinutes', 0),
       command: (name, args) => this.command(name, args),
     });
     this.routines = new Routines({ state: options.state, pairing: () => this.bridge.pairing, available: () => this.connected && !!this.bridge.pairing,
       run: (task, signal) => this.runRoutine(task, signal), report: (text, owner) => this.report(text, owner) });
+    this.away = new AwayMode({
+      host: options.awayHost?.label ?? 'Jarvis host',
+      context: () => {
+        const chats = this.workspace?.chats() ?? [];
+        const selected = chats.find(chat => chat.id === stateStore(options.state).remotePane(this.folder ?? ''));
+        return { project: this.folder ? basename(this.folder) : '',
+          ...(this.bridge.pairing ? { owner: JSON.stringify([this.bridge.pairing.userId, this.bridge.pairing.chatId]) } : {}),
+          checks: [
+            { id: 'telegram', label: 'Telegram', level: this.connected && this.bridge.pairing ? 'ok' : 'blocked', detail: this.connected ? this.bridge.pairing ? 'Connected and paired to this host.' : 'Pair your phone in Connections.' : this.running ? 'Telegram is offline; retrying. Keep this host online and check Connections.' : 'Connect Telegram to this host and wait for it to become online.' },
+            { id: 'project', label: 'Selected project', level: this.folder && selected ? 'ok' : 'blocked', detail: this.folder && selected ? 'Phone requests target ' + selected.title.slice(0, 80) + '.' : 'Open your project and connect the selected chat to Telegram.' },
+            options.awayHost?.lifecycle() ?? { id: 'lifecycle', label: 'Host lifetime', level: 'warning', detail: 'Keep this host running and online; closing it stops phone work.' },
+          ],
+          tasks: chats.filter(chat => chat.busy || chat.waiting || chat.queued).map(chat => ({ id: chat.id, title: chat.title.slice(0, 100), state: chat.waiting ? 'waiting' as const : chat.busy ? 'working' as const : 'queued' as const, queued: chat.queued, local: true, ...(chat.agent ? { agent: chat.agent } : {}) })),
+          routines: this.routines.list().map(task => ({ name: task.name, repository: task.repository, agent: task.agent, enabled: task.enabled, status: task.status ?? 'not run', nextAt: task.nextAt, reportPending: !!task.pendingReport })),
+        };
+      },
+      inspect: async () => {
+        const checks: AwayCheck[] = [];
+        try { if (!this.folder || !(await stat(this.folder)).isDirectory()) throw new Error(); }
+        catch { checks.push({ id: 'project-path', label: 'Project folder', level: 'blocked', detail: 'The selected folder is unavailable on this host.' }); }
+        const chats = this.workspace?.chats() ?? [];
+        const selected = chats.find(chat => chat.id === stateStore(options.state).remotePane(this.folder ?? ''));
+        const ids = [...new Set([...chats.filter(chat => chat.busy || chat.queued || chat.id === selected?.id).flatMap(chat => chat.agent ? [chat.agent] : []), ...this.routines.list().filter(task => task.enabled || task.status === 'running').map(task => task.agent)])];
+        checks.push(...(this.workspace?.providers ? await this.workspace.providers(ids) : [{ id: 'providers', label: 'Provider login', level: 'warning' as const, detail: 'Provider account checks are unavailable. Verify sign-in locally.' }]));
+        checks.push(...(options.awayHost ? await options.awayHost.inspect() : [{ id: 'power', label: 'Power and sleep', level: 'warning' as const, detail: 'Power and sleep could not be verified for this host.' }]));
+        return checks;
+      },
+      ...(options.awayHost?.keepAwake ? { keepAwake: enabled => options.awayHost!.keepAwake!(enabled) } : {}),
+      changed: snapshot => options.awayChanged?.(snapshot),
+      send: async (text, owner) => {
+        const pairing = this.bridge.pairing;
+        if (!pairing || JSON.stringify([pairing.userId, pairing.chatId]) !== owner || !this.connected) throw new Error('Away owner is no longer connected.');
+        await this.report(text, pairing);
+      },
+    });
     this.wasPaired = !!this.bridge.pairing;
   }
   private wasPaired: boolean;
@@ -112,6 +153,7 @@ export class RemoteControl {
     const paired = !!this.bridge.pairing;
     this.options.changed(paired && !this.wasPaired);
     this.wasPaired = paired;
+    if (!paired) this.away?.reset();
   }
 
   get enabled() { return this.options.settings.get('remoteEnabled', false); }
@@ -126,10 +168,12 @@ export class RemoteControl {
   }
 
   attach(workspace: RemoteWorkspace | undefined, folder: string | undefined) {
+    if (this.folder !== folder || this.workspace !== workspace) this.away?.reset();
     this.workspace = workspace; this.folder = folder;
     this.bridge.attach(workspace, folder);
   }
-  turn(event: TurnEvent) { if (this.running) void this.bridge.turn(event); }
+  turn(event: TurnEvent) {
+    this.away.observe(event); if (this.running) void this.bridge.turn(event); }
 
   /** Starts, restarts or stops polling to match the setting and the token. Serialized, so quick toggles cannot overlap. */
   refresh(): Promise<void> {
@@ -188,6 +232,7 @@ export class RemoteControl {
     });
   }
   stop(clearProblem = true) {
+    this.away?.stop();
     this.options.ownership?.release(this.runningToken);
     this.routines.stop();
     for (const bridge of this.routineBridges) bridge.attach(undefined, undefined);
@@ -285,11 +330,18 @@ export class RemoteControl {
       reminderMinutes: () => this.options.settings.get('remoteAskReminderMinutes', 0),
     });
     bridge.attach(session.workspace, repo.path); this.routineBridges.add(bridge);
-    const watcher = session.observe(event => { void bridge.turn(event); });
+    const watcher = session.observe(event => { this.away.observe(event, task); void bridge.turn(event); });
     try { return await session.run(signal); }
-    finally { watcher.dispose(); await bridge.flush(); bridge.attach(undefined, undefined); this.routineBridges.delete(bridge); if (this.inputBridge === bridge) this.inputBridge = undefined; session.dispose(); }
+    finally { this.away.endRoutine(task.id); watcher.dispose(); await bridge.flush(); bridge.attach(undefined, undefined); this.routineBridges.delete(bridge); if (this.inputBridge === bridge) this.inputBridge = undefined; session.dispose(); }
   }
   private async command(name: string, args: string): Promise<string | undefined> {
+    if (name === 'away') {
+      const action = args.trim().toLowerCase();
+      if (action === 'on' || action === 'on-reviewed') { await this.awayAction('start', action === 'on-reviewed'); return 'Away mode is on. /away shows the dashboard summary; /away off ends it.'; }
+      if (action === 'off') { await this.awayAction('stop'); return 'Away mode is off. Existing work and routine schedules are unchanged.'; }
+      if (action && action !== 'summary' && action !== 'status') return 'Use /away, /away on, /away on-reviewed, /away off or /away summary.';
+      return awaySummary(await this.away.refresh(true));
+    }
     if (name === 'folders') return this.repositories.list().map(repo => `${repo.name}${repo.path === this.folder ? ' (open)' : ''}`).join('\n') || 'No repositories approved. On the desktop, open a repository and choose Allow current folder in Telegram Settings.';
     if (name === 'open') {
       if (!this.options.openRepository) return 'Repository switching is unavailable.';
@@ -332,6 +384,22 @@ export class RemoteControl {
       await this.routines.configure(target, { mode: value as RoutineMode }); return `${target}: mode ${value}.`;
     }
     return 'Unknown routine action. Use /routine help.';
+  }
+
+  async awayAction(action: 'status' | 'start' | 'stop' | 'summary', reviewed = false) {
+    if (action === 'stop') this.away.stop();
+    if (action === 'start') {
+      await this.away.start(reviewed);
+      for (const event of this.workspace?.pendingLocal?.() ?? []) await this.bridge.turn(event);
+      await this.away.publish();
+    }
+    const snapshot = await this.away.refresh(action !== 'start');
+    if (action === 'summary') {
+      const pairing = this.bridge.pairing;
+      if (!pairing || !this.connected) throw new Error('Connect and pair Telegram before sending a summary.');
+      await this.report(awaySummary(snapshot), pairing);
+    }
+    return snapshot;
   }
 
   /** One line per event, metadata only, in the app's user data folder. */

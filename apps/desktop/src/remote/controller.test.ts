@@ -7,12 +7,12 @@ import type { Secrets } from '../../../vscode/src/platform.js';
 import type { DesktopState } from '../platform.js';
 import { DesktopSettings } from '../settings.js';
 import { JsonFile } from '../store.js';
-import { RemoteControl, TELEGRAM_TOKEN_ENV, TELEGRAM_TOKEN_KEY } from './controller.js';
+import { RemoteControl, TELEGRAM_TOKEN_ENV, TELEGRAM_TOKEN_KEY, type RemoteControlOptions } from './controller.js';
 import { TELEGRAM_CAPABILITIES, TelegramError } from './telegram.js';
-import type { Inbound } from './types.js';
+import type { Inbound, Outbound } from './types.js';
 
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
-async function fixture(env: NodeJS.ProcessEnv = {}) {
+async function fixture(env: NodeJS.ProcessEnv = {}, overrides: Partial<RemoteControlOptions> = {}) {
   const userData = await mkdtemp(join(tmpdir(), 'jarvis-remote-'));
   const settings = new DesktopSettings(new JsonFile<Record<string, unknown>>(join(userData, 'settings.json'), {}));
   const state = new JsonFile<DesktopState>(join(userData, 'state.json'), { global: {}, folders: {} });
@@ -20,13 +20,14 @@ async function fixture(env: NodeJS.ProcessEnv = {}) {
   const secrets: Secrets = { get: async key => stored.get(key), store: async (key, value) => { stored.set(key, value); }, delete: async key => { stored.delete(key); }, onDidChange: () => ({ dispose() {} }) };
   const started: { token: string; signal: AbortSignal; deliver: (event: Inbound) => Promise<void> | void; fail: (error: unknown) => void; offset: { get(): number | undefined; set(value: number): void }; health: (online: boolean) => void }[] = [];
   const changes: boolean[] = [];
+  const sent: Outbound[] = [];
   const control = new RemoteControl({ settings, secrets, state, userData, env, changed: paired => changes.push(paired),
     adapter: (token, offset, health) => ({
-      channel: 'telegram', capabilities: TELEGRAM_CAPABILITIES, send: async () => {},
+      channel: 'telegram', capabilities: TELEGRAM_CAPABILITIES, send: async (_to, message) => { sent.push(message); },
       call: async <T>() => ({ username: 'jarvis_bot' }) as T,
       start: (deliver, signal) => new Promise<void>((resolve, reject) => { started.push({ token, signal, deliver, fail: reject, offset, health }); signal.addEventListener('abort', () => resolve(), { once: true }); }),
-    }) });
-  return { control, settings, state, secrets, stored, started, changes, userData };
+    }), ...overrides });
+  return { sent, control, settings, state, secrets, stored, started, changes, userData };
 }
 
 test('the remote polls only while it is on and has a token, and restarts when the token changes', async () => {
@@ -226,4 +227,62 @@ test('Telegram routines use approved folders, route approvals to their own sessi
   assert.equal(control.routines.list().length, 0); assert.equal(control.running, false);
   const saved = f.state.data.global.remoteRoutines as { enabled: boolean }[];
   assert.equal(saved[0]!.enabled, false, 'unpairing persists paused schedules');
+});
+
+test('Away commands require the paired sender, summarize work, replay local approvals and leave permissions/settings intact', async t => {
+  const power: boolean[] = [];
+  const f = await fixture({ [TELEGRAM_TOKEN_ENV]: '123:fixture' }, {
+    awayHost: { label: 'Fixture', inspect: async () => [{ id: 'power', label: 'Power', level: 'ok', detail: 'Connected' }],
+      keepAwake: enabled => { power.push(enabled); }, lifecycle: () => ({ id: 'lifetime', label: 'Host', level: 'ok', detail: 'Running' }) },
+  });
+  t.after(() => f.control.stop());
+  const user = { channel: 'telegram' as const, userId: '42', chatId: '42' };
+  f.state.data.global.remotePairing = { userId: '42', chatId: '42', pairedAt: 1 };
+  f.state.data.folders[f.userData] = { 'jarvis.remotePane': 'main' };
+  const handled: unknown[] = [];
+  const turn = { paneId: 'main', userId: 'local-turn', title: 'Local tests', text: '', startedAt: 1 };
+  f.control.attach({
+    chats: () => [{ id: 'main', title: 'Local tests', busy: true, waiting: true, queued: 0, agent: 'codex', mode: 'ask' }],
+    providers: async () => [{ id: 'provider:codex', label: 'Codex', level: 'ok', detail: 'Account verified' }],
+    pendingLocal: () => [{ type: 'started', turn }, { type: 'ask', turn, id: 'approval', ask: { kind: 'permission', title: 'Run tests', canAlways: false } }],
+    create: () => undefined, send: async () => {}, handle: async (_pane, message) => { handled.push(message); },
+  }, f.userData);
+  await f.settings.update('remoteEnabled', true); await f.control.refresh(); await tick();
+  const poll = f.started[0]!; poll.health(true);
+  await poll.deliver({ kind: 'command', name: 'away', args: 'on', from: { ...user, userId: 'stranger', chatId: 'stranger' } });
+  assert.equal(f.control.away.enabled, false); assert.equal(f.sent.length, 0);
+  await poll.deliver({ kind: 'command', name: 'away', args: 'on', from: user });
+  await f.control.bridge.flush();
+  assert.equal(f.control.away.enabled, true); assert.deepEqual(power, [true]);
+  assert.ok(f.sent.some(message => message.kind === 'text' && message.text.includes('Needs your attention: Local tests')));
+  const approval = f.sent.find(message => message.kind === 'ask');
+  assert.ok(approval && approval.kind === 'ask');
+  const token = approval.choices[0]!.token;
+  await poll.deliver({ kind: 'choice', token, id: 'away-approval', from: user });
+  await f.control.bridge.flush(); assert.ok(handled.some(message => (message as { type: string }).type === 'answer'));
+  assert.equal(f.settings.get('remoteNotifyLocal', true), false, 'Away notification opt-in is session-scoped');
+  assert.equal(f.settings.get('remoteModeCeiling', ''), 'ask');
+  f.control.turn({ type: 'finished', turn, outcome: 'done', replies: ['private answer'] });
+  await f.control.away.publish();
+  const text = f.sent.filter(message => message.kind === 'text').map(message => message.text).join('\n');
+  assert.match(text, /Local tests: done/); assert.doesNotMatch(text, /private answer/);
+  await poll.deliver({ kind: 'command', name: 'away', args: 'off', from: user });
+  assert.equal(f.control.away.enabled, false); assert.deepEqual(power, [true, false]);
+});
+
+test('Away ends on project changes/disconnect and requires rechecking the new project', async t => {
+  const f = await fixture({ [TELEGRAM_TOKEN_ENV]: '123:fixture' });
+  t.after(() => f.control.stop());
+  f.state.data.global.remotePairing = { userId: '42', chatId: '42', pairedAt: 1 };
+  const workspace = { chats: () => [{ id: 'main', title: 'Tests', busy: false, waiting: false, queued: 0, agent: 'codex' as const, mode: 'ask' as const }],
+    create: () => undefined, send: async () => {}, handle: async () => {},
+    providers: async () => [{ id: 'provider', label: 'Codex', level: 'ok' as const, detail: 'Signed in' }] };
+  f.state.data.folders[f.userData] = { 'jarvis.remotePane': 'main' };
+  f.control.attach(workspace, f.userData);
+  await f.settings.update('remoteEnabled', true); await f.control.refresh(); await tick(); f.started[0]!.health(true);
+  await f.control.awayAction('start', true); assert.equal(f.control.away.enabled, true);
+  f.control.attach(workspace, f.userData + '/missing');
+  assert.equal(f.control.away.enabled, false); assert.equal(f.control.away.snapshot().recent.length, 0);
+  await assert.rejects(f.control.awayAction('start', true), /blocked/);
+  f.control.stop(); assert.equal(f.control.away.enabled, false);
 });

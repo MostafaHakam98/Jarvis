@@ -48,3 +48,25 @@ test('named README instructions remain clickable with an absolute path and a lin
   assert.ok(html.includes(`data-file="${path}"`));
   assert.ok(html.includes('>Upgrade and test instructions</a>.'));
 });
+
+test('standalone inline-code file paths are clickable, including the reported HIVE report', () => {
+  const path = '/home/mostafahakam/Desktop/HIVE/.tmp/hive-beyond-acai.md';
+  assert.equal(renderMarkdown(`I saved the report at \`${path}\`.`),
+    `<p>I saved the report at <a href="#" class="fileLink" data-file="${path}" title="${path}"><code>${path}</code></a>.</p>`);
+  for (const path of ['~/notes/report.md', './README.md', '../notes/report.md', 'src/auth_flow_v2.ts:42:3', 'docs/', 'C:\\work\\report.md', 'file:///tmp/report.md#L12', '/tmp/release notes.md'])
+    assert.ok(renderMarkdown(`\`${path}\``).includes(`data-file="${path}"`), path);
+});
+
+test('inline commands, expressions, URLs and fenced code stay code rather than file links', () => {
+  for (const code of ['git status', 'cat /tmp/report.md', 'npm run test', '/usr/bin/node --version', '/stop', '/agent codex', '/routine add hourly docs/report.md', 'a/b', 'src/*.ts', 'https://example.com/a.md', 'command:workbench.action.quit', 'javascript:alert(1)', 'README.md'])
+    assert.equal(renderMarkdown(`\`${code}\``), `<p><code>${code}</code></p>`, code);
+  assert.equal(renderMarkdown('```text\n/tmp/report.md\n```'), '<pre class="code" data-lang="text"><code>/tmp/report.md</code></pre>');
+});
+
+test('code labels in explicit links do not create nested anchors and path attributes remain escaped', () => {
+  assert.equal(renderMarkdown('[`/tmp/report.md`](https://example.com)'), '<p><a href="https://example.com"><code>/tmp/report.md</code></a></p>');
+  assert.equal(renderMarkdown('[`src/a.ts`](/tmp/other.ts:7)'), '<p><a href="#" class="fileLink" data-file="/tmp/other.ts:7" title="/tmp/other.ts:7"><code>src/a.ts</code></a></p>');
+  const html = renderMarkdown('`/tmp/a"onmouseover="oops.md`');
+  assert.ok(html.includes('data-file="/tmp/a&quot;onmouseover=&quot;oops.md"'));
+  assert.doesNotMatch(html, / onmouseover="/);
+});

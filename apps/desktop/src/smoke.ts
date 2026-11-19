@@ -40,6 +40,12 @@ export async function runSmokeTest(win: BrowserWindow, current: () => ChatWorksp
     if (!panel) throw new Error('No panel');
     await shot('1-empty');
 
+    await win.webContents.executeJavaScript("document.getElementById('awayButton').click()");
+    await wait(() => page<boolean>("!!document.querySelector('.awayBody')"), 15_000, 'Away readiness opens from the native workspace toolbar');
+    if (!await page<boolean>("document.querySelector('.awayPrimary').disabled")) throw new Error('Away must block an unpaired smoke host');
+    log('PASS native Away readiness dashboard blocks an unpaired host');
+    await page("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))");
+
     await panel.handle({ type: 'settings' });
     await wait(() => page<boolean>(`!document.querySelector('#modal').hidden && document.querySelectorAll('.setting').length > 10`), 5_000, 'settings sheet opens');
     log(`PASS settings sheet shows ${await page<number>(`document.querySelectorAll('.setting').length`)} settings`);

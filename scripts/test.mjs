@@ -12,11 +12,11 @@ async function find(folder) {
   }
   return found;
 }
-const tests = [...await find('packages'), ...await find('apps/vscode/src'), ...await find('apps/desktop/src')];
+const tests = [...await find('packages'), ...await find('apps/vscode/src'), ...await find('apps/desktop/src'), ...await find('apps/executor/src')];
 if (!tests.length) throw new Error('No tests discovered');
 for (const test of tests) {
   const outfile = `${directory}/${test.replace(/[\\/]/g, '-').replace(/\.ts$/, '.mjs')}`;
-  await build({ entryPoints: [test], outfile, bundle: true, platform: 'node', target: 'node22', format: 'esm', external: ['vscode', '@anthropic-ai/claude-agent-sdk'] });
+  await build({ entryPoints: [test], outfile, bundle: true, platform: 'node', target: 'node22', format: 'esm', external: ['vscode', '@anthropic-ai/claude-agent-sdk', 'proper-lockfile', 'playwright-core'] });
   // Import into this process so failures report real assertions.
   await import(pathToFileURL(resolve(outfile)).href);
 }

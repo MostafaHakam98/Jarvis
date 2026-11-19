@@ -30,7 +30,7 @@ Install [Gemini CLI](https://geminicli.com/docs/get-started/installation/) with 
 
 ## Work in several chats
 
-Click **New chat** in the workspace bar to open another independent chat (up to eight). The **Chats** dropdown switches between open chats and marks chats that are working or waiting for an answer. Hidden chats keep running. **Split** shows open chats side by side; a narrow panel stacks them vertically. Turn Split off to focus on one chat. Clicking inside a pane makes it the target for native commands and shortcuts.
+Click **New chat** in the workspace bar to open another independent chat (up to eight). The **Chats** picker switches between open chats and marks chats that are working or waiting for an answer. Open it to read full, wrapped titles. Use the arrow keys to navigate, Enter to select and Escape to close; typing a title's beginning jumps to it. Hidden chats keep running. **Split** shows open chats side by side; a narrow panel stacks them vertically. Turn Split off to focus on one chat. Clicking inside a pane makes it the target for native commands and shortcuts.
 
 The workspace bar shows the open-chat count and a **New chat** button. Split panes have a clear gutter and a subtle outline on the active pane. Headers and composer controls have more space, with model/skill options in two columns in narrow panes. Short panes keep a usable message list and let you scroll to the rest of the controls. Scrollbars use thin, themed thumbs with transparent tracks. Chat switches, new panes and split layout changes use brief fades and small movements; existing chats stay mounted, and streamed updates do not replay their entrance animation. Reduced-motion preferences disable these effects, including when changed while the app is open.
 
@@ -42,6 +42,10 @@ Model and enhancement controls apply to their chat. New chats inherit the config
 
 ## Agent views and reading options
 
+**More options** groups controls under **This chat**, **Display**, **Appearance** and **Voice**. Click a heading (or focus it and press Enter/Space) to expand or collapse that category. Each chat remembers its expanded categories.
+
+Choose **More options → Appearance** for **Follow host**, **Midnight**, **Paper** or **Forest**. Follow host uses VS Code's theme or the desktop's system appearance; named palettes style Jarvis independently. The palette applies to the workspace bar and all chat panes, including new chats, and is remembered when the view reopens. It changes appearance only, not the selected agent or model.
+
 Under **More options**, choose **Subagents: Automatic** to let Claude or Codex delegate when useful, or **Off** to disable native delegation for the next request. This choice is saved per chat and captured when a request is queued. Automatic does not force a provider to spawn workers. Gemini ACP currently exposes no subagent control in Jarvis.
 
 When a provider reports workers, open **Agents** above the transcript and select the main agent or a worker. Nested workers appear under their parents; each view shows its own reported activity, prompt and result. Approvals remain reachable in every view, and the composer continues to address the main agent. Completed workers remain in saved Jarvis history. Older Claude versions can fall back to status/results only. **No live updates** means completion was not reported before the run or connection ended; it does not claim that a worker finished or was stopped. Native history imports do not reconstruct worker trees.
@@ -49,6 +53,24 @@ When a provider reports workers, open **Agents** above the transcript and select
 Enable **Final response only after completion** under **More options → Display** to keep the last main-agent reply after a successful run. Active work, pending approvals, failures and stopped runs remain visible. Turn it off to recover the full transcript; this is a display preference and deletes nothing.
 
 Drag the right edge of a reply table's column header to change its width. Drag the gutter between side-by-side chat panes to resize adjacent columns. Focus either handle and use **Left/Right** (hold **Shift** for larger steps); **Home** or double-click resets the table or pane columns. Widths are saved in the view, and narrow split layouts still stack vertically.
+
+## Code checkpoints
+
+In Git repositories, Jarvis captures a bounded snapshot immediately before an agent task and records the workspace state after it settles. Click **Review changes from last task**, or **More options → This chat → Code checkpoints**. Compare before/after, select files, then click **Review selected restore** and **Confirm restore selected files**. Restoration keeps your conversation and restores your pre-task edits rather than the last Git commit.
+
+Telegram supports **/checkpoints**, **/changes <id>** and **/restore <id> 1,2** (file numbers from the review). The preparation returns a separate, one-use **/restore-confirm <token>** command valid for five minutes in that chat. Folder changes invalidate confirmations.
+
+Checkpoints live outside the repository and do not change its Git history or index. Coverage includes tracked and nonignored untracked files, with common credential files, symlinks and files over 1 MB excluded. Ignored files are not protected. Each snapshot captures at most 2,000 files and 10 MB, prioritizing source/configuration before documentation and binary assets; ten inactive checkpoints are retained. Larger repositories continue with a visible **limited coverage** notice and an excluded-file list. Excluded files cannot be restored, including files that only fit after the task. Genuine enumeration/storage failures still pause and retain the request before execution. Git must be installed.
+
+Review covers all workspace changes during the task, including external edits. Concurrent checkpoint-enabled tasks share repository leases across desktop/extension hosts; overlapping tasks are review-only. Restoration requires idle chats and unchanged post-task files. It cannot undo databases, remote services or changes outside the selected folder. Hosts running older Jarvis builds or with checkpoints disabled do not register leases; finish their work before restoring. A stopped task remains incomplete until its provider actually settles.
+
+## Browser preview
+
+Open **More options → This chat → Browser preview**, enter a loopback development URL such as **http://localhost:3000**, and choose **Open preview**. Start your development server separately. Jarvis opens an isolated installed Chrome/Chromium window with a small toolbar: **Select element**, **Attach errors** and **Attach screenshot**. Captured context is attached to the owning chat; review it and send your request when ready.
+
+Preview uses an ephemeral browser context, blocks navigation away from the selected origin (including redirects), and blocks popups/downloads. It does not reuse your browser login. Text capture omits form contents and hidden/script text; screenshots can include whatever is visible. Error output may include application data, so review attachments before sending. URL query strings/fragments are omitted from text context.
+
+Set **jarvis.browserPath** if Chrome/Chromium is not found; changing it applies the next time a preview opens. No browser download is performed. Local graphical hosts are supported; remote/headless hosts can use normal screenshot/file attachments. Closing a chat closes its preview.
 
 ## Follow up while it works
 
@@ -95,8 +117,8 @@ By default **Claude Sonnet** enhances prompts for both agents, using your Claude
 ## What you see
 
 - **Replies** stream in as the agent writes them, with clear speaker labels and **Copy code** buttons on code blocks.
-- **Thinking** is folded by default, separate from replies. Toggle each section, or use **Chat display → Expand thinking by default**. Only thinking or summaries supplied by the provider are shown; conversation history loaded from a CLI contains replies only.
-- **Chat display** also offers **Compact spacing** and **Follow latest messages**. Your choices and unsent draft are remembered by the view. Scrolling up pauses following; **Jump to latest** takes you back.
+- **Thinking** is folded by default, separate from replies. Toggle each section, or use **More options → Display → Expand thinking by default**. Only thinking or summaries supplied by the provider are shown; conversation history loaded from a CLI contains replies only.
+- **More options → Display** also offers **Compact spacing** and **Follow latest messages**. Your choices and unsent draft are remembered by the view. Scrolling up pauses following; **Jump to latest** takes you back.
 - **Activity cards** group the agent's steps (Read, Run, Edit, Search). While it works you see the latest steps live; once it moves on they fold into one line such as "Read 3 files · Ran 2 commands". Click to open it, then click a step to see its output. Commands are shown relative to your folder.
 - **Approval cards** appear when the agent wants to change something: **Allow**, **Always allow** (for this conversation) or **Deny**.
 - **Questions and plans** from the agent appear as cards you answer in place.
@@ -189,3 +211,25 @@ Telegram is included in the extension. Click the compact **Telegram** button abo
 The Jarvis desktop 0.9.5 installer can install Claude Code and Codex CLI (selected by default), optional Gemini, a private Node runtime, Git, Python and VS Code. The extension finds the per-user tools automatically, including their private runtime; provider account sign-in remains separate under Accounts. The VS Code checkbox installs the editor; install the Jarvis VSIX separately. Existing CLI versions and accounts are retained. You can uncheck all options for an app-only install.
 
 For manual CLI setup, use the [official Claude guide](https://code.claude.com/docs/en/setup), [official OpenAI Codex guide](https://learn.chatgpt.com/docs/cli), and [official Gemini guide](https://geminicli.com/docs/get-started/installation/). Native Windows and WSL have separate tools and credentials.
+
+## Tool connections (MCP)
+
+Open **More options → This chat → Tool connections (MCP)**, or use the same action inside **Connections**. Select Claude, Codex or Gemini and refresh its server inventory. Add a named user-scoped HTTP or stdio connection, remove one with confirmation, or open the provider's native configuration for advanced settings. **Reload provider connections** reconnects Jarvis's idle chats after a configuration change. All chats must be idle before connection mutations.
+
+Provider CLIs own configuration and credentials. Jarvis displays only server names/status, not raw environment variables, headers or CLI output. Claude/Codex authentication uses their native login flow and an explicit browser link; callback URLs stay in a temporary password field. Gemini uses its native **/mcp auth** flow and provides enable/disable controls here. Project/managed entries and custom configuration locations may need the provider's native tools. Supported flat, non-secret Codex MCP forms appear as questions whose answers are explicitly sent to that server; unsupported schemas and secret requests are declined.
+
+## Inline code suggestions (VS Code)
+
+Suggestions are **off by default**. Run **Jarvis: Suggest code at cursor** and choose **Enable manual suggestions**, then run the command while editing a file. Accept ghost text with **Tab** or dismiss it with **Escape**. Set **Jarvis: Inline Completion Mode** to **automatic** for suggestions after a pause, or **off** to disable them. **Inline Completion Model** selects a Claude model separately from chat; an empty value uses the CLI default.
+
+This first version uses a dedicated Claude CLI/SDK connection with tools disabled, no project settings and no persistent chat. It uses your signed-in Claude account and quota. Context is limited to 3,000 characters on each side of the cursor in the current file. Common credential files, generated directories and Git-ignored files are excluded; this is not a general secret scanner. Trusted, file-backed workspaces only. Pending suggestions are canceled when the document, cursor or configuration changes. Automatic requests are debounced and rate-limited. Files change only when you accept an insertion. Cross-file next-edit prediction and Codex/Gemini inline adapters are not included.
+
+## Away mode
+
+Click **Away** (the shield beside Telegram) to inspect the current host before leaving. Readiness checks cover paired online Telegram, its selected project/chat, native provider account status, host lifetime, power source and known automatic-sleep settings. **Start Away mode** requires essential checks to pass; explicitly review any remaining warnings. It does not change provider permissions or routine schedules.
+
+The dashboard shows working/queued chats, pending approvals, routines with their next runs and undelivered reports, and recent task outcomes from this Away session. **Send summary to Telegram** sends these headings using short chat/routine titles and states, without full request/reply bodies or raw provider errors. While Away is on, changed summaries are coalesced, unchanged summaries are suppressed, and failed deliveries retry after a transient connection outage. Existing local approval controls become available on the paired phone within its permission ceiling, including approvals already pending when Away starts.
+
+Telegram commands: **/away** or **/away summary** for the current readiness/work report; **/away on** to start; **/away on-reviewed** to explicitly accept displayed warnings; **/away off** to end. Ending Away leaves tasks and routine schedules intact.
+
+Desktop Away holds a sleep inhibitor even between routine runs. VS Code cannot enforce sleep prevention: keep its owning window running and disable automatic suspend locally. GNOME automatic-sleep settings and Linux power supply information are checked when available; other or unverifiable settings show a warning. Manual suspend, lid closure, shutdown and network loss can still interrupt work. Away is session-scoped and ends on disconnect, project/host changes or shutdown; it is not a cloud service and does not resume itself after restart.

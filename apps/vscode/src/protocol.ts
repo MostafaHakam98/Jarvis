@@ -1,3 +1,4 @@
+import type { AwaySnapshot } from './away.js';
 import { z } from 'zod';
 import type { ChatPatch, ChatState } from './chat.js';
 import type { AgentId, Usage, AgentCatalog, RunOptions } from './agents/types.js';
@@ -18,6 +19,12 @@ export interface ViewState {
   refine: { mode: RefineMode; by: string };
 }
 export type HostMessage =
+  | { type: 'mcpList'; agent: import('./agents/types.js').AgentId; servers: import('./mcp-manager.js').McpServer[]; error?: string }
+  | { type: 'mcpAuth'; state: import('./mcp-manager.js').McpAuthState }
+  | { type: 'browserPreviewState'; open: boolean; url: string }
+  | { type: 'checkpointReady'; id: string }
+  | { type: 'checkpointList'; items: import('./checkpoints.js').CheckpointSummary[] }
+  | { type: 'checkpointReview'; review: import('./checkpoints.js').CheckpointReview }
   | { type: 'account'; state: AccountState }
   | { type: 'view'; state: ViewState }
   | { type: 'attaching'; active: boolean }
@@ -49,6 +56,8 @@ export interface RemoteSheet { token: 'saved' | 'environment' | 'none'; on: bool
   pairUrl?: string; sessionId?: string | undefined; repositories?: { name: string; path: string }[]; canAllowFolder?: boolean; currentRepository?: string }
 /** Only the desktop app sends these: VS Code provides a quick pick and a settings editor itself. */
 export type DesktopHostMessage =
+  | { type: 'awayForm'; away: AwaySnapshot }
+  | { type: 'awayStatus'; away: AwaySnapshot }
   | { type: 'connectionsForm'; remote: RemoteSheet }
   | { type: 'picker'; id: string; title: string; placeholder: string; items: { label: string; description?: string }[]; loading: boolean }
   | { type: 'settingsForm'; fields: SettingField[]; voiceKey: boolean; remote?: RemoteSheet }
@@ -62,7 +71,18 @@ export const AnswerSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('refine'), send: z.enum(['refined', 'original', 'cancel']), text: z.string().max(100_000).optional() }),
 ]);
 const CaptureFailureSchema = z.enum(['capture', 'denied', 'unavailable', 'device', 'empty', 'limit', 'systemUnavailable', 'systemAccess']) satisfies z.ZodType<CaptureFailure>;
+export const McpRequestSchema = z.object({
+  agent: z.enum(['claude','codex','gemini']), action: z.enum(['list','add','remove','enable','disable','login','callback','cancel','reload','config']),
+  name: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/).optional(), transport: z.enum(['http','stdio']).optional(),
+  target: z.string().min(1).max(4000).optional(), args: z.array(z.string().max(2000).refine(value => !/[\0\r\n]/.test(value))).max(30).optional(),
+  confirmed: z.literal(true).optional(), callback: z.string().min(1).max(16000).optional(),
+});
+export type McpRequest = z.infer<typeof McpRequestSchema>;
 export const ClientMessageSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('mcp'), request: McpRequestSchema }),
+  z.object({ type: z.literal('browserPreview'), action: z.enum(['open', 'close']), url: z.string().max(4000).optional() }),
+  z.object({ type: z.literal('checkpoints'), id: z.string().uuid().optional() }),
+  z.object({ type: z.literal('restoreCheckpoint'), id: z.string().uuid(), paths: z.array(z.string().min(1).max(4000)).min(1).max(2000), confirmed: z.literal(true) }),
   z.object({ type: z.literal('account'), agent: z.enum(['claude', 'codex', 'gemini']), action: z.enum(['login', 'logout', 'cancel']) }),
   z.object({ type: z.literal('ready') }),
   z.object({ type: z.literal('send'), text: z.string().max(100_000), voice: z.boolean().optional(), skill: z.string().max(4000).optional() }),
@@ -115,6 +135,7 @@ export type ClientMessage = z.infer<typeof ClientMessageSchema>;
 
 /** The workspace routes opaque pane messages; each pane validates its own existing protocol. */
 export const WorkspaceClientSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('away'), action: z.enum(['status', 'start', 'stop', 'summary']), reviewed: z.boolean().optional() }),
   z.object({ type: z.literal('connectSession'), channel: z.literal('telegram'), paneId: z.string().min(1).max(40) }),
   z.object({ type: z.literal('connections') }),
   z.object({ type: z.literal('workspaceReady') }),
@@ -126,6 +147,7 @@ export const WorkspaceClientSchema = z.discriminatedUnion('type', [
 ]);
 export interface OpenChat { id: string; title: string; busy: boolean; waiting: boolean }
 export type WorkspaceHostMessage =
+  | { type: 'awayStatus'; away: AwaySnapshot }
   | { type: 'workspace'; chats: OpenChat[]; active: string; split: boolean }
   | { type: 'pane'; id: string; message: HostMessage }
   | { type: 'workspaceToast'; text: string }
@@ -134,6 +156,7 @@ export type WorkspaceHostMessage =
 
 /** Messages the desktop app handles itself, before the panel sees anything. */
 export const DesktopClientMessageSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('away'), action: z.enum(['status', 'start', 'stop', 'summary']), reviewed: z.boolean().optional() }),
   z.object({ type: z.literal('openFolder') }),
   z.object({ type: z.literal('picked'), id: z.string().max(40), index: z.number().int().min(0).max(1000).nullable() }),
   z.object({ type: z.literal('setting'), key: z.string().max(60), value: z.union([z.string().max(2000), z.number(), z.boolean()]) }),

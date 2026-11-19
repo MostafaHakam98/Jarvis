@@ -43,7 +43,7 @@ function fixture(options: { paired?: boolean; ceiling?: 'ask' | 'auto'; send?(me
   bridge.attach(workspace, '/work/shop');
   const texts = () => sent.filter(message => message.kind === 'text').map(message => (message as { text: string }).text);
   return {
-    bridge, sent, audit, chats, calls, panes, texts,
+    bridge, sent, audit, chats, calls, panes, texts, workspace,
     get pairing() { return pairing; },
     advance(ms: number) { now += ms; for (const task of tasks.filter(item => item.at <= now)) { tasks.splice(tasks.indexOf(task), 1); task.run(); } },
     refuse(message: string | undefined) { refuse = message; },
@@ -636,4 +636,33 @@ test('switching folders while an approval acknowledgement is in flight cannot an
   const pressing = f.bridge.inbound({ kind: 'choice', from: me, token: ask.choices[0]!.token, id: 'late' });
   await settle(); f.bridge.attach(undefined, '/new-folder'); release(); await pressing;
   assert.equal(f.calls.length, 0);
+});
+
+test('checkpoint restore requires paired sender, selected files and a one-use unexpired chat-bound confirmation', async () => {
+  const f = fixture(); f.panes.set('/work/shop','main');
+  const id = '23ce04f6-af77-479d-ae99-c103fa188927';
+  const row = { id, label: 'Fix tests', createdAt: 1, complete: true, overlap: false, skipped: 0 };
+  const restores: unknown[] = [];
+  f.workspace.checkpoints = async () => [row];
+  f.workspace.reviewCheckpoint = async () => ({ checkpoint: row, skipped: [], changes: [{ path: 'src/a.ts', kind: 'modified', binary: false, restored: false, before: 'mine', after: 'agent' }] });
+  f.workspace.restoreCheckpoint = async (paneId, id, paths) => { restores.push({paneId,id,paths}); };
+  await f.bridge.inbound(command('restore',id+' 1', { channel:'telegram',userId:'stranger',chatId:'stranger' }));
+  assert.equal(f.sent.length,0);
+  await f.bridge.inbound(command('checkpoints')); assert.match(f.texts().at(-1)!,/Fix tests/);
+  await f.bridge.inbound(command('changes',id)); assert.match(f.texts().at(-1)!,/Before: mine/);
+  await f.bridge.inbound(command('restore',id+' 0')); assert.match(f.texts().at(-1)!,/Choose unrestored/);
+  await f.bridge.inbound(command('restore',id+' 1'));
+  const token = /restore-confirm ([a-f0-9]+)/.exec(f.texts().at(-1)!)![1]!;
+  assert.equal(restores.length,0,'preparation never restores');
+  await f.bridge.inbound(command('restore-confirm',token));
+  assert.deepEqual(restores,[{paneId:'main',id,paths:['src/a.ts']}]);
+  await f.bridge.inbound(command('restore-confirm',token));
+  assert.equal(restores.length,1,'confirmation cannot replay');
+  await f.bridge.inbound(command('restore',id+' 1'));
+  const expired = /restore-confirm ([a-f0-9]+)/.exec(f.texts().at(-1)!)![1]!;
+  f.advance(300_001); await f.bridge.inbound(command('restore-confirm',expired)); assert.equal(restores.length,1);
+  await f.bridge.inbound(command('restore',id+' 1'));
+  const moved = /restore-confirm ([a-f0-9]+)/.exec(f.texts().at(-1)!)![1]!;
+  f.bridge.attach(f.workspace,'/another');
+  await f.bridge.inbound(command('restore-confirm',moved)); assert.equal(restores.length,1,'folder changes invalidate preparations');
 });

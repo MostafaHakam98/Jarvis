@@ -78,6 +78,49 @@ async function open(page: Page, theme: keyof typeof themes, app: 'vscode' | 'des
 const send = (page: Page, message: HostMessage | DesktopHostMessage) => page.evaluate(`new Promise(done => { window.addEventListener('message', () => requestAnimationFrame(() => requestAnimationFrame(done)), { once: true }); window.postMessage(${JSON.stringify(message)}, '*'); })`);
 const posted = (page: Page) => page.evaluate('window.posted') as Promise<{ type: string }[]>;
 
+async function openOptionsSection(page: Page, section: string) {
+  if (!await page.locator('#optionsMenu').isVisible()) await page.click('#optionsButton');
+  const heading = page.locator(`[data-section="${section}"]`);
+  if (await heading.getAttribute('aria-expanded') !== 'true') await heading.click();
+}
+
+async function appearanceChecks(page: Page, app: string, host: string) {
+  await send(page, { type: 'view', state: state() });
+  await openOptionsSection(page, 'chat');
+  await page.click('#optionsChat');
+  assert.equal(await page.locator('#skillsButton').isVisible(), false);
+  await page.locator('#optionsChat').focus(); await page.keyboard.press('ArrowDown');
+  assert.equal(await page.evaluate('document.activeElement.id'), 'optionsDisplay', 'keyboard navigation skips collapsed controls');
+  await page.locator('#optionsChat').press('Enter');
+  assert.equal(await page.locator('#skillsButton').isVisible(), true);
+  await openOptionsSection(page, 'display');
+  await page.click('#optionsDisplay');
+  assert.equal(await page.locator('[data-display="compact"]').isVisible(), false);
+  await page.reload(); await send(page, { type: 'view', state: state() });
+  await page.click('#optionsButton');
+  assert.equal(await page.getAttribute('#optionsDisplay','aria-expanded'), 'false', 'folded sections survive reload');
+  await page.keyboard.press('Escape');
+  const hostBackground = await page.locator('body').evaluate(node => getComputedStyle(node).backgroundColor);
+  const backgrounds: string[] = [];
+  for (const palette of ['midnight','paper','forest']) {
+    await openOptionsSection(page,'appearance'); await page.click(`[data-theme="${palette}"]`);
+    assert.equal(await page.locator('body').getAttribute('data-jarvis-theme'),palette);
+    backgrounds.push(await page.locator('body').evaluate(node => getComputedStyle(node).backgroundColor));
+    assert.equal(await page.locator('body').evaluate(node => getComputedStyle(node).colorScheme),palette==='paper'?'light':'dark');
+    await openOptionsSection(page,'appearance');
+    await page.screenshot({path:`.tmp/ui/${app}-${host}-theme-${palette}.png`,animations:'disabled'});
+    await page.keyboard.press('Escape');
+  }
+  assert.equal(new Set(backgrounds).size,3,'named palettes produce distinct surfaces');
+  await page.reload(); await send(page,{type:'view',state:state()});
+  assert.equal(await page.locator('body').getAttribute('data-jarvis-theme'),'forest','appearance survives reload');
+  await openOptionsSection(page,'appearance');await page.click('[data-theme="host"]');
+  assert.equal(await page.locator('body').evaluate(node=>getComputedStyle(node).backgroundColor),hostBackground,'Follow host restores the original appearance');
+  await page.evaluate(()=>{ const saved=JSON.parse(localStorage.getItem('testView')!);saved.theme='untrusted-theme';localStorage.setItem('testView',JSON.stringify(saved)); });
+  await page.reload();await send(page,{type:'view',state:state()});
+  assert.equal(await page.locator('body').getAttribute('data-jarvis-theme'),'host','invalid saved themes fall back to the host');
+}
+
 async function chatViewChecks(page: Page, app: string, theme: string) {
   await page.setViewportSize({ width: 650, height: 820 });
   await send(page, { type: 'view', state: state({}, { busy: true }) });
@@ -115,7 +158,7 @@ async function chatViewChecks(page: Page, app: string, theme: string) {
   assert.ok(resized >= initial + 90, 'table column grows with the pointer');
   await send(page, { type: 'append', id: 'views-final', delta: '\nAll checks passed.' });
   assert.ok(Math.abs(await page.locator('thead th').first().evaluate(node => node.getBoundingClientRect().width) - resized) < 2, 'streaming preserves resized columns');
-  await page.click('#optionsButton'); await page.click('#optionsMenu [data-display="finalOnly"]');
+  await openOptionsSection(page, 'display'); await page.click('#optionsMenu [data-display="finalOnly"]');
   assert.equal(await page.locator('#entries .thinking').count(), 1, 'live work remains visible');
   await send(page, { type: 'entry', entry: { kind: 'done', id: 'views-done', text: 'Done in 2s' } });
   await send(page, { type: 'view', state: state() });
@@ -129,7 +172,7 @@ async function chatViewChecks(page: Page, app: string, theme: string) {
   assert.equal(await page.locator('#entries .assistant').count(), 1, 'final-only preference survives reload');
   assert.ok(Math.abs(await page.locator('thead th').first().evaluate(node => node.getBoundingClientRect().width) - resized) < 2, 'table widths survive reload');
 
-  await page.click('#optionsButton'); await page.click('#optionsMenu [data-display="finalOnly"]');
+  await openOptionsSection(page, 'display'); await page.click('#optionsMenu [data-display="finalOnly"]');
   assert.equal(await page.locator('#entries .thinking').count(), 1, 'full work can be restored');
   await page.click('#optionsButton'); await page.click('#subagentsButton');
   assert.ok((await posted(page)).some(message => message.type === 'subagents'));
@@ -230,7 +273,9 @@ async function connectionsChecks(page: Page, app: string, theme: string) {
     assert.ok(await body.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
     await page.locator('.sheetHead button').focus();
     await page.keyboard.press('Shift+Tab');
-    assert.equal(await page.locator('.connectionCredentials button:has-text("Remove token")').evaluate(node => document.activeElement === node), true, 'keyboard focus wraps inside the dialog');
+    assert.equal(await page.getByRole('button', { name: 'Agent tool connections (MCP)', exact: true }).evaluate(node => document.activeElement === node), true, 'keyboard focus wraps to the last visible dialog action');
+    await page.keyboard.press('Tab');
+    assert.equal(await page.locator('.sheetHead button').evaluate(node => document.activeElement === node), true, 'forward Tab wraps to the close button');
     await page.keyboard.press('Escape');
     assert.equal(await page.isVisible('#modal'), false);
   }
@@ -549,6 +594,106 @@ async function queueEditorChecks(page: Page, app: string, theme: string) {
   }
 }
 
+async function awayChecks(page: Page, app: string, theme: string) {
+  const away: import('../apps/vscode/src/away.js').AwaySnapshot = {
+    enabled: false, checkedAt: Date.now(), project: 'مشروع طويل / real-project', host: app,
+    checks: [{ id: 'telegram', label: 'Telegram', level: 'ok', detail: 'Paired and online.' },
+      { id: 'power', label: 'Laptop power', level: 'warning', detail: 'Check the laptop remains powered and awake.' }],
+    tasks: [{ id: 'chat', title: '<img src=x onerror=alert(1)> Run tests', state: 'waiting', queued: 2, agent: 'codex', local: true }],
+    routines: [{ name: 'repo-watch', repository: 'project', agent: 'codex', enabled: true, status: 'running', nextAt: Date.now() + 60_000, reportPending: true }],
+    recent: [{ title: 'Read README', outcome: 'done', at: Date.now() }],
+  };
+  await send(page, { type: 'awayForm', away });
+  const body = page.locator('.awayBody');
+  assert.equal(await body.locator('img').count(), 0, 'host labels are text, never HTML');
+  assert.match(await body.innerText(), /Needs your answer|report waiting for delivery|Read README/);
+  const start = page.getByRole('button', { name: 'Start Away mode', exact: true });
+  assert.equal(await start.isDisabled(), true);
+  const review = page.getByRole('checkbox'); await review.check(); await start.click();
+  assert.deepEqual((await posted(page)).at(-1), { type: 'away', action: 'start', reviewed: true });
+  await send(page, { type: 'awayForm', away: { ...away, enabled: true } });
+  await page.getByRole('button', { name: 'Send summary to Telegram', exact: true }).click();
+  assert.deepEqual((await posted(page)).at(-1), { type: 'away', action: 'summary' });
+  await send(page, { type: 'awayForm', away: { ...away, enabled: true } });
+  const stop = page.getByRole('button', { name: 'End Away mode', exact: true }); await stop.focus();
+  await send(page, { type: 'awayStatus', away: { ...away, enabled: true, tasks: [] } });
+  assert.equal(await stop.evaluate(node => document.activeElement === node), true, 'live updates preserve control focus');
+  assert.match(await body.innerText(), /No active tasks/);
+  for (const width of [650, 320]) {
+    await page.setViewportSize({ width, height: 820 });
+    assert.equal(await body.evaluate(node => node.scrollWidth <= node.clientWidth + 1), true, 'Away dashboard fits a narrow panel');
+    await page.screenshot({ path: '.tmp/ui/away-' + app + '-' + theme + '-' + width + '.png', animations: 'disabled' });
+  }
+  await stop.click(); assert.deepEqual((await posted(page)).at(-1), { type: 'away', action: 'stop' });
+  await send(page, { type: 'awayForm', away: { ...away, checks: [{ id: 'telegram', label: 'Telegram', level: 'blocked', detail: 'Connect first.' }] } });
+  assert.equal(await start.isDisabled(), true); assert.equal(await page.getByRole('button', { name: 'Send summary to Telegram', exact: true }).isDisabled(), true);
+  await page.locator('.sheetHead button').click();
+  await send(page, { type: 'awayStatus', away }); assert.equal(await page.locator('#modal').isVisible(), false, 'background updates never reopen a closed dashboard');
+  await page.setViewportSize({ width: 380, height: 760 });
+}
+
+async function mcpChecks(page: Page) {
+  await send(page,{type:'view',state:state()});
+  await openOptionsSection(page,'chat');await page.click('#mcpButton');
+  assert.deepEqual((await posted(page)).at(-1),{type:'mcp',request:{agent:'claude',action:'list'}});
+  await send(page,{type:'mcpList',agent:'claude',servers:[{name:'docs',state:'connected'}]});
+  const remove=page.getByRole('button',{name:'Remove docs',exact:true});
+  const before=(await posted(page)).length;await remove.click();assert.equal((await posted(page)).length,before);
+  await page.getByRole('button',{name:'Confirm remove docs',exact:true}).click();
+  assert.deepEqual((await posted(page)).at(-1),{type:'mcp',request:{agent:'claude',action:'remove',name:'docs',confirmed:true}});
+  await page.getByRole('button',{name:'Authenticate docs',exact:true}).click();
+  await send(page,{type:'mcpAuth',state:{agent:'claude',name:'docs',busy:true,url:'https://example.com/authorize?state=fixture'}});
+  assert.equal(await page.getByRole('button',{name:'Add connection',exact:true}).isDisabled(),true);
+  await page.getByRole('button',{name:'Continue authentication in browser',exact:true}).click();
+  assert.deepEqual((await posted(page)).at(-1),{type:'openExternal',url:'https://example.com/authorize?state=fixture'});
+  await page.getByLabel('MCP callback URL').fill('http://localhost/callback?code=fixture');
+  await page.getByRole('button',{name:'Submit callback URL',exact:true}).click();
+  assert.deepEqual((await posted(page)).at(-1),{type:'mcp',request:{agent:'claude',action:'callback',callback:'http://localhost/callback?code=fixture'}});
+  assert.equal(await page.getByLabel('MCP callback URL').inputValue(),'');
+  await send(page,{type:'mcpAuth',state:{agent:'claude',name:'docs',busy:false}});
+  await page.getByRole('button',{name:'Add connection',exact:true}).click();
+  assert.match(await page.locator('.mcpBody').innerText(),/Enter a valid server/);
+  await page.locator('.sheetHead button').click();
+}
+
+async function browserPreviewChecks(page: Page) {
+  await send(page,{type:'view',state:state()});
+  await openOptionsSection(page,'chat');await page.click('#browserPreviewButton');
+  await page.getByRole('textbox',{name:'Development URL'}).fill('http://localhost:3100/app');
+  await page.getByRole('button',{name:'Open preview',exact:true}).click();
+  assert.deepEqual((await posted(page)).at(-1),{type:'browserPreview',action:'open',url:'http://localhost:3100/app'});
+  await send(page,{type:'browserPreviewState',open:true,url:'http://localhost:3100/app'});
+  assert.match(await page.locator('.checkpointBody').innerText(),/Preview open:/);
+  await page.getByRole('button',{name:'Close preview',exact:true}).click();
+  assert.deepEqual((await posted(page)).at(-1),{type:'browserPreview',action:'close'});
+  await page.locator('.sheetHead button').click();
+}
+
+async function checkpointChecks(page: Page) {
+  await send(page, { type: 'view', state: state() });
+  await openOptionsSection(page, 'chat'); await page.click('#checkpointsButton');
+  assert.equal((await posted(page)).at(-1)!.type,'checkpoints');
+  const id='23ce04f6-af77-479d-ae99-c103fa188927';
+  const checkpoint={id,label:'Fix tests',createdAt:1,complete:true,overlap:false,skipped:1,limited:true};
+  await send(page,{type:'checkpointList',items:[checkpoint]});
+  assert.match(await page.locator('.checkpointListItem').innerText(), /limited coverage/);
+  await page.locator('.checkpointListItem').click();
+  assert.deepEqual((await posted(page)).at(-1),{type:'checkpoints',id});
+  const review={checkpoint,skipped:['.env'],changes:[{path:'src/<unsafe>.ts',kind:'modified' as const,binary:false,restored:false,before:'my changes',after:'agent changes'}]};
+  await send(page,{type:'checkpointReview',review});
+  assert.match(await page.locator('.checkpointBody').innerText(), /Limited coverage/);
+  assert.equal(await page.locator('.checkpointFile img').count(),0);
+  await page.getByRole('checkbox').check();
+  const count=(await posted(page)).length;
+  await page.getByRole('button',{name:'Review selected restore',exact:true}).click();
+  assert.equal((await posted(page)).length,count,'review alone cannot write files');
+  await page.getByRole('button',{name:'Confirm restore selected files',exact:true}).click();
+  assert.deepEqual((await posted(page)).at(-1),{type:'restoreCheckpoint',id,paths:['src/<unsafe>.ts'],confirmed:true});
+  await send(page,{type:'checkpointReview',review:{...review,checkpoint:{...checkpoint,overlap:true}}});
+  assert.equal(await page.getByRole('checkbox').isDisabled(),true,'overlapping tasks are review-only');
+  await page.locator('.sheetHead button').click();
+}
+
 /** Markdown links in replies: web links open externally, local paths go to the host to open or reveal. */
 async function fileLinkChecks(page: Page) {
   await send(page, { type: 'view', state: state() });
@@ -566,6 +711,20 @@ async function fileLinkChecks(page: Page) {
   assert.deepEqual((await posted(page)).at(-1), { type: 'openFile', path: '/home/developer/Personal/Bespoke/workbench/README.md:156' });
   await links.nth(0).click();
   assert.deepEqual((await posted(page)).at(-1), { type: 'openExternal', url: 'https://git.example/devel' });
+  const report = '/home/mostafahakam/Desktop/HIVE/.tmp/hive-beyond-acai.md';
+  await send(page, { type: 'entries', entries: [{ kind: 'assistant', id: 'inline-path', text:
+    `I saved the report at \`${report}\`. See \`src/auth_flow_v2.ts:42\` or run \`git status\`.\n\n[\`/tmp/label.md\`](/tmp/actual.md:7)\n\n\`\`\`sh\ncat ${report}\n\`\`\`` }] });
+  const reportLink = page.getByRole('link', { name: report, exact: true });
+  await reportLink.locator('code').waitFor();
+  await reportLink.click();
+  assert.deepEqual((await posted(page)).at(-1), { type: 'openFile', path: report }, 'the screenshot path opens through the existing host route');
+  await page.getByRole('link', { name: 'src/auth_flow_v2.ts:42', exact: true }).focus(); await page.keyboard.press('Enter');
+  assert.deepEqual((await posted(page)).at(-1), { type: 'openFile', path: 'src/auth_flow_v2.ts:42' }, 'inline paths support keyboard activation');
+  await page.getByRole('link', { name: '/tmp/label.md', exact: true }).click();
+  assert.deepEqual((await posted(page)).at(-1), { type: 'openFile', path: '/tmp/actual.md:7' }, 'explicit links retain their own targets');
+  assert.equal(await page.locator('#entries a a, #entries pre a').count(), 0, 'no nested links or links inside commands');
+  assert.equal(await page.locator('#entries a').filter({ hasText: 'git status' }).count(), 0);
+  await page.screenshot({ path: `.tmp/ui/inline-file-path-${await page.locator('body').getAttribute('data-app')}-${await page.locator('body').getAttribute('class')}.png` });
   await send(page, { type: 'entries', entries: [] });
 }
 
@@ -580,7 +739,7 @@ async function replyWidthChecks(page: Page, app: string, theme: string) {
   await page.setViewportSize({ width: 1400, height: 850 });
   assert.ok(await width() > narrow + 500, 'expanding the panel expands the reply text');
   await page.screenshot({ path: `.tmp/ui/${app}-${theme}-reply-wide.png`, animations: 'disabled' });
-  await page.click('#optionsButton'); await page.click('[data-display="wide"]');
+  await openOptionsSection(page, 'display'); await page.click('[data-display="wide"]');
   assert.ok(await width() < 800, 'reading width remains available as a preference');
   assert.equal(await page.evaluate('JSON.parse(localStorage.getItem("testView")).display.wide'), false);
   await page.reload();
@@ -588,7 +747,7 @@ async function replyWidthChecks(page: Page, app: string, theme: string) {
   await send(page, { type: 'entries', entries: [reply] });
   assert.equal(await page.locator('body.wide').count(), 0, 'reading width survives a reopened panel');
   assert.ok(await width() < 800);
-  await page.click('#optionsButton'); await page.click('[data-display="wide"]');
+  await openOptionsSection(page, 'display'); await page.click('[data-display="wide"]');
   assert.ok(await width() > 1200, 'full width can be restored');
   await page.setViewportSize(viewport);
   await send(page, { type: 'entries', entries: [] });
@@ -865,13 +1024,43 @@ const browser = await chromium.launch({ executablePath: (process.env.JARVIS_CHRO
 await mkdir('.tmp/ui', { recursive: true });
 try {
   for (const app of ['vscode', 'desktop'] as const) for (const theme of ['dark', 'light'] as const) {
-    if (process.argv.includes('--remote') && app !== 'desktop') continue;
+    if ((process.argv.includes('--remote') || process.argv.includes('--desktop-only')) && app !== 'desktop') continue;
     const page = await browser.newPage({ viewport: { width: 380, height: 760 }, deviceScaleFactor: 2 });
     const errors: string[] = [];
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await open(page, theme, app);
     assert.deepEqual((await posted(page))[0], { type: 'ready' });
+    if (process.argv.includes('--away')) {
+      await awayChecks(page, app, theme); assert.deepEqual(errors, []);
+      console.log('PASS Away UI ' + app + ', ' + theme + ': gates, work, routines, summaries, keyboard and narrow layout');
+      await page.close(); continue;
+    }
+    if (process.argv.includes('--mcp')) {
+      await mcpChecks(page); assert.deepEqual(errors, []);
+      console.log('PASS MCP UI '+app+', '+theme+': inventory, confirmations and ephemeral auth callbacks');
+      await page.close(); continue;
+    }
+    if (process.argv.includes('--preview')) {
+      await browserPreviewChecks(page); assert.deepEqual(errors, []);
+      console.log('PASS preview UI '+app+', '+theme+': open/close routing and host status');
+      await page.close(); continue;
+    }
+    if (process.argv.includes('--checkpoints')) {
+      await checkpointChecks(page); assert.deepEqual(errors, []);
+      console.log('PASS checkpoints '+app+', '+theme+': review, selective confirmation and overlap guard');
+      await page.close(); continue;
+    }
+    if (process.argv.includes('--links')) {
+      await fileLinkChecks(page); assert.deepEqual(errors, []);
+      console.log(`PASS links ${app}, ${theme}: inline paths, explicit links, keyboard routing and code safety`);
+      await page.close(); continue;
+    }
+    if (process.argv.includes('--appearance')) {
+      await appearanceChecks(page,app,theme); assert.deepEqual(errors,[]);
+      console.log(`PASS appearance ${app}, ${theme}: categories, palettes, persistence and host restoration`);
+      await page.close();continue;
+    }
     if (process.argv.includes('--pinned')) {
       await pinnedMessageChecks(page, app, theme); assert.deepEqual(errors, []);
       console.log(`PASS last-sent ${app}, ${theme}: reserved row, navigation, streaming and resizing`);
@@ -908,6 +1097,8 @@ try {
       console.log(`PASS  ${app}, ${theme}: motion and reduced motion verified`);
       await page.close(); continue;
     }
+
+    await appearanceChecks(page,app,theme);
 
     // First run: empty state.
     await cacheChecks(page, app, theme);
@@ -1068,14 +1259,11 @@ try {
     assert.equal(await page.isVisible('.thinkingText'), true);
     assert.match((await page.textContent('.thinkingText'))!, /verify the totals/);
     await page.click('.thinkingHead');
-    await page.click('#optionsButton');
-    await page.click('[data-display="thinking"]');
+    await openOptionsSection(page, 'display'); await page.click('[data-display="thinking"]');
     assert.equal(await page.isVisible('.thinkingText'), true);
-    await page.click('#optionsButton');
-    await page.click('[data-display="compact"]');
+    await openOptionsSection(page, 'display'); await page.click('[data-display="compact"]');
     assert.equal(await page.locator('body.compact').count(), 1);
-    await page.click('#optionsButton');
-    await page.click('[data-display="follow"]');
+    await openOptionsSection(page, 'display'); await page.click('[data-display="follow"]');
     assert.deepEqual(await page.evaluate('JSON.parse(localStorage.getItem("testView")).display'), { thinking: true, compact: true, follow: false, wide: true, finalOnly: false });
     assert.equal(await page.locator('.codeFrameHeader .codeCopy').count(), 1, 'code controls stay outside the horizontal scroller');
     assert.equal(await page.locator('.codeFrame pre').getAttribute('tabindex'), '0', 'code is keyboard-scrollable');
@@ -1090,7 +1278,7 @@ try {
     await page.click('.codeCopy');
     assert.deepEqual((await posted(page)).at(-1), { type: 'copy', text: 'const total = Math.round(subtotal) * (1 + tax);' });
     // Restore display defaults for the remaining scenarios.
-    for (const option of ['thinking', 'compact', 'follow']) { await page.click('#optionsButton'); await page.click(`[data-display="${option}"]`); }
+    for (const option of ['thinking', 'compact', 'follow']) { await openOptionsSection(page, 'display'); await page.click(`[data-display="${option}"]`); }
 
     // Streaming reply, tool output expansion, finished turn.
     await send(page, { type: 'entry', entry: { kind: 'ask', id: 'k1', state: 'answered', ask: conversation[5]!.kind === 'ask' ? conversation[5]!.ask : { kind: 'plan', plan: '' }, answer: { kind: 'permission', decision: 'allow' } } });
@@ -1160,6 +1348,10 @@ try {
 
     await multipleAttachments(page);
     await queueEditorChecks(page, app, theme);
+    await checkpointChecks(page);
+    await browserPreviewChecks(page);
+    await mcpChecks(page);
+    await awayChecks(page, app, theme);
     await fileLinkChecks(page);
     await connectionsChecks(page, app, theme);
     await replyWidthChecks(page, app, theme);
@@ -1352,6 +1544,8 @@ try {
     // More options holds the secondary controls; it opens from the keyboard with focus on its first item.
     await page.focus('#optionsButton'); await page.keyboard.press('Enter');
     assert.equal(await page.isVisible('#optionsMenu'), true);
+    assert.equal(await page.evaluate('document.activeElement.id'), 'optionsChat');
+    await page.keyboard.press('ArrowDown');
     assert.equal(await page.evaluate('document.activeElement.id'), 'skillsButton');
     await page.keyboard.press('ArrowDown');
     assert.equal(await page.evaluate('document.activeElement.id'), 'effortButton');
@@ -1359,11 +1553,11 @@ try {
     await page.keyboard.press('Escape');
     assert.equal(await page.isVisible('#optionsMenu'), false);
     assert.equal(await page.evaluate('document.activeElement.id'), 'optionsButton', 'focus returns to the trigger');
-    await page.click('#optionsButton'); await page.click('#autoSend');
+    await openOptionsSection(page, 'voice'); await page.click('#autoSend');
     assert.deepEqual((await posted(page)).at(-1), { type: 'autoSend', value: false });
-    await page.click('#optionsButton'); await page.click('#mute');
+    await openOptionsSection(page, 'voice'); await page.click('#mute');
     assert.equal(await page.getAttribute('#mute', 'aria-checked'), 'true');
-    await page.click('#optionsButton'); await page.click('#mute');
+    await openOptionsSection(page, 'voice'); await page.click('#mute');
     assert.equal(await page.getAttribute('#mute', 'aria-checked'), 'false');
 
     // Plan approval and a question.
@@ -1440,7 +1634,7 @@ try {
 
     // Preferences and unsent draft survive a view reload in both hosts.
     await page.fill('#input', 'Unsent draft');
-    await page.click('#optionsButton'); await page.click('[data-display="compact"]');
+    await openOptionsSection(page, 'display'); await page.click('[data-display="compact"]');
     await page.reload();
     await send(page, { type: 'view', state: state() });
     assert.equal(await page.inputValue('#input'), 'Unsent draft');

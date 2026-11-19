@@ -1,3 +1,4 @@
+import { nativePowerProbe, powerReadiness } from '../power-readiness.js';
 import * as vscode from 'vscode';
 import { createHash } from 'node:crypto';
 import { basename, join } from 'node:path';
@@ -39,7 +40,12 @@ export class ExtensionTelegram {
     this.replies = new RemoteReplies(() => new Speaker(new NaturalVoice(base.storage, base.resource('voice-worker.py')), new SystemSpeech(base.resource('speak.py')),
       () => settings.get<ReplyVoice>('replyVoice', 'natural'), true, () => settings.get('kokoroVoice', 'af_heart')),
       (wav, signal) => encodeVoice(wav, base.storage, base.resource('encode-voice.py'), signal), () => settings.get('speechLanguage', ''));
-    this.connection = new TelegramConnection({ settings, secrets: context.secrets, state, userData: base.storage, speech: this.speech, replies: this.replies,
+    this.connection = new TelegramConnection({
+      awayHost: { label: vscode.env.remoteName ? 'VS Code remote host' : 'VS Code',
+        inspect: () => powerReadiness(nativePowerProbe({ remote: base.remote, desktop: false, inhibited: false })),
+        lifecycle: () => ({ id: 'lifecycle', label: 'VS Code window', level: 'warning', detail: 'Keep this VS Code window and its extension host running. Hiding Jarvis is fine; closing the window stops phone work.' }) },
+      awayChanged: away => this.post({ type: 'awayStatus', away }),
+      settings, secrets: context.secrets, state, userData: base.storage, speech: this.speech, replies: this.replies,
       changed: () => this.publish(),
       openRepository: async path => {
         if (workspace.busy || workspace.queued) throw new Error('Stop active requests and clear the queue before switching repository.');
@@ -79,6 +85,10 @@ export class ExtensionTelegram {
     const message = parsed.data; const remote = this.connection.control;
     try {
       switch (message.type) {
+        case 'away':
+          if (!vscode.workspace.isTrusted) throw new Error('Trust this workspace before using Away mode.');
+          this.post({ type: 'awayForm', away: await remote.awayAction(message.action, message.reviewed ?? false) });
+          return;
         case 'saveRemoteToken': await remote.saveToken(message.key); if (message.key) await this.connect(this.workspace.activeChatId); break;
         case 'remotePair': await remote.pair(); break;
         case 'remoteUnpair': await this.connection.unpair(); break;
@@ -89,7 +99,7 @@ export class ExtensionTelegram {
         default: return;
       }
       await this.show(); this.publish();
-    } catch (error) { this.failed(error); await this.show(); }
+    } catch (error) { this.failed(error); if (message.type === 'away') this.post({ type: 'awayForm', away: remote.away.snapshot() }); else await this.show(); }
   }
   dispose() { for (const sub of this.subscriptions) sub.dispose(); this.connection.dispose(); this.speech.dispose(); this.replies.dispose(); }
 }

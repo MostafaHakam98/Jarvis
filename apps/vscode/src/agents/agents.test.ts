@@ -771,3 +771,42 @@ test('older Claude CLIs fall back to status/results without repeating a started 
   assert.equal(run.events.filter(event => event.type === 'done').length, 1);
   assert.ok(run.events.some(event => event.type === 'status' && /version/.test(event.text)));
 });
+
+test('Codex MCP elicitation reaches the questions UI and returns structured answers to the native server',async()=>{
+  const fake=fakeCodex((method,_params,server)=>{
+    if(method==='thread/start')return{thread:{id:'MCP'},model:'m'};
+    if(method==='model/list')return{data:[]};
+    if(method==='turn/start'){
+      setTimeout(()=>server.send({method:'mcpServer/elicitation/request',id:901,params:{threadId:'MCP',turnId:'U',serverName:'docs',mode:'form',message:'Choose city',requestedSchema:{type:'object',required:['city'],properties:{city:{type:'string'}}}}}),5);
+      return{turn:{id:'U'}};
+    }
+    return{};
+  });
+  const agent=new CodexAgent(()=>process.execPath,()=>'',()=>fake.child);
+  const output=hooks([{kind:'questions',answers:['Cairo']}]);const abort=new AbortController();
+  const run=agent.run({text:'Use the tool',mode:'ask',cwd:'/fixture'},output.hooks,abort.signal);
+  try{
+    for(let i=0;!fake.received.some(message=>message.id===901)&&i<100;i++)await new Promise(resolve=>setTimeout(resolve,5));
+    assert.deepEqual(fake.received.find(message=>message.id===901)?.result,{action:'accept',content:{city:'Cairo'},_meta:null});
+    assert.equal(output.asks[0]?.kind,'questions');
+    fake.server.send({method:'turn/completed',params:{threadId:'MCP',turn:{id:'U',status:'completed'}}});await run;
+  }finally{abort.abort();agent.dispose();await run.catch(()=>{});}
+});
+
+test('Claude inline-style completions disable tools, settings and persistent sessions', async () => {
+  const sdk: ClaudeSdk = {
+    async *query(input) {
+      assert.deepEqual(input.options.tools, []);
+      assert.deepEqual(input.options.settingSources, []);
+      assert.equal(input.options.persistSession, false);
+      assert.equal(input.options.maxTurns, 1);
+      assert.equal(input.options.model, 'explicit-model');
+      yield { type: 'result', subtype: 'success', is_error: false, result: 'return value;', duration_ms: 1 } as unknown as SDKMessage;
+    },
+    async listSessions() { return []; }, async getSessionMessages() { return []; },
+  };
+  const agent = new ClaudeAgent(() => process.execPath, () => '', async () => sdk);
+  try {
+    assert.equal(await agent.complete({ instructions: 'Insert only', prompt: 'context', cwd: '/tmp', model: 'explicit-model' }, new AbortController().signal), 'return value;');
+  } finally { agent.dispose(); }
+});

@@ -1,6 +1,6 @@
 {
   "name": "jarvis",
-  "version": "0.9.5",
+  "version": "0.11.1",
   "private": true,
   "license": "UNLICENSED",
   "workspaces": [
@@ -28,20 +28,26 @@
     "verify:ci": "node scripts/ci-check.mjs",
     "prepare:dependencies": "node scripts/patch-packaging-globs.mjs",
     "postinstall": "npm run prepare:dependencies",
-    "test:windows-setup": "node scripts/windows-setup-test.mjs"
+    "test:windows-setup": "node scripts/windows-setup-test.mjs",
+    "executor": "npm run build && node apps/executor/dist/main.cjs",
+    "package:executor": "npm run build && node scripts/package-executor.mjs",
+    "test:executor": "npm run package:executor && node scripts/executor-test.mjs",
+    "test:browser-preview": "npm run build && node --import tsx scripts/browser-preview-test.ts"
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.308"
+    "@anthropic-ai/claude-agent-sdk": "0.3.308",
+    "playwright-core": "1.64.1",
+    "proper-lockfile": "^4.1.2"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "@types/proper-lockfile": "^4.1.4",
     "@types/vscode": "^1.95.0",
     "@vscode/vsce": "^4.0.0",
+    "electron-builder": "26.18.0",
     "esbuild": "^0.25.0",
-    "playwright-core": "^1.64.1",
     "tsx": "^4.20.0",
-    "typescript": "^5.9.0",
-    "electron-builder": "26.18.0"
+    "typescript": "^5.9.0"
   },
   "overrides": {
     "minimatch@>=7 <11.0.1": "^11.0.9"

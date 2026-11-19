@@ -137,7 +137,8 @@ export class Chat {
 
   constructor(private readonly agents: Record<AgentId, Agent>, private readonly cwd: string, private readonly memory: ChatMemory,
     private readonly publish: (patch: ChatPatch) => void, private agent: AgentId = 'claude', private mode: Mode = 'ask',
-    private readonly refiner?: Refiner, private readonly workspace = '', private readonly execution?: () => RunOptions) {}
+    private readonly refiner?: Refiner, private readonly workspace = '', private readonly execution?: () => RunOptions,
+    private readonly beforeTurn?: (text: string) => Promise<{ finish(): Promise<void>; notice?: string } | undefined>) {}
 
   get state(): ChatState {
     return { earlierMessages: this.earlier.length, agent: this.agent, mode: this.mode, busy: this.busy, ...(this.status ? { status: this.status } : {}), ...(this.enhancing ? { enhancing: true } : {}),
@@ -379,6 +380,8 @@ export class Chat {
     let sent: string | undefined;
     let progressed = false;
     const workers = new Set<string>();
+    let checkpoint: { finish(): Promise<void>; notice?: string } | undefined;
+    let executionWork: Promise<void> | undefined; let executionSettled = false;
     try {
       await untilAborted(agent.check(), abort.signal);
       abort.signal.throwIfAborted();
@@ -394,8 +397,11 @@ export class Chat {
       const continuationNote = continuation && !/^[/!$]/.test(request.trimStart()) ? 'Continue the in-progress task using the work already done, applying this user update:' : '';
       const prompt = [this.handoff?.text, continuationNote, request, ...attachments.map(item => item.content)].filter(Boolean).join('\n\n');
       const images = attachments.flatMap(item => item.image ? [item.image] : []);
+      try { checkpoint = await this.beforeTurn?.(text); if (checkpoint?.notice) this.notice(checkpoint.notice, 'info'); }
+      catch (error) { item.request = request; if (!item.forced) this.queue.unshift(item); throw error; }
+      abort.signal.throwIfAborted();
       this.activeRun = { abort, mode, options };
-      await untilAborted(agent.run({ ...options, text: prompt, mode, cwd: this.cwd, ...(images.length ? { images } : {}), ...(voice ? { voice } : {}), ...(this.conversation ? { conversationId: this.conversation.id } : {}) }, {
+      executionWork = agent.run({ ...options, text: prompt, mode, cwd: this.cwd, ...(images.length ? { images } : {}), ...(voice ? { voice } : {}), ...(this.conversation ? { conversationId: this.conversation.id } : {}) }, {
         emit: event => {
           if (abort.signal.aborted) return;
           if (event.type === 'worker') workers.add(`worker:${event.id}`);
@@ -403,7 +409,9 @@ export class Chat {
           this.apply(event, first);
         },
         ask: (ask, signal) => this.ask(ask, signal),
-      }, abort.signal), abort.signal);
+      }, abort.signal);
+      void executionWork.then(() => { executionSettled = true; }, () => { executionSettled = true; });
+      await untilAborted(executionWork, abort.signal);
       outcome = 'completed';
     } catch (error) {
       this.queuePaused = true;
@@ -417,6 +425,14 @@ export class Chat {
         this.queue.unshift(item); this.waitForLimit(error);
       } else this.notice(error instanceof ActionFailure ? error.message : `Something went wrong: ${error instanceof Error ? error.message : String(error)}`, 'error');
     } finally {
+      try {
+        if (checkpoint && executionWork && !executionSettled) {
+          // Stop returns promptly, but the lease remains until the provider actually winds down.
+          const pending = checkpoint;
+          void executionWork.catch(() => {}).then(() => pending.finish()).catch(error => this.notice(`Checkpoint unavailable: ${String(error)}`, 'error'));
+        } else await checkpoint?.finish();
+      }
+      catch (error) { this.notice(`Checkpoint could not be completed: ${error instanceof Error ? error.message : String(error)}. Restoration is unavailable for this task.`, 'error'); }
       for (const entry of this.entries) if (entry.kind === 'worker' && entry.status === 'running' && workers.has(entry.id)) {
         this.replace({ ...entry, status: 'unknown', result: entry.result || 'The provider did not report completion before this run ended. Live updates are no longer available.' });
       }

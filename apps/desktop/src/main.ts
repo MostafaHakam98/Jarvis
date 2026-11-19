@@ -1,4 +1,5 @@
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerSaveBlocker, protocol, session, shell, Tray } from 'electron';
+import { nativePowerProbe, powerReadiness } from '../../vscode/src/power-readiness.js';
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, powerSaveBlocker, protocol, session, shell, Tray } from 'electron';
 import { spawn } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
 import { delimiter, join, resolve } from 'node:path';
@@ -140,7 +141,12 @@ function start() {
     new SystemSpeech(join(dist, 'resources', 'speak.py')), () => settings.get<ReplyVoice>('replyVoice', 'natural'), true,
     () => settings.get('kokoroVoice', 'af_heart')),
     (wav, signal) => encodeVoice(wav, storage, join(dist, 'resources', 'encode-voice.py'), signal), () => settings.get('speechLanguage', ''));
-  const connection = new TelegramConnection({ settings, secrets, state, userData, speech: remoteSpeech, replies: remoteReplies,
+  const connection = new TelegramConnection({
+    awayHost: { label: 'Jarvis desktop', keepAwake: enabled => background.setAway(enabled),
+      inspect: () => powerReadiness(nativePowerProbe({ remote: false, desktop: true, inhibited: background.keepingAwake, onBattery: powerMonitor.isOnBatteryPower() })),
+      lifecycle: () => ({ id: 'lifecycle', label: 'Background host', level: tray ? 'ok' : 'warning', detail: tray ? 'Telegram keeps the window in the tray when closed. Quit still stops all work.' : 'No tray is available. Keep this window open; closing it stops work.' }) },
+    awayChanged: away => { if (!win.isDestroyed()) win.webContents.send('jarvis', { type: 'awayStatus', away }); },
+    settings, secrets, state, userData, speech: remoteSpeech, replies: remoteReplies,
     openRepository: path => { if (panel?.busy || panel?.queued) throw new Error('Stop the current request and clear queued work before switching repository.'); open(path); },
     routineSession: (task, path) => {
       const folderState = (state.data.folders[path] ??= {});
@@ -219,7 +225,7 @@ function start() {
     if (path) { state.data.global.lastFolder = path; void state.save(); }
     win.setTitle(path ? `Jarvis · ${path}` : 'Jarvis');
     const platform = desktopPlatform({ window: win, folder: path, storage, resources: join(dist, 'resources'), settings, state, secrets, openFolder: chooseFolder,
-      remote: { sheet: () => remote.sheet(), saveToken: async token => { await remote.saveToken(token); if (token && panel) await connection.connect(panel.activeChatId); }, pair: () => remote.pair(), unpair: () => connection.unpair(), connect: async paneId => { if (!panel) throw new Error('Open a chat first.'); await connection.connect(paneId ?? panel.activeChatId); if (!remote.bridge.pairing) win.webContents.send('jarvis', { type: 'connectionsForm', remote: await remote.sheet() }); }, disconnect: () => connection.disconnect(),
+      remote: { away: (action, reviewed) => remote.awayAction(action, reviewed), sheet: () => remote.sheet(), saveToken: async token => { await remote.saveToken(token); if (token && panel) await connection.connect(panel.activeChatId); }, pair: () => remote.pair(), unpair: () => connection.unpair(), connect: async paneId => { if (!panel) throw new Error('Open a chat first.'); await connection.connect(paneId ?? panel.activeChatId); if (!remote.bridge.pairing) win.webContents.send('jarvis', { type: 'connectionsForm', remote: await remote.sheet() }); }, disconnect: () => connection.disconnect(),
         allowFolder: () => remote.allowCurrentFolder(), revokeFolder: name => remote.revokeRepository(name) } });
     const workspace = new ChatWorkspace(platform, message => {
       if (win.isDestroyed()) return;

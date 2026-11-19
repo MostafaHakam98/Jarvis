@@ -2,7 +2,7 @@
   "name": "saycraft-vscode",
   "displayName": "Jarvis",
   "description": "Talk to Claude Code, Codex or Gemini from a side panel. Speak or type; Jarvis turns it into an optimized prompt, then you watch the work and approve changes, all inside VS Code.",
-  "version": "0.9.5",
+  "version": "0.11.1",
   "publisher": "saycraft-local",
   "private": true,
   "type": "module",
@@ -87,6 +87,10 @@
       {
         "command": "jarvis.connections",
         "title": "Jarvis: Connections"
+      },
+      {
+        "command": "jarvis.triggerInlineCompletion",
+        "title": "Jarvis: Suggest code at cursor"
       }
     ],
     "keybindings": [
@@ -371,6 +375,42 @@
           "default": false,
           "scope": "window",
           "description": "Desktop phone remote switch. In VS Code, use Connect Telegram to select the chat and enable its connection."
+        },
+        "jarvis.checkpointsEnabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Capture bounded code checkpoints before tasks in Git repositories. Source/configuration files are prioritized within 2,000 captured files and 10 MB. Larger repositories continue with a visible limited-coverage notice and excluded-file list. Ignored files, credentials, symlinks and files over 1 MB remain excluded. Review in More options > This chat > Code checkpoints."
+        },
+        "jarvis.browserPath": {
+          "type": "string",
+          "default": "",
+          "scope": "application",
+          "description": "Path to Chrome/Chromium for isolated local-development previews. Empty finds an installed Chrome/Chromium browser. No browser profile or automatic download is used."
+        },
+        "jarvis.inlineCompletionMode": {
+          "type": "string",
+          "enum": [
+            "off",
+            "manual",
+            "automatic"
+          ],
+          "default": "off",
+          "scope": "application",
+          "description": "VS Code only. Optional inline code suggestions using a separate tool-free Claude CLI request and its account quota. Manual uses Jarvis: Suggest code at cursor. Automatic waits for a pause; accept with Tab."
+        },
+        "jarvis.inlineCompletionModel": {
+          "type": "string",
+          "default": "",
+          "scope": "application",
+          "description": "VS Code inline suggestions: Claude model ID, or empty for the Claude CLI default. Independent of chat and prompt enhancement."
+        },
+        "jarvis.inlineCompletionDebounceMs": {
+          "type": "number",
+          "default": 750,
+          "minimum": 250,
+          "maximum": 3000,
+          "scope": "application",
+          "description": "Pause before automatic VS Code suggestions, in milliseconds. At most one automatic request starts every three seconds."
         }
       }
     }

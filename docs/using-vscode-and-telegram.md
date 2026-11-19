@@ -8,7 +8,7 @@ Build and install the extension from the Saycraft checkout:
 
 ```bash
 npm run package:extension
-code --install-extension apps/vscode/jarvis-0.9.5.vsix --force
+code --install-extension apps/vscode/jarvis-0.11.1.vsix --force
 ```
 
 Run **Developer: Reload Window** after installing. Open your real repository with **File > Open Folder**, then open Jarvis. The commands **Jarvis: Connect this chat to Telegram** and **Jarvis: Connections** are also in the command palette. Telegram requires a trusted, file-backed workspace. In a remote VS Code workspace, the connection and agents run on that remote machine, which has its own credentials and local owner.
@@ -89,3 +89,11 @@ Schedules and pending reports persist within their host/profile. Transferring th
 ## Other connections
 
 The shared session-connection interface and channel adapter contract separate host/session selection from messaging transport. A future WhatsApp or Jarvis app integration can use this entry point. Those providers are not implemented or offered as working connections yet.
+
+## Away mode (0.11.0 source)
+
+Away requires 0.11.0 or newer. Version 0.11.1 is now installed in both hosts; reload VS Code or restart desktop when idle to activate the update. Copy queued text before restarting because queues are in memory. Click **Away** beside Telegram, resolve blocked checks and review warnings. Start it before leaving, then use **/away** on mobile data to inspect the host. Desktop Away holds its sleep blocker between jobs; VS Code reports its sleep/window limitations and requires the window to stay running. No existing routine needs to be recreated.
+
+**/away summary** reports running work, pending approvals, routines and recent completions. Changes are sent automatically while Away is on; unchanged summaries are suppressed. **/away off** ends oversight and releases the desktop Away blocker without canceling work. The current session's recent outcomes are kept in memory; existing chat history and routine report persistence are separate. Explicit disconnect, project changes and host shutdown end Away. Closing the laptop lid or manually suspending can still stop work.
+
+User confirmed Telegram text delivery on 19 November 2026. This does not mark the separate voice, timed routine, Windows or remote CI acceptance checks complete.

@@ -1,3 +1,4 @@
+import { registerInlineCompletion } from './inline-vscode.js';
 import * as vscode from 'vscode';
 import { ExtensionTelegram } from './connections/vscode.js';
 import { ChatWorkspace } from './workspace.js';
@@ -145,6 +146,7 @@ function vscodePlatform(context: vscode.ExtensionContext, view: vscode.WebviewVi
 export async function activate(context: vscode.ExtensionContext): Promise<{ panel(): ChatWorkspace | undefined; phone(): ExtensionTelegram | undefined }> {
   try { await migrateSettings(context); }
   catch (error) { console.warn('Jarvis could not migrate legacy settings:', error); }
+  registerInlineCompletion(context);
   let panel: ChatWorkspace | undefined;
   let telegram: ExtensionTelegram | undefined;
   let sourceEditor = vscode.window.activeTextEditor;

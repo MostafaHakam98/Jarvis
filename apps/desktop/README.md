@@ -219,3 +219,23 @@ Create an hourly check with `/routine create repo-watch 1h my-project -- Check r
 `/routine help` lists create, list/show, pause/resume, run once, stop/remove, agent/mode, interval and task-edit controls. Pause affects future runs; Stop also cancels the active run. A local repository check does not fetch remote commits unless the saved task explicitly requests it. Use **Start Jarvis at login** to start this profile hidden in the tray after signing in. It does not wake the laptop or prevent idle suspend between runs.
 
 See [Work in VS Code, then continue through Telegram](../../docs/using-vscode-and-telegram.md) for the real-project setup and [live acceptance checks](../../docs/testing-telegram-remote.md). The VS Code extension also includes the bridge. Click **Connect Telegram** to connect the selected chat, or transfer an idle bot between hosts without pairing again. **Connections** manages first-time setup and Disconnect. Only one host polls at a time; routines remain saved in their originating host.
+
+## Checkpoints, browser context and tool connections
+
+The desktop shares code checkpoints, selected-file restore and Telegram checkpoint commands with the extension. Use **More options → This chat → Code checkpoints**; review and confirm before restoring. Coverage excludes ignored files and common credentials, and restore refuses later edits or overlapping tasks. Snapshots do not cover external services or databases.
+
+**Browser preview** in the same menu opens an isolated installed Chrome/Chromium window for a loopback development server. Select an element or attach errors/screenshots to the current chat, review the attachment and send it explicitly. Set **Preview browser** if automatic detection fails. It requires a local graphical host.
+
+**Tool connections (MCP)** is available in the same menu and through **Connections**. Provider CLIs retain configuration/credentials; Jarvis lists names/status and offers supported add/remove/authentication controls. Complete active work before modifying connections. Advanced configuration and Gemini authentication use native provider tools. VS Code inline editor suggestions are extension-only.
+
+For Telegram/routines without either window, see [always-on executor setup](../../docs/always-on-executor.md). A chosen host needs its own repository and signed-in provider CLIs; deployment and phone acceptance remain separate.
+
+## Away mode
+
+Use **Away** beside Telegram for readiness and a live work dashboard. Connect/pair Telegram to the selected project, review provider/power/sleep checks, acknowledge any warnings and choose **Start Away mode**. Jarvis requests sleep prevention while Away is on, including idle time between routines. Closing its window keeps Telegram running in the tray when a tray is available; **Quit** still stops it.
+
+Away summaries report running/queued work, pending approvals, routines and recent completions to the paired phone using short chat/routine titles and states, without full request/reply bodies. Existing phone permission limits apply. Use **/away**, **/away on**, **/away on-reviewed**, **/away off** and **/away summary** from Telegram. End Away to release its sleep demand; busy chats retain their own blocker. No OS sleep preference or task permission is changed.
+
+Keep the laptop plugged in and the lid open. Manual suspend, shutdown and losing network access still interrupt work. Readiness is a point-in-time check; account availability can change. Away does not restart automatically after quitting or migrate work to a server.
+
+Checkpoint capacity in 0.11.1 bounds protection rather than blocking the chat: source/configuration files are prioritized within 2,000 captured files and 10 MB. Larger repositories continue with an informational **limited coverage** notice. Review the excluded-file list; excluded files cannot be restored. Genuine snapshot I/O failures still pause the request. These limits do not protect external effects such as changing disks or remote systems.

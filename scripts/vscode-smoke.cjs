@@ -25,12 +25,13 @@ exports.run = async () => {
     assert.ok(commands.includes(`jarvis.${action}`), `new command ${action} registered`);
     assert.ok(commands.includes(`saycraft.${action}`), `legacy alias ${action} registered`);
   }
-  for (const action of ['connectTelegram', 'connections']) assert.ok(commands.includes(`jarvis.${action}`), `connection command ${action} registered`);
+  for (const action of ['connectTelegram', 'connections', 'triggerInlineCompletion']) assert.ok(commands.includes(`jarvis.${action}`), `connection command ${action} registered`);
   if (process.env.JARVIS_SMOKE === 'ui') {
     await wait(() => panel.openChats[0]?.ready, 15_000, 'first chat frame connects');
     await panel.receive({ type: 'createChat' });
     await wait(() => panel.openChats.length === 2 && panel.openChats.every(chat => chat.ready), 15_000, 'two independent chat frames connect');
     const config = vscode.workspace.getConfiguration('jarvis');
+    assert.equal(config.get('inlineCompletionMode'), 'off', 'inline suggestions require explicit opt-in');
     assert.equal(config.get('speechLanguage'), 'ar', 'legacy global setting migrates');
     assert.equal(config.get('refineModel'), 'saved-model', 'existing enhancement model stays intact');
     assert.equal(config.get('refinePrompts'), 'auto', 'application-only workspace entries do not block migration or override user preferences');
@@ -76,6 +77,22 @@ exports.run = async () => {
       assert.ok(outbound.some(message => message.kind === 'text' && /Done: chat "Local fixture"/.test(message.text)), 'native settings enable local-turn pings');
       assert.ok(!outbound.some(message => message.text?.includes('Private local answer')), 'local pings do not forward full answers');
       await connection.options.settings.update('remoteNotifyLocal', false);
+
+      const providers = panel.remote.providers;
+      const inspect = connection.options.awayHost.inspect;
+      panel.remote.providers = async () => [{ id: 'provider:codex', label: 'Codex login', level: 'ok', detail: 'Fixture account' }];
+      connection.options.awayHost.inspect = async () => [{ id: 'sleep', label: 'Sleep', level: 'warning', detail: 'Fixture requires manual review.' }];
+      try {
+        await phone.receive({ type: 'away', action: 'start', reviewed: true });
+        assert.equal(control.away.enabled, true, 'native Away message reaches the shared service');
+        control.turn({ type: 'finished', turn: { ...localTurn, userId: 'away-finished' }, outcome: 'done', replies: ['Do not forward this body'] });
+        await control.away.publish();
+        assert.ok(outbound.some(message => message.kind === 'text' && message.text.includes('Finished this Away session: Local fixture: done')));
+        assert.ok(!outbound.some(message => message.text?.includes('Do not forward this body')));
+        await phone.receive({ type: 'away', action: 'stop' });
+        assert.equal(control.away.enabled, false);
+      } finally { panel.remote.providers = providers; connection.options.awayHost.inspect = inspect; control.away.stop(); }
+      console.log('JARVIS-SMOKE PASS Away start/stop, warning review and paired summary routing');
 
       await phone.receive({ type: 'pane', id: panel.activeChatId, message: { type: 'remoteDisconnect' } });
       assert.equal(pollingSignal.aborted, true, 'Disconnect stops polling through the extension message path');

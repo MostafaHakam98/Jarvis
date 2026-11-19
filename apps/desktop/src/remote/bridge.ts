@@ -10,6 +10,12 @@ import type { ChannelAdapter, Choice, Inbound, Outbound, Sender } from './types.
 
 /** What the bridge needs from `ChatWorkspace.remote`. */
 export interface RemoteWorkspace {
+  providers?(ids: AgentId[]): Promise<import('../../../vscode/src/away.js').AwayCheck[]>;
+  pendingLocal?(): TurnEvent[];
+
+  checkpoints?(paneId: string): Promise<import('../../../vscode/src/checkpoints.js').CheckpointSummary[]>;
+  reviewCheckpoint?(paneId: string, id: string): Promise<import('../../../vscode/src/checkpoints.js').CheckpointReview>;
+  restoreCheckpoint?(paneId: string, id: string, paths: string[]): Promise<void>;
   chats(): RemoteChat[];
   create(title: string): string | undefined;
   send(paneId: string, text: string, request: RemoteRequest): Promise<void>;
@@ -122,6 +128,7 @@ export class RemoteBridge {
   private recent: number[] = [];
   private warned = false;
   private generation = 0;
+  private readonly restores = new Map<string, { paneId: string; id: string; paths: string[]; expiresAt: number; generation: number }>();
   private observing: Promise<void> = Promise.resolve();
   private sending: Promise<void> = Promise.resolve();
   private readonly now: () => number;
@@ -135,6 +142,7 @@ export class RemoteBridge {
   /** The workspace of the folder open on the desktop; undefined while none is. Old approvals stop working. */
   attach(workspace: RemoteWorkspace | undefined, folder: string | undefined) {
     this.generation++;
+    this.restores.clear();
     this.pendingVoice = 0;
     this.workspace = workspace; this.folder = folder;
     for (const turn of this.turns.values()) { turn.cancel?.(); turn.replyAbort.abort(); }
@@ -208,6 +216,10 @@ export class RemoteBridge {
     return false;
   }
 
+  private checkpointReport(text: string) {
+    return text.length <= 3500 ? this.say(text) : this.send({ kind: 'file', name: 'checkpoint-changes.txt', bytes: Buffer.from(text), caption: 'Full checkpoint review. Use file numbers with /restore <id> 1,2; restoration needs a separate confirmation.' });
+  }
+
   private help() {
     return [
       `Send a message${this.options.speech ? ' or a voice note' : ''} to give Jarvis a request${this.folder ? ` in ${this.folder}` : ''}. Commands:`,
@@ -218,7 +230,9 @@ export class RemoteBridge {
       '/agent [claude|codex|gemini]: inspect or change the phone chat agent',
       '/mode [ask|auto|plan]: inspect or change its mode within the desktop ceiling',
       '/folders and /open <name>: approved repositories',
+      '/away: readiness/dashboard summary; /away on, on-reviewed, off, summary',
       '/routine: create and control scheduled repository tasks',
+      '/checkpoints: list snapshots; /changes <id>: review changes; /restore <id> <file numbers>: prepare a restore',
     ].join('\n');
   }
   private async command(name: string, args: string) {
@@ -233,6 +247,39 @@ export class RemoteBridge {
     const chat = chats.find(item => item.id === current);
     const state = (item: RemoteChat) => item.waiting ? 'waiting for you' : item.busy ? 'working' : 'idle';
     switch (name) {
+      case 'checkpoints': case 'changes': case 'restore': case 'restore-confirm': {
+        const generation = this.generation;
+        if (!workspace?.checkpoints || !workspace.reviewCheckpoint || !workspace.restoreCheckpoint || !current) return this.say('Select a chat with /use first. Checkpoints require a current Jarvis build.');
+        try {
+          if (name === 'restore-confirm') {
+            const pending = this.restores.get(args); this.restores.delete(args);
+            if (!pending || pending.expiresAt < this.now() || pending.generation !== this.generation || pending.paneId !== current) return this.say('That restore confirmation expired or belongs to another chat. Review again with /changes.');
+            await workspace.restoreCheckpoint(current, pending.id, pending.paths);
+            return this.say('Restored selected files to their pre-task state. The conversation is unchanged.');
+          }
+          const items = await workspace.checkpoints(current);
+          if (generation !== this.generation || workspace !== this.workspace || current !== this.currentPane()) return;
+          if (name === 'checkpoints') return this.say(items.length ? items.map(item => `${item.id}\n${item.label}${item.complete ? '' : ' (incomplete)'}${item.limited ? ' (limited coverage)' : ''}${item.overlap ? ' (overlapping — review only)' : ''}`).join('\n\n') : 'No checkpoints yet. Checkpoints cover Git repositories with snapshots enabled.');
+          const [id, selection] = args.split(/\s+/);
+          const item = items.find(item => item.id === id);
+          if (!item) return this.say('Use an exact checkpoint ID from /checkpoints.');
+          const review = await workspace.reviewCheckpoint(current, item.id);
+          if (workspace !== this.workspace || generation !== this.generation || current !== this.currentPane()) return;
+          if (name === 'changes') return this.checkpointReport([item.label, 'Workspace changes during the task (including external edits).', ...(item.limited ? ['Limited checkpoint coverage: excluded files are not protected and cannot be restored.'] : []),
+            ...review.changes.map((change, index) => `${index + 1}. ${change.path}: ${change.kind}${change.restored ? ' (restored)' : ''}\nBefore: ${(change.before ?? '(absent or binary)').slice(0, 350)}\nAfter: ${(change.after ?? '(absent or binary)').slice(0, 350)}`),
+            `${review.skipped.length} excluded files. ${item.overlap || !item.complete ? 'Restoration is unavailable for incomplete or overlapping tasks.' : 'Use /restore <id> 1,2 to prepare restoration.'}`].join('\n\n'));
+          if (item.overlap || !item.complete) return this.say('Incomplete or overlapping checkpoints are review-only.');
+          const numbers = selection?.split(',').map(Number) ?? [];
+          const chosen = numbers.map(number => Number.isInteger(number) && number > 0 ? review.changes[number - 1] : undefined);
+          if (!chosen.length || chosen.some(change => !change || change.restored)) return this.say('Choose unrestored file numbers from /changes, for example /restore <id> 1,2.');
+          for (const [token, pending] of this.restores) if (pending.expiresAt < this.now()) this.restores.delete(token);
+          if (this.restores.size >= 5) return this.say('Too many pending restores. Wait five minutes before preparing another.');
+          const token = randomBytes(12).toString('hex');
+          const paths = [...new Set(chosen.map(change => change!.path))];
+          this.restores.set(token, { paneId: current, id: item.id, paths, expiresAt: this.now() + 300_000, generation: this.generation });
+          return this.say(`Restore these files to their pre-task state? Added files will be deleted:\n${paths.join('\n')}\n\nConfirm within five minutes: /restore-confirm ${token}`);
+        } catch (error) { return this.say(error instanceof Error ? error.message : 'Checkpoint command failed.'); }
+      }
       case 'start': case 'help': return this.say(this.help());
       case 'status': {
         if (!workspace || !this.folder) return this.say('No project folder is open on the desktop.');

@@ -1,4 +1,8 @@
+import { AwayView } from './away-view.js';
+import { McpView } from './mcp-view.js';
+import { checkpointList, checkpointReview } from './checkpoint-view.js';
 import { enhanceCodeBlocks } from './code-blocks.js';
+import { applyTheme, themeId, type ThemeId } from './themes.js';
 import { enhanceTables } from './table-columns.js';
 import { agentTree, visibleEntries } from './transcript-view.js';
 import { AGENT_IDS, AGENT_NAMES } from './agents/types.js';
@@ -16,13 +20,15 @@ import { Orb, type OrbState } from './orb.js';
 import { doing, summarize } from './activity.js';
 import { enter, exit, rows, visible } from './motion.js';
 
-type SavedView = { draft?: string; skill?: string; tableWidths?: Record<string, number[]>; display?: { thinking: boolean; compact: boolean; follow: boolean; wide?: boolean; finalOnly?: boolean } };
-declare function acquireVsCodeApi(): { postMessage(message: unknown): void; getState(): SavedView | undefined; setState(state: SavedView): void };
+type SavedView = { draft?: string; skill?: string; theme?: ThemeId; sections?: Record<string, boolean>; tableWidths?: Record<string, number[]>; display?: { thinking: boolean; compact: boolean; follow: boolean; wide?: boolean; finalOnly?: boolean } };
+declare function acquireVsCodeApi(): { postMessage(message: unknown): void; getState(): SavedView | undefined; setState(state: SavedView): void; getTheme?(): ThemeId; setTheme?(theme: ThemeId): void; onThemeChanged?(listener: (theme: ThemeId) => void): void };
 const vscode = acquireVsCodeApi();
 const saved = vscode.getState();
+let currentTheme = themeId(vscode.getTheme?.() ?? saved?.theme);
+const sections: Record<string, boolean> = { chat: true, display: false, appearance: false, voice: false, ...saved?.sections };
 const display = { thinking: false, compact: false, follow: true, wide: true, finalOnly: false, ...saved?.display };
 const tableWidths = saved?.tableWidths ?? {};
-const persist = () => vscode.setState({ draft: input.value, display, tableWidths, ...(selectedSkill ? { skill: selectedSkill } : {}) });
+const persist = () => vscode.setState({ draft: input.value, display, tableWidths, theme: currentTheme, sections, ...(selectedSkill ? { skill: selectedSkill } : {}) });
 const post = (message: ClientMessage | DesktopClientMessage) => vscode.postMessage(message);
 /** The desktop app: no editor around the view, so it brings its own folder button, picker and settings. */
 const desktop = document.body.dataset.app === 'desktop';
@@ -39,6 +45,20 @@ const sendButton = $<HTMLButtonElement>('send'); const mic = $<HTMLButtonElement
 const statusLine = $('status'); const statusText = $('statusText');
 const toast = $('toast');
 const menus = { attach: $('attachMenu'), mode: $('modeMenu'), refine: $('refineMenu'), options: $('optionsMenu') };
+const paintTheme = (theme: ThemeId) => {
+  currentTheme = theme; applyTheme(document, theme);
+  menus.options.querySelectorAll<HTMLElement>('[data-theme]').forEach(button => button.setAttribute('aria-checked', String(button.dataset.theme === theme)));
+};
+paintTheme(currentTheme); vscode.onThemeChanged?.(paintTheme);
+menus.options.querySelectorAll<HTMLButtonElement>('[data-theme]').forEach(button => button.addEventListener('click', () => {
+  const theme = themeId(button.dataset.theme); paintTheme(theme); vscode.setTheme?.(theme); persist();
+}));
+menus.options.querySelectorAll<HTMLButtonElement>('[data-section]').forEach(button => {
+  const key = button.dataset.section!;
+  const paint = () => { const open = sections[key] === true; button.setAttribute('aria-expanded', String(open)); $(button.getAttribute('aria-controls')!).hidden = !open; };
+  paint();
+  button.addEventListener('click', event => { event.stopPropagation(); sections[key] = !sections[key]; paint(); persist(); });
+});
 
 let view: ViewState | undefined;
 let selectedSkill = saved?.skill;
@@ -311,7 +331,7 @@ function toggleMenu(menu: HTMLElement, keyboard = false) {
 }
 for (const menu of Object.values(menus)) menu.addEventListener('keydown', event => {
   if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-  const items = [...menu.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
+  const items = [...menu.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')].filter(item => item.getClientRects().length > 0);
   const at = items.indexOf(document.activeElement as HTMLButtonElement);
   event.preventDefault();
   items[(at + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
@@ -1162,6 +1182,7 @@ modal?.addEventListener('keydown', event => {
   else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
 });
 
+let awayView: AwayView | undefined;
 let accountState: AccountState | undefined;
 let accountRows: Map<AgentId, { status: HTMLElement; login: HTMLButtonElement; logout: HTMLButtonElement }> | undefined;
 let accountNotice: HTMLElement | undefined;
@@ -1385,6 +1406,26 @@ function showModelOptions(enhancer = false, focusEffort = false) {
   if (focusEffort) effort?.focus(); else model.focus();
 }
 $('skillsButton').addEventListener('click', showSkills);
+$('checkpointsButton').addEventListener('click', () => post({ type: 'checkpoints' }));
+let mcpView:McpView|undefined;
+function showMcp(){ const current=new McpView(message=>post(message),view?.chat.agent??'claude'); openSheet('Tool connections (MCP)',[current.body],()=>{current.close();if(mcpView===current)mcpView=undefined;});mcpView=current; }
+$('mcpButton').addEventListener('click',showMcp);
+let previewStatus: HTMLElement | undefined;
+let previewOpen = false;
+let previewUrl = 'http://localhost:3000';
+function showBrowserPreview() {
+  const body = element('div', 'checkpointBody');
+  body.append(element('p', '', 'Open an isolated Chrome/Chromium window for a loopback development server. Your personal browser profile is not used. Select an element or attach captured errors/screenshots from its Jarvis toolbar; context stays in this chat until you send it.'));
+  const label = element('label', '', 'Development URL');
+  const url = element('input', '') as HTMLInputElement; url.type = 'url'; url.className='previewUrlInput'; url.value = previewUrl; url.setAttribute('aria-label','Development URL'); label.append(url);
+  const open = element('button', 'secondary', 'Open preview'); open.addEventListener('click', () => post({type:'browserPreview',action:'open',url:url.value}));
+  const close = element('button', 'secondary', 'Close preview'); close.addEventListener('click', () => post({type:'browserPreview',action:'close'}));
+  previewStatus = element('p', '', previewOpen ? 'Preview open: '+previewUrl : 'Preview closed.');
+  body.append(label,open,close,previewStatus);openSheet('Browser preview',[body],()=>{previewStatus=undefined;});
+}
+$('browserPreviewButton').addEventListener('click', showBrowserPreview);
+let lastCheckpoint: string | undefined;
+$('reviewChanges').addEventListener('click', () => { if (lastCheckpoint) post({ type: 'checkpoints', id: lastCheckpoint }); });
 $('runModelButton').addEventListener('click', () => showModelOptions());
 $('enhancerModelButton').addEventListener('click', () => showModelOptions(true));
 $('effortButton').addEventListener('click', () => showModelOptions(false, true));
@@ -1580,6 +1621,7 @@ function remoteSetting(remote: RemoteSheet): HTMLElement {
 function showConnections(remote: RemoteSheet) {
   const body = element('div', 'connectionsBody');
   body.append(remoteSetting(remote), element('footer', 'connectionFuture', '<strong>More ways to connect</strong><p>WhatsApp and the Jarvis app are not available yet.</p>'));
+  const tools=element('button','secondary','Agent tool connections (MCP)');tools.addEventListener('click',showMcp);body.append(tools);
   openSheet('Connections', [body], () => {});
 }
 
@@ -1594,6 +1636,10 @@ if (desktop) {
 window.addEventListener('message', (event: MessageEvent<HostMessage>) => {
   const message = event.data;
   switch (message.type) {
+    case 'mcpList': mcpView?.result(message.agent,message.servers,message.error); break;
+    case 'mcpAuth': mcpView?.authentication(message.state); break;
+    case 'browserPreviewState': previewOpen=message.open; if(message.url)previewUrl=message.url; if(previewStatus)previewStatus.textContent=message.open?'Preview open: '+message.url:'Preview closed.'; break;
+    case 'checkpointReady': lastCheckpoint = message.id; $('reviewChanges').hidden = false; break;
     case 'attaching': hostAttaching = message.active; renderView(); break;
     case 'account': accountState = message.state; paintAccounts(); renderView(); break;
     case 'view': view = message.state; renderView(); break;
@@ -1605,15 +1651,26 @@ window.addEventListener('message', (event: MessageEvent<HostMessage>) => {
       if (live && message.entry.kind === 'notice' && message.entry.tone === 'error') endLive();
       renderView(); break;
     case 'append': appendText(message.id, message.delta); break;
-    case 'toast': showToast(message.text, message.attachment); break;
+    case 'toast':
+      awayView?.failed(); showToast(message.text, message.attachment); break;
     case 'focus': input.focus(); break;
     case 'capture': capture(message.action); break;
     case 'speech': speech.receive(message.id, message.base64, message.error, message.done); break;
     case 'speaking': speech.part(message.id, message.text, message.envelope); break;
     case 'level': orb.listen(message.value); break;
     case 'history': showHistory(message); break;
+    case 'checkpointList': openSheet('Code checkpoints', [checkpointList(message.items, post)], () => {}); break;
+    case 'checkpointReview': openSheet('Review changes', [checkpointReview(message.review, post)], () => {}); break;
     case 'picker': showPicker(message); break;
     case 'settingsForm': showSettings(message); break;
+    case 'awayForm':
+      if (awayView) awayView.update(message.away, true);
+      else {
+        const current = new AwayView(message.away, post); awayView = current;
+        openSheet('Away mode', [current.body], () => { if (awayView === current) awayView = undefined; });
+      }
+      break;
+    case 'awayStatus': awayView?.update(message.away); break;
     case 'connectionsForm': showConnections(message.remote); break;
     case 'remoteSheet': {
       // Only while the settings sheet shows it; a token being typed survives the update.

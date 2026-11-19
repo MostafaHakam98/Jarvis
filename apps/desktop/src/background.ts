@@ -23,12 +23,22 @@ export interface SleepBlocker { start(): number; stop(id: number): void }
 export class Background {
   private blocker: number | undefined;
   private shown = '';
+  private away = false;
+  private disposed = false;
+  private chats: readonly ChatActivity[] = [];
+  setAway(enabled: boolean) {
+    if (this.disposed) return;
+    const before = this.away; this.away = enabled;
+    try { this.update(this.chats); } catch (error) { this.away = before; throw error; }
+  }
   constructor(private readonly sleep: SleepBlocker, private readonly show: (status: BackgroundStatus) => void) {}
 
   /** Call whenever chat activity may have changed. Does nothing when neither the status nor the need to stay awake changed. */
   update(chats: readonly ChatActivity[]) {
+    if (this.disposed) return;
     // A running turn keeps the computer awake, including while it waits for an approval: the work resumes the moment it is answered.
-    const awake = chats.some(chat => chat.busy);
+    this.chats = chats;
+    const awake = this.away || chats.some(chat => chat.busy);
     if (awake && this.blocker === undefined) this.blocker = this.sleep.start();
     else if (!awake && this.blocker !== undefined) this.release();
     const status = backgroundStatus(chats);
@@ -36,7 +46,7 @@ export class Background {
     if (key !== this.shown) { this.shown = key; this.show(status); }
   }
   get keepingAwake() { return this.blocker !== undefined; }
-  dispose() { this.release(); }
+  dispose() { this.disposed = true; this.away = false; this.chats = []; this.release(); }
   private release() { if (this.blocker !== undefined) { this.sleep.stop(this.blocker); this.blocker = undefined; } }
 }
 

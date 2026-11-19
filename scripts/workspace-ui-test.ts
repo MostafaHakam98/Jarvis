@@ -1,9 +1,12 @@
 // Production workspace + chat bundles, with a simulated host. Run after npm run build.
-import { chromium } from 'playwright-core';
+import { chromium, type Page } from 'playwright-core';
 import assert from 'node:assert/strict';
 import { mkdir, readFile } from 'node:fs/promises';
 import { renderWorkspace } from '../apps/vscode/src/view.js';
 
+async function chooseChat(page: Page, id: string) {
+  await page.click('#chatSwitch'); await page.click(`[data-chat-option="${id}"]`);
+}
 const origin = 'http://jarvis-workspace.test';
 const browser = await chromium.launch({ executablePath: process.env.JARVIS_CHROME_PATH ?? process.env.SAYCRAFT_CHROME_PATH ?? '/usr/bin/google-chrome', headless: true });
 await mkdir('.tmp/ui', { recursive: true });
@@ -60,6 +63,29 @@ try {
     await page.goto(origin);
     const first = page.frameLocator('iframe[data-chat="main"]');
     await first.locator('#input').fill('Draft for first chat');
+    const longTitle = 'Please review each branch and explain what to merge — ممكن نراجع الـ tests والتغييرات مع بعض؟ '.repeat(3);
+    for (const width of [650,320]) {
+      await page.setViewportSize({width,height:900});
+      await page.evaluate(title => (window as any).emit({type:'workspace',active:'main',split:false,chats:[{id:'main',title,busy:true,waiting:false}]}),longTitle);
+      await page.waitForFunction(title => document.getElementById('chatSwitch')!.title.endsWith(title), longTitle);
+      await page.locator('#chatSwitch').focus();await page.keyboard.press('ArrowDown');
+      const choice = page.locator('[data-chat-option="main"]');
+      assert.match(await choice.innerText(),/Please review each branch/);
+      assert.equal(await choice.locator('.chatChoiceTitle').textContent(),longTitle,'picker retains complete multilingual titles');
+      assert.equal(await choice.getAttribute('aria-selected'),'true');
+      const box = await page.locator('#chatChoices').boundingBox();
+      assert.ok(box && box.x >= 0 && box.x+box.width<=width,'picker fits the narrow viewport');
+      assert.ok(await choice.evaluate(node=>node.scrollWidth<=node.clientWidth),'long titles wrap inside the option');
+      assert.notEqual(await choice.evaluate(node=>getComputedStyle(node).color),await page.locator('#chatChoices').evaluate(node=>getComputedStyle(node).backgroundColor),'picker text remains distinct from its surface');
+      await page.evaluate(title => (window as any).emit({type:'workspace',active:'main',split:false,chats:[{id:'main',title,busy:false,waiting:true}]}),longTitle+'Updated');
+      await choice.locator('.chatChoiceStatus').filter({hasText:'Waiting for you'}).waitFor();
+      assert.equal(await page.evaluate('document.activeElement.dataset.chatOption'),'main','streamed status updates preserve keyboard focus');
+      await page.screenshot({path:`.tmp/ui/${app}-${theme}-chat-picker-${width}.png`,animations:'disabled'});
+      await page.keyboard.press('Escape');assert.equal(await page.locator('#chatChoices').isVisible(),false);
+      assert.equal(await page.evaluate('document.activeElement.id'),'chatSwitch');
+    }
+    await page.setViewportSize({width:1100,height:900});await page.evaluate(()=>(window as any).layout());
+
     await page.evaluate(() => { const host = window as any; host.emit({ type: 'workspace', active: 'main', split: false, chats: [{ id: 'main', title: 'First chat', busy: true, waiting: true }] }); });
     await page.locator('#workspaceAttention').waitFor();
     assert.equal(await page.locator('#attentionSummary').innerText(), '1 chat needs your answer');
@@ -89,6 +115,11 @@ try {
     {
       await page.click('#connectSession');
       assert.deepEqual(await page.evaluate('window.posted.at(-1)'), { type: 'connectSession', channel: 'telegram', paneId: 'main' });
+      await page.click('#awayButton');
+      assert.deepEqual(await page.evaluate('window.posted.at(-1)'), { type: 'away', action: 'status' });
+      await page.evaluate(() => (window as any).emit({ type: 'awayStatus', away: { enabled: true } }));
+      await page.waitForFunction(() => document.getElementById('awayButton')!.getAttribute('aria-pressed') === 'true');
+      await page.evaluate(() => (window as any).emit({ type: 'awayStatus', away: { enabled: false } }));
       await page.click('#connections');
       assert.deepEqual(await page.evaluate('window.posted.at(-1)'), { type: 'connections' });
       const remote = (on: boolean, connected: boolean) => page.evaluate(([on, connected]) => window.postMessage({ type: 'remoteStatus', remote: { token: 'saved', on, connected, paired: 'Mostafa', sessionId: 'main', status: connected ? 'Connected as @fixture_bot.' : 'Cannot reach Telegram; retrying.' } }, '*'), [on, connected] as const);
@@ -124,15 +155,29 @@ try {
     if (app === 'vscode') assert.ok((await first.locator('.meta').boundingBox())!.height <= 40, 'account and short usage details share one compact row');
     await page.screenshot({ path: `.tmp/ui/workspace-${app}-${theme}-650.png` });
     await page.setViewportSize({ width: 1100, height: 900 });
+    const hostColor = await page.locator('body').evaluate(node=>getComputedStyle(node).color);
+    await first.locator('#optionsButton').click();await first.locator('#optionsAppearance').click();await first.locator('[data-theme="midnight"]').click();
+    assert.equal(await page.locator('body').getAttribute('data-jarvis-theme'),'midnight','appearance also reaches the workspace toolbar');
     await page.click('#addChat');
     const second = page.frameLocator('iframe[data-chat="second"]');
     await second.locator('#input').fill('Draft for second chat');
+    assert.equal(await second.locator('body').getAttribute('data-jarvis-theme'),'midnight','new panes inherit the workspace palette');
+    assert.equal(await first.locator('body').getAttribute('data-jarvis-theme'),'midnight');
+    await page.evaluate(()=>document.documentElement.style.setProperty('--vscode-foreground','#010203'));
+    assert.equal(await second.locator('body').evaluate(node=>getComputedStyle(node).color),'rgb(229, 237, 248)','named theme stays stable while host colours change');
+    await second.locator('#optionsButton').click();await second.locator('#optionsAppearance').click();await second.locator('[data-theme="host"]').click();
+    assert.equal(await first.locator('body').getAttribute('data-jarvis-theme'),'host','theme changes reach hidden panes');
+    await first.locator('body').evaluate(node=>{ if(getComputedStyle(node).color!=='rgb(1, 2, 3)')throw new Error('Host colours were not restored'); });
+    await page.evaluate(color=>document.documentElement.style.setProperty('--vscode-foreground',color),hostColor);
+
     assert.equal(await second.locator('.cacheStat').count(), 0, 'a new pane does not inherit another chat’s cache usage');
     assert.equal(await second.locator('#attachments img').count(), 0);
     await second.locator('#runModelButton').press('Enter');
     await second.locator('#optionModel').selectOption('sonnet'); await second.locator('#saveModelOptions').click();
     await second.locator('#runModelLabel').filter({ hasText: 'Model: Sonnet' }).waitFor();
-    await page.selectOption('#chatSwitch', 'main');
+    await page.locator('#chatSwitch').focus();await page.keyboard.press('ArrowDown');await page.keyboard.press('Home');await page.keyboard.press('Enter');
+    await page.waitForFunction(()=>document.getElementById('chatSwitch')!.dataset.chat==='main');
+    await chooseChat(page, 'main');
     assert.equal(await first.locator('#input').inputValue(), 'Draft for first chat');
     assert.equal(await first.locator('#attachments img').count(), 2);
     assert.equal(await first.locator('#runModelLabel').innerText(), 'Model: CLI default');
@@ -218,7 +263,7 @@ try {
     assert.ok(await second.locator('#log').evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight <= 2), 'second chat still follows streaming');
     assert.doesNotMatch(await second.locator('#entries').innerText(), /Only main/);
     await second.locator('#input').click();
-    await page.waitForFunction(() => (document.getElementById('chatSwitch') as HTMLSelectElement).value === 'second');
+    await page.waitForFunction(() => document.getElementById('chatSwitch')!.dataset.chat === 'second');
     await second.locator('#input').press('Enter');
     await page.waitForFunction(() => (window as any).posted.some((message: any) => message.type === 'pane' && message.id === 'second' && message.message.type === 'send'));
     assert.equal(await first.locator('#input').inputValue(), 'Draft for first chat');
@@ -227,7 +272,7 @@ try {
     assert.equal(await second.locator('#runModelLabel').innerText(), 'Model: Sonnet');
     await page.screenshot({ path: `.tmp/ui/workspace-${app}-${theme}-split.png` });
     await page.click('#splitChats'); await page.setViewportSize({ width: 280, height: 760 });
-    await page.selectOption('#chatSwitch', 'main');
+    await chooseChat(page, 'main');
     assert.equal(await first.locator('#input').inputValue(), 'Draft for first chat');
     assert.equal(await second.locator('#input').isVisible(), false);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -239,11 +284,11 @@ try {
     await first.locator('#optionModel').press('Escape');
     await first.locator('#modal').waitFor({ state: 'hidden' });
     assert.equal(await first.locator('#log').evaluate(node => node.scrollTop), narrowPosition, 'opening the model picker preserves the paused transcript');
-    await page.selectOption('#chatSwitch', 'second'); await page.selectOption('#chatSwitch', 'main');
+    await chooseChat(page, 'second'); await chooseChat(page, 'main');
     assert.equal(await first.locator('#log').evaluate(node => node.scrollTop), narrowPosition, 'switching keeps the reading position');
-    await page.selectOption('#chatSwitch', 'second');
+    await chooseChat(page, 'second');
     await page.evaluate(() => (window as any).emit({ type: 'pane', id: 'main', message: { type: 'append', id: 'same-entry-id', delta: '\n\nGenerated while hidden.' } }));
-    await page.selectOption('#chatSwitch', 'main');
+    await chooseChat(page, 'main');
     await first.locator('.assistant').filter({ hasText: 'Generated while hidden.' }).waitFor();
     assert.equal(await first.locator('#log').evaluate(node => node.scrollTop), narrowPosition, 'a hidden streaming chat keeps its paused scroll position');
     await page.screenshot({ path: `.tmp/ui/workspace-${app}-${theme}-narrow-switch.png`, animations: 'disabled' });
@@ -259,7 +304,7 @@ try {
     await page.waitForFunction(() => document.getAnimations().length === 0);
     await page.click('#splitChats');
     await page.waitForFunction(() => document.getElementById('splitChats')!.getAttribute('aria-pressed') === 'false');
-    await page.selectOption('#chatSwitch', 'second');
+    await chooseChat(page, 'second');
     await page.waitForFunction(() => document.querySelector('iframe[data-chat="second"]')?.classList.contains('active'));
     assert.equal(await page.evaluate(() => document.getAnimations().length), 0, 'reduced motion keeps switching immediate');
     await page.focus('#splitChats'); await page.press('#splitChats', 'Space');
@@ -276,7 +321,13 @@ try {
     await first.locator('a').click();
     await page.waitForFunction(() => (window as any).posted.some((message: any) => message.type === 'pane' && message.id === 'main' && message.message.type === 'openExternal'));
     assert.equal(await first.locator('body').evaluate(() => location.href), 'about:srcdoc', 'links open through the host rather than navigating a chat');
+    await first.locator('#optionsButton').click();
+    if(await first.locator('#optionsAppearance').getAttribute('aria-expanded')!=='true')await first.locator('#optionsAppearance').click();
+    await first.locator('[data-theme="forest"]').click();
     await page.reload();
+    await first.locator('#input').waitFor();
+    assert.equal(await page.locator('body').getAttribute('data-jarvis-theme'),'forest','workspace appearance survives reload');
+    assert.equal(await first.locator('body').getAttribute('data-jarvis-theme'),'forest');
     assert.equal(await first.locator('#input').inputValue(), 'Draft for first chat', 'scoped drafts survive reload');
     assert.deepEqual(errors, [], `${app}, ${theme}: no workspace or iframe errors`);
     console.log(`PASS workspace ${app}, ${theme}: split, switching, images, streams, scroll, drafts and narrow panel`);

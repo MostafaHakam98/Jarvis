@@ -14,12 +14,15 @@ const desktopOnly: Record<string, Property> = {
     description: 'Shows a system notification when a chat finishes, fails or waits for your approval while the Jarvis window is not in front.' },
 
 };
+export const VSCODE_ONLY_SETTINGS = ['inlineCompletionMode', 'inlineCompletionModel', 'inlineCompletionDebounceMs'];
 export const DESKTOP_ONLY_SETTINGS = Object.keys(desktopOnly);
-/** The VS Code extension's settings are the shared list of Jarvis settings; the desktop app shows the same ones plus its own. */
+/** Reuse shared extension settings, excluding editor-only features, and add desktop-specific settings. */
 const properties: Record<string, Property> = { ...Object.fromEntries(Object.entries(extension.contributes.configuration.properties as Record<string, Property>)
+  .filter(([key]) => !VSCODE_ONLY_SETTINGS.includes(key.replace(/^jarvis\./, '')))
   .map(([key, property]) => [key.replace(/^jarvis\./, ''), property])), ...desktopOnly };
 
 const titles: Record<string, string> = {
+  checkpointsEnabled: 'Code checkpoints', browserPath: 'Preview browser',
   remoteNotifyLocal: 'Telegram updates for local chats', remoteAskReminderMinutes: 'Approval reminder (minutes)',
   startAtLogin: 'Start Jarvis at login', runInBackground: 'Keep running when closed', notifications: 'Notify when done', remoteEnabled: 'Phone remote (Telegram)', remoteModeCeiling: 'Phone requests may', remoteVoiceConfirm: 'Confirm phone voice notes', remoteVoiceReplies: 'Phone voice replies',
   geminiPath: 'Gemini CLI', geminiModel: 'Gemini model', kokoroVoice: 'Natural English voice', claudePath: 'Claude Code CLI', claudeModel: 'Claude model', codexPath: 'Codex CLI', codexModel: 'Codex model',
@@ -29,7 +32,7 @@ const titles: Record<string, string> = {
   refineWith: 'Enhance with', refineModel: 'Enhancer model', speechLanguage: 'Speech language',
 };
 /** Section order in the settings sheet: the app, agents, prompts, then voice. */
-const order = ['runInBackground', 'startAtLogin', 'notifications', 'remoteEnabled', 'remoteModeCeiling', 'remoteNotifyLocal', 'remoteAskReminderMinutes', 'remoteVoiceConfirm', 'remoteVoiceReplies', 'geminiPath', 'geminiModel', 'kokoroVoice', 'claudePath', 'claudeModel', 'codexPath', 'codexModel', 'codexProvider', 'claudeEffort', 'codexEffort', 'refineProvider', 'refinePrompts', 'refineWith', 'refineModel', 'speechProvider', 'localSpeechModel',
+const order = ['runInBackground', 'startAtLogin', 'notifications', 'checkpointsEnabled', 'browserPath', 'remoteEnabled', 'remoteModeCeiling', 'remoteNotifyLocal', 'remoteAskReminderMinutes', 'remoteVoiceConfirm', 'remoteVoiceReplies', 'geminiPath', 'geminiModel', 'kokoroVoice', 'claudePath', 'claudeModel', 'codexPath', 'codexModel', 'codexProvider', 'claudeEffort', 'codexEffort', 'refineProvider', 'refinePrompts', 'refineWith', 'refineModel', 'speechProvider', 'localSpeechModel',
   'speechLanguage', 'microphone', 'stopOnSilence', 'silenceMs', 'replyVoice', 'transcriptionModel'];
 const forDesktop = (text: string) => text.replace(/Restart VS Code/g, 'Restart Jarvis').replace(/VS Code/g, 'Jarvis');
 const capitalized = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);

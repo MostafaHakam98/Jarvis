@@ -4,6 +4,10 @@ Talk to **Claude Code**, **Codex**, or **Gemini CLI**: speak or type a request, 
 
 User guides: [VS Code extension](apps/vscode/README.md), [desktop app](apps/desktop/README.md).
 
+Installed 0.11.1 includes [code checkpoints, browser context, MCP management and opt-in editor suggestions](apps/vscode/README.md#code-checkpoints), plus an optional [always-on Telegram executor](docs/always-on-executor.md). See the [ordered implementation and verification record](docs/competitor-implementation-plan.md) for scope and remaining manual checks.
+
+Version 0.11 adds [Away mode](docs/away-mode-plan.md): host readiness, a work/approval dashboard and paired Telegram summaries. Desktop can hold its sleep blocker between jobs; VS Code reports OS sleep limitations. Version 0.11.1 also prevents large-workspace checkpoint budgets from blocking requests; partial coverage is explicitly reported. Restart desktop or reload VS Code when idle to activate the installed update.
+
 ## How it works
 
 ```

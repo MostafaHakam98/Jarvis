@@ -1,7 +1,9 @@
 import type { DesktopHostMessage, HostMessage, RemoteSheet, WorkspaceHostMessage } from './protocol.js';
 import { enter, movePane } from './motion.js';
+import { chatPicker } from './chat-picker.js';
+import { applyTheme, themeId, type ThemeId } from './themes.js';
 
-type Saved = { panes?: Record<string, unknown>; columnWeights?: Record<string, number[]>; [key: string]: unknown };
+type Saved = { panes?: Record<string, unknown>; columnWeights?: Record<string, number[]>; theme?: ThemeId; [key: string]: unknown };
 interface ViewApi { postMessage(message: unknown): void; getState(): Saved | undefined; setState(state: Saved): void }
 declare function acquireVsCodeApi(): ViewApi;
 
@@ -10,11 +12,14 @@ export async function startWorkspace() {
   const saved = api.getState() ?? {};
   const states = saved.panes ?? { main: saved };
   const columnWeights = saved.columnWeights ?? {};
-  const persist = () => api.setState({ panes: states, columnWeights });
+  let theme = themeId(saved.theme);
+  applyTheme(document, theme);
+  const themeListeners = new Map<string, (theme: ThemeId) => void>();
+  const persist = () => api.setState({ panes: states, columnWeights, theme });
   const frames = new Map<string, HTMLIFrameElement>();
   const pending = new Map<string, (HostMessage | DesktopHostMessage)[]>();
   const connected = new Set<string>();
-  const select = document.getElementById('chatSwitch') as HTMLSelectElement;
+  const picker = chatPicker(document.getElementById('chatSwitch') as HTMLButtonElement, document.getElementById('chatChoices')!, id => post({ type: 'activateChat', id }));
   const container = document.getElementById('chatPanes')!;
   const split = document.getElementById('splitChats')!;
   const close = document.getElementById('closeChat') as HTMLButtonElement;
@@ -119,6 +124,7 @@ export async function startWorkspace() {
   let timer: ReturnType<typeof setTimeout>;
   const post = (message: unknown) => api.postMessage(message);
   connectButton.addEventListener('click', () => post({ type: 'connectSession', channel: 'telegram', paneId: active }));
+  document.getElementById('awayButton')!.addEventListener('click', () => post({ type: 'away', action: 'status' }));
   document.getElementById('connections')!.addEventListener('click', () => post({ type: 'connections' }));
   const deliver = (id: string, message: HostMessage | DesktopHostMessage) => {
     const frame = frames.get(id);
@@ -133,6 +139,14 @@ export async function startWorkspace() {
     acquire(id: string) {
       return {
         getState: () => states[id],
+        getTheme: () => theme,
+        onThemeChanged(listener: (theme: ThemeId) => void) { themeListeners.set(id, listener); },
+        setTheme(value: unknown) {
+          theme = themeId(value); applyTheme(document, theme);
+          for (const frame of frames.values()) syncTheme(frame);
+          for (const listener of themeListeners.values()) listener(theme);
+          persist();
+        },
         setState(state: unknown) { states[id] = state; persist(); },
         postMessage(message: { type: string }) {
           if (!frames.has(id)) return;
@@ -154,7 +168,10 @@ export async function startWorkspace() {
     if (!body) return;
     body.classList.toggle('vscode-dark', document.body.classList.contains('vscode-dark'));
     body.classList.toggle('vscode-light', document.body.classList.contains('vscode-light'));
+    applyTheme(frame.contentDocument!, theme);
     const computed = getComputedStyle(document.body);
+    const root = frame.contentDocument!.documentElement;
+    for (const name of Array.from(root.style)) if (name.startsWith('--vscode-')) root.style.removeProperty(name);
     for (const name of Array.from(computed)) if (name.startsWith('--vscode-')) frame.contentDocument!.documentElement.style.setProperty(name, computed.getPropertyValue(name));
   }
   const themes = new MutationObserver(() => { for (const frame of frames.values()) syncTheme(frame); });
@@ -171,6 +188,13 @@ export async function startWorkspace() {
     if (message.type === 'workspaceToast') {
       notice.textContent = message.text; notice.hidden = false;
       clearTimeout(timer); timer = setTimeout(() => { notice.hidden = true; }, 6000); return;
+    }
+    if (message.type === 'awayStatus') {
+      const button = document.getElementById('awayButton')!;
+      button.setAttribute('aria-pressed', String(message.away.enabled));
+      button.classList.toggle('connected', message.away.enabled);
+      button.title = message.away.enabled ? 'Away mode is on. Open dashboard.' : 'Away mode: readiness and live work';
+      for (const id of frames.keys()) deliver(id, message); return;
     }
     if (message.type === 'remoteStatus') {
       showRemote(message.remote);
@@ -192,17 +216,8 @@ export async function startWorkspace() {
     if (summaryNode.textContent !== text) summaryNode.textContent = text;
     connectionLabel();
     const ids = new Set(message.chats.map(chat => chat.id));
-    for (const [id, frame] of frames) if (!ids.has(id)) { frame.remove(); frames.delete(id); connected.delete(id); pending.delete(id); delete states[id]; }
-    const options = new Map([...select.options].map(option => [option.value, option]));
-    for (const option of options.values()) if (!ids.has(option.value)) option.remove();
-    for (const chat of message.chats) {
-      const option = options.get(chat.id) ?? document.createElement('option'); option.value = chat.id;
-      const text = `${chat.waiting ? '● Waiting · ' : chat.busy ? '● Working · ' : ''}${chat.title}`;
-      if (option.textContent !== text) option.textContent = text;
-      if (!options.has(chat.id)) select.append(option);
-    }
-    select.value = active;
-    select.title = select.selectedOptions[0]?.textContent ?? 'Open chats';
+    for (const [id, frame] of frames) if (!ids.has(id)) { frame.remove(); frames.delete(id); connected.delete(id); pending.delete(id); themeListeners.delete(id); delete states[id]; }
+    picker.update(message.chats, active);
     document.getElementById('chatCount')!.textContent = String(message.chats.length);
     divided = message.split && message.chats.length > 1;
     split.setAttribute('aria-pressed', String(divided));
@@ -234,7 +249,6 @@ export async function startWorkspace() {
     }
     persist();
   });
-  select.addEventListener('change', () => post({ type: 'activateChat', id: select.value }));
   document.getElementById('addChat')!.addEventListener('click', () => post({ type: 'createChat' }));
   split.addEventListener('click', () => post({ type: 'chatLayout', split: split.getAttribute('aria-pressed') !== 'true' }));
   close.addEventListener('click', () => post({ type: 'closeChat', id: active }));

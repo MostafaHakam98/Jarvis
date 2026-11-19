@@ -1,3 +1,4 @@
+import { mcpElicitation } from '../mcp-elicitation.js';
 import { APP_VERSION } from '../version.js';
 import type { AgentCatalog, Effort, SteerResult } from './types.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -381,7 +382,7 @@ export class CodexAgent implements Agent {
         const answer = await hooks.ask({ kind: 'questions', questions: questions.map(item => ({ question: String(item.question), ...(item.header ? { header: String(item.header) } : {}), options: item.options ?? [], multiSelect: false })) }, signal);
         return { answers: Object.fromEntries(questions.map((item, index) => [item.id, { answers: answer.kind === 'questions' && answer.answers[index] ? [answer.answers[index]] : [] }])) };
       }
-      if (method === 'mcpServer/elicitation/request') return { action: 'decline', content: null, _meta: null };
+      if (method === 'mcpServer/elicitation/request') return mcpElicitation(params, hooks.ask, signal);
       throw new Error(`Jarvis does not support ${method}`);
     };
     server.handler = handler;

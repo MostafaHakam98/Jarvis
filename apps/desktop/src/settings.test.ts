@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DESKTOP_ONLY_SETTINGS, DesktopSettings } from './settings.js';
+import { DESKTOP_ONLY_SETTINGS, VSCODE_ONLY_SETTINGS, DesktopSettings } from './settings.js';
 import { JsonFile } from './store.js';
 import extension from '../../vscode/package.json' with { type: 'json' };
 
@@ -32,10 +32,10 @@ test('desktop settings use the extension defaults and keep only valid values', a
   assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), { silenceMs: 6000 }, 'defaults are not stored');
 });
 
-test('the settings sheet lists every extension setting with desktop wording', async () => {
+test('the settings sheet lists shared extension settings with desktop wording and omits editor-only controls', async () => {
   const fields = (await settings()).settings.fields();
   assert.deepEqual(fields.map(field => `jarvis.${field.key}`).sort(),
-    [...Object.keys(extension.contributes.configuration.properties), ...DESKTOP_ONLY_SETTINGS.map(key => `jarvis.${key}`)].sort());
+    [...Object.keys(extension.contributes.configuration.properties).filter(key => !VSCODE_ONLY_SETTINGS.includes(key.slice(7))), ...DESKTOP_ONLY_SETTINGS.map(key => `jarvis.${key}`)].sort());
   for (const key of ['claudeEffort', 'codexEffort', 'codexProvider', 'refineProvider']) assert.ok(fields.some(field => field.key === key));
   assert.ok(fields.every(field => !/VS Code/.test(field.description)));
   const model = fields.find(field => field.key === 'localSpeechModel')!;

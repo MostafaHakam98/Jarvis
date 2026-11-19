@@ -50,7 +50,7 @@ export function chatScope(base: Platform, id: string) {
   return { settings, workspaceState, globalState };
 }
 
-export type ChatPane = Pick<JarvisPanel, 'handle' | 'transcript' | 'busy' | 'queued' | 'queueRunning' | 'holdQueue' | 'archiveId' | 'session' | 'dispose' | 'observe' | 'sendRemote'> & Partial<Pick<JarvisPanel, 'remoteState'>>;
+export type ChatPane = Pick<JarvisPanel, 'handle' | 'transcript' | 'busy' | 'queued' | 'queueRunning' | 'holdQueue' | 'archiveId' | 'session' | 'dispose' | 'observe' | 'sendRemote'> & Partial<Pick<JarvisPanel, 'remoteState' | 'listCheckpoints' | 'reviewCheckpoint' | 'restoreCheckpoint' | 'providerReadiness'>>;
 /** A chat as the desktop's remote control sees it. */
 export interface RemoteChat { id: string; title: string; busy: boolean; waiting: boolean; queued: number; agent?: AgentId; mode?: import('./agents/types.js').Mode }
 type RemoteCommand = Extract<ClientMessage, { type: 'answer' | 'stop' | 'newConversation' | 'agent' | 'mode' }>;
@@ -92,7 +92,8 @@ export class ChatWorkspace {
       platform.onMessage(dispatch);
       pane.receive = raw => platform.receive!(raw);
     }
-    const scoped: Platform = { ...platform, onMessage: listener => { listeners.add(listener); return { dispose: () => listeners.delete(listener) }; } };
+    const scoped: Platform = { ...platform, canRestoreCheckpoint: () => !this.busy && !this.queued,
+      onMessage: listener => { listeners.add(listener); return { dispose: () => listeners.delete(listener) }; } };
     pane.panel = this.createPanel(scoped, () => this.activity(), (agent, sessionId) => {
       const other = [...this.panes.values()].find(item => item !== pane && item.panel?.session?.id === sessionId && item.panel?.session?.agent === agent);
       if (!other) return true;
@@ -109,6 +110,24 @@ export class ChatWorkspace {
   }
   /** Typed access for the desktop's remote control. It goes through the same pane paths the view uses, and never activates a pane. */
   readonly remote = {
+    providers: async (ids: AgentId[]) => Promise.all(ids.map(async id => {
+      const panel = this.current.panel;
+      return panel?.providerReadiness ? panel.providerReadiness(id)
+        : { id: 'provider:' + id, label: id + ' login', level: 'warning' as const, detail: 'Provider account status is unavailable in this host.' };
+    })),
+    pendingLocal: (): import('../../desktop/src/turns.js').TurnEvent[] => {
+      const events: import('../../desktop/src/turns.js').TurnEvent[] = [];
+      for (const pane of this.panes.values()) {
+        if (!pane.panel?.busy) continue;
+        const transcript = pane.panel.transcript;
+        const user = [...transcript].reverse().find(entry => entry.kind === 'user' && !entry.history);
+        if (!user || user.kind !== 'user' || user.via) continue;
+        const turn = { paneId: pane.id, userId: user.id, title: pane.title, text: '', startedAt: Date.now() };
+        events.push({ type: 'started', turn });
+        for (const entry of transcript) if (entry.kind === 'ask' && entry.state === 'pending') events.push({ type: 'ask', turn, id: entry.id, ask: entry.ask });
+      }
+      return events;
+    },
     chats: (): RemoteChat[] => [...this.panes.values()].map(pane => {
       const state = pane.panel?.remoteState ?? pane.view?.chat;
       return { id: pane.id, title: state?.conversation?.title || pane.title, busy: !!pane.panel?.busy, waiting: this.waiting(pane),
@@ -124,6 +143,14 @@ export class ChatWorkspace {
     /** Resolves when the chat's queue is empty again; rejects at once when the request is refused (closed chat, full queue). */
     send: async (paneId: string, text: string, request: RemoteRequest) => this.remotePanel(paneId, true).sendRemote(text, request),
     handle: async (paneId: string, message: RemoteCommand) => this.remotePanel(paneId, message.type === 'newConversation').handle(message),
+    checkpoints: async (paneId: string) => await this.remotePanel(paneId, false).listCheckpoints?.() ?? [],
+    reviewCheckpoint: async (paneId: string, id: string) => {
+      const panel = this.remotePanel(paneId, false); if (!panel.reviewCheckpoint) throw new ActionFailure('Checkpoint review is unavailable.'); return panel.reviewCheckpoint(id);
+    },
+    restoreCheckpoint: async (paneId: string, id: string, paths: string[]) => {
+      if (this.busy || this.queued) throw new ActionFailure('Finish or stop all chats and clear queued work before restoring.');
+      const panel = this.remotePanel(paneId, true); if (!panel.restoreCheckpoint) throw new ActionFailure('Checkpoint restoration is unavailable.'); return panel.restoreCheckpoint(id, paths, true);
+    },
   };
   private remotePanel(paneId: string, starts: boolean) {
     const panel = this.disposed ? undefined : this.panes.get(paneId)?.panel;
@@ -171,6 +198,7 @@ export class ChatWorkspace {
     if (!parsed.success) return;
     const message = parsed.data;
     switch (message.type) {
+      case 'away': this.current.receive(message); return;
       case 'connectSession':
         if (!this.panes.has(message.paneId)) return;
         try { await this.base.connections?.connect(message.paneId, message.channel); }
@@ -199,6 +227,7 @@ export class ChatWorkspace {
         if (!pane) return;
         const parsed = ClientMessageSchema.safeParse(message.message);
         if (parsed.success && parsed.data.type === 'account') return this.changeAccount(pane, parsed.data);
+        if (parsed.success && parsed.data.type === 'mcp') return this.changeMcp(pane, parsed.data);
         if (this.accountPane && parsed.success && ['send', 'forceQueued', 'resumeQueue', 'newConversation', 'agent', 'refreshConnection'].includes(parsed.data.type)) {
           this.toast('Finish or cancel the account change before starting work.'); return;
         }
@@ -215,9 +244,25 @@ export class ChatWorkspace {
   async handle(message: ClientMessage) {
     const pane = this.current;
     if (message.type === 'account') return this.changeAccount(pane, message);
+    if (message.type === 'mcp') return this.changeMcp(pane, message);
     if (this.accountPane && ['send', 'forceQueued', 'resumeQueue', 'refreshConnection'].includes(message.type)) { this.toast('Finish or cancel the account change first.'); return; }
     try { await pane.panel?.handle(message); }
     catch (error) { this.publish(pane, { type: 'toast', text: error instanceof Error ? error.message : String(error) }); }
+  }
+  private async changeMcp(pane:Pane,message:Extract<ClientMessage,{type:'mcp'}>) {
+    const action=message.request.action;
+    if(action==='cancel'||action==='callback'){
+      if(this.accountPane!==pane){this.toast('No MCP authentication is waiting in this chat.');return;}
+      try { await pane.panel?.handle(message); } catch(error) { this.toast(error instanceof Error?error.message:'MCP callback failed.'); } return;
+    }
+    if(action==='list'||action==='config'){try { await pane.panel?.handle(message); } catch(error) { this.toast(error instanceof Error?error.message:'MCP operation failed.'); } return;}
+    if(this.accountPane||this.busy||this.queued){this.toast('Finish or stop all work and clear queues before changing provider connections.');return;}
+    this.accountPane=pane;
+    try{
+      await pane.panel?.handle(message);
+      await Promise.all([...this.panes.values()].map(item=>item.panel?.handle({type:'refreshConnection'})));
+    }catch(error){this.toast(error instanceof Error?error.message:'MCP operation failed.');}
+    finally{if(this.accountPane===pane)this.accountPane=undefined;}
   }
   private async changeAccount(pane: Pane, message: Extract<ClientMessage, { type: 'account' }>) {
     if (message.action === 'cancel') { await this.accountPane?.panel?.handle(message); return; }

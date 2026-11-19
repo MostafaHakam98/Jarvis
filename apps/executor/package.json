@@ -1,0 +1,11 @@
+{
+  "name": "jarvis-executor",
+  "version": "0.11.1",
+  "private": true,
+  "type": "module",
+  "description": "Optional self-hosted Jarvis Telegram executor without a desktop window",
+  "engines": {
+    "node": ">=22"
+  },
+  "main": "dist/main.cjs"
+}

@@ -58,3 +58,37 @@ test('a real panel reports patches and toasts to observers before the view is re
     await assert.rejects(panel.handle({ type: 'subagents', mode: 'off' }), /does not expose subagent controls/);
   } finally { panel.dispose(); await rm(root, { recursive: true, force: true }); }
 });
+
+test('real panel automatically checkpoints an agent edit and routes review/restore to the shared service', async t => {
+  const { mkdir, writeFile, readFile } = await import('node:fs/promises');
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const root = await mkdtemp(join(tmpdir(),'jarvis-checkpoint-panel-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const cwd=join(root,'repo');await mkdir(cwd);
+  await promisify(execFile)('safe-git',['init',cwd]);
+  await writeFile(join(cwd,'a.ts'),'my starting edit');
+  for (let i=0;i<11;i++) await writeFile(join(cwd,'asset'+i+'.bin'),Buffer.alloc(950_000));
+  const settings=memory();await settings.update('refinePrompts','off');
+  const platform: Platform={
+    folder:{name:'fixture',path:cwd},storage:join(root,'storage'),resource:name=>join(root,name),remote:true,
+    settings:{...settings,onDidChange:()=>({dispose(){}})},workspaceState:memory(),globalState:memory(),
+    secrets:{async get(){return undefined;},async store(){},async delete(){},onDidChange:()=>({dispose(){}})},
+    post(){},onMessage:()=>({dispose(){}}),onHidden:()=>({dispose(){}}),async copy(){},async pick(){return undefined;},
+    async chooseFiles(){return[];},async saveFile(){},async openSettings(){},async voiceKey(){},progress:(_,task)=>task(),
+  };
+  const agent=(id:AgentId):Agent=>({id,label:id,async check(){},async list(){return[];},async history(){return[];},async complete(){return'';},dispose(){},
+    async run(){await writeFile(join(cwd,'a.ts'),'agent changed it');}});
+  const panel=new JarvisPanel(platform,undefined,undefined,{claude:agent('claude'),codex:agent('codex'),gemini:agent('gemini')});
+  try {
+    await panel.sendRemote('Edit a.ts',{via:'telegram',modeCeiling:'ask'});
+    const items=await panel.listCheckpoints();assert.equal(items.length,1);assert.equal(items[0]!.complete,true);
+    assert.equal(items[0]!.limited, true);
+    assert.ok(panel.transcript.some(entry => entry.kind === 'notice' && entry.tone === 'info' && /coverage is limited/.test(entry.text)));
+    assert.equal(panel.queued, 0, 'capacity limits do not strand the request in a paused queue');
+    const review=await panel.reviewCheckpoint(items[0]!.id);
+    assert.equal(review.changes[0]!.before,'my starting edit');
+    await panel.restoreCheckpoint(items[0]!.id,['a.ts'],true);
+    assert.equal(await readFile(join(cwd,'a.ts'),'utf8'),'my starting edit');
+  } finally {panel.dispose();}
+});

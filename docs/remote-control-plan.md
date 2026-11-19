@@ -2,7 +2,9 @@
 
 Status: Telegram text and voice input are implemented and user-confirmed after connection fixes. Voice replies are implemented; full playback/approval acceptance remains recorded below. Phase 4 adds approved repositories, phone agent/mode controls, persistent routines, login startup, and the speech/UI reliability fixes. Automated verification and remaining live checks are listed per item.
 Scope: Telegram and routines run natively in both desktop and VS Code. Login startup remains desktop-only. A shared session connection action selects the existing chat and an authenticated local owner transfers the saved bot/pairing between idle hosts without competing pollers. WhatsApp and a Jarvis app remain future adapters. See [the connection walkthrough](using-vscode-and-telegram.md).
-Last checked against the code: 2026-11-18 (0.9.5 source/packages; normal installed desktop/extension remain 0.9.4). Earlier installation/source records below are historical. Current release verification is in the component audit.
+Current development: 0.10.0 adds Telegram-accessible code checkpoints and an optional self-hosted executor, shared browser/MCP controls and opt-in VS Code inline suggestions. See [the ordered implementation record](competitor-implementation-plan.md) and [executor setup](always-on-executor.md). Normal installed desktop/extension remain 0.9.6; this work does not reload active sessions or infer any phone acceptance.
+
+Historical release check: 2026-11-18 (0.9.5 source/packages; normal installed desktop/extension remain 0.9.4). Earlier installation/source records below are historical. Current release verification is in the component audit.
 
 Installation verification on 2026-11-16: upgraded the machine's `.deb` installation from 0.8.0 to 0.9.1, installed extension 0.9.0 and verified installed bundle hashes. Existing desktop data was backed up before importing the encrypted development-profile token and pairing. The installed desktop passed its isolated UI smoke test without `--no-sandbox`, then started on the Bespoke repository and recorded successful Telegram polling. Typecheck, build, 270 unit tests, browser/workspace UI checks and the native extension-host connection test passed; real local OGG/Opus transcription and voice encoding checks passed too. Native extension protocol tests use a fake Telegram adapter and paired fixture; phone playback and the remaining live acceptance items below are not inferred from those tests. Reload VS Code to activate the installed extension.
 
@@ -454,3 +456,19 @@ D1 to D6 were decided on 2026-11-15 by taking the recommended defaults. D7 stays
 - Dispatch in Claude Cowork: <https://claude.com/resources/tutorials/dispatch-in-claude-cowork>
 - WhatsApp Business API general-purpose chatbot policy: <https://respond.io/blog/whatsapp-general-purpose-chatbots-ban>, <https://techradar.com/ai-platforms-assistants/meta-will-ban-rival-ai-chatbots-from-whatsapp>
 - WhatsApp Cloud API calling: <https://developers.facebook.com/documentation/business-messaging/whatsapp/calling>, <https://www.twilio.com/docs/voice/whatsapp-business-calling>, <https://chakrahq.com/article/whatsapp-cloud-api-calling-feature-details/amp/>
+
+## Away mode — 0.11.0 source, 19 November 2026
+
+User confirmed text delivery from Telegram after installing 0.10.0. Installed apps remain 0.10.0 during this development; earlier installation statements above are historical.
+
+Implemented shared readiness/oversight for desktop, VS Code and the executor command path: paired online Telegram, selected project/chat, provider account checks, power source and available automatic-sleep settings. A shared dashboard shows working/queued chats, pending approvals, routine schedules/report delivery and recent outcomes. /away status/on/on-reviewed/off/summary uses the existing paired-sender boundary. Session-scoped local approval notifications reuse existing ceiling checks; no mode escalation or schedule changes.
+
+Desktop Away holds its sleep blocker between tasks and releases its demand on stop/disconnect/shutdown. VS Code and executor hosts report their sleep/lifetime limitations rather than claiming enforcement. Unknown power/settings require warning review. Summaries are bounded metadata, coalesced/deduplicated and retried while the same session is active; they do not replace the durable routine outbox. No automatic cloud provisioning, cross-host task migration or restart recovery is claimed.
+
+See [Away implementation and verification](away-mode-plan.md). Existing 2.4/2.5 and other manual acceptance checkboxes remain unchanged.
+
+## Checkpoint capacity — 0.11.1 source
+
+Workspace size/file-count limits no longer prevent tasks from running. Bounded partial snapshots prioritize source/configuration, explicitly disclose exclusions in chat/UI/Telegram, and refuse restoration of excluded files. Genuine enumeration/storage errors remain blocking. Verification and the real Bespoke read-only reproduction are in the competitor implementation record; manual phone and voice acceptance items are unchanged.
+
+Installation follow-up: desktop and extension 0.11.1 are installed and payload-verified; existing windows/processes were preserved. Activation still requires desktop restart or VS Code Reload Window. Queues are in memory and were not resumed or migrated. Manual acceptance gates are unchanged.

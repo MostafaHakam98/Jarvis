@@ -1,3 +1,4 @@
+import { THEMES } from './themes.js';
 import { AGENT_IDS, AGENT_NAMES } from './agents/types.js';
 export const icons = {
   telegram: '<path d="m21 3-4 18-6-6-4 3 1-7L21 3Z"/><path d="m8 11 9-5-6 9"/>',
@@ -63,9 +64,10 @@ export function renderWorkspace(options: WebviewOptions): string {
 ${options.theme ? `<link rel="stylesheet" href="${options.theme}">` : ''}<link rel="stylesheet" href="${options.style}"><title>Jarvis</title></head>
 <body data-surface="workspace" data-host="${options.app ?? 'vscode'}" data-nonce="${options.nonce}">
 <header class="chatWorkspaceBar" aria-label="Chat workspace">
-<div class="chatPicker"><label class="chatSwitchLabel" for="chatSwitch">Chats <span id="chatCount" class="chatCount">1</span></label><div class="chatSwitchField"><select id="chatSwitch" aria-label="Open chats" aria-controls="chatPanes"></select>${icon('chevron')}</div></div>
+<div class="chatPicker"><label class="chatSwitchLabel" for="chatSwitch">Chats <span id="chatCount" class="chatCount">1</span></label><div class="chatSwitchField"><button id="chatSwitch" type="button" aria-label="Open chats" aria-haspopup="listbox" aria-expanded="false" aria-controls="chatChoices"><span>Open chats</span>${icon('chevron')}</button><div id="chatChoices" class="chatChoices" role="listbox" aria-label="Open chats" hidden></div></div></div>
 <div class="chatWorkspaceActions">
 <button id="connectSession" class="workspaceAction" aria-label="Connect selected chat to Telegram" title="Connect this chat to Telegram">${icon('telegram')}<span class="connectionButtonLabel">Telegram</span><span id="remoteIndicator" class="connectionSignal" role="status" hidden></span></button>
+<button id="awayButton" class="workspaceAction" aria-label="Away mode" aria-pressed="false" title="Away mode: readiness and live work">${icon('shield')}<span>Away</span></button>
 <button id="connections" class="icon" aria-label="Connections" title="Connections">${icon('link')}</button>
 <button id="addChat" class="workspaceAction" title="Open an independent chat">${icon('plus')}<span>New chat</span></button>
 <button id="splitChats" class="workspaceAction" aria-pressed="false" aria-controls="chatPanes" title="Show open chats side by side; stack them in narrow panels">${icon('columns')}<span>Split</span></button>
@@ -137,6 +139,7 @@ ${theme ? `<link rel="stylesheet" href="${theme}">` : ''}<link rel="stylesheet" 
     </div>
   </section>
   <footer class="composer">
+    <button id="reviewChanges" class="checkpointShortcut" hidden>Review changes from last task</button>
     <div id="status" class="status" hidden><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span id="statusText"></span>
       <button id="stop" class="stopRun" title="Stop current request and pause queue (Esc)" aria-label="Stop current request" hidden>${icon('stop')}<span>Stop</span></button></div>
     <section id="queue" class="queue" aria-label="Queued requests" hidden>
@@ -178,23 +181,29 @@ ${theme ? `<link rel="stylesheet" href="${theme}">` : ''}<link rel="stylesheet" 
         <div class="menuWrap">
           <button id="optionsButton" class="icon" title="More options: skills, effort, display and voice" aria-label="More options" aria-haspopup="menu" aria-expanded="false">${icon('sliders')}</button>
           <div id="optionsMenu" class="menu wide optionsMenu" role="menu" aria-label="More options" hidden>
-            <div role="group" aria-labelledby="optionsChat"><span id="optionsChat" class="menuHeading">This chat</span>
+            <section class="optionsSection"><button id="optionsChat" class="optionsHeading" data-section="chat" role="menuitem" aria-expanded="true" aria-controls="sectionChat"><span>This chat</span>${icon('chevron')}</button><div id="sectionChat" role="group" aria-labelledby="optionsChat">
               ${optionItem('skillsButton', 'book', '<span id="skillsLabel">Skills</span>', 'Browse skills, or type / in the message box.', 'dialog')}
               ${optionItem('effortButton', 'bolt', '<span id="effortLabel">Effort: default</span>', 'How long the model thinks before answering.', 'dialog')}
               ${optionItem('enhancerModelButton', 'sparkle', 'Enhance model', '<span id="enhancerModelLabel">Who rewrites your prompt before sending.</span>', 'dialog')}
+              ${optionItem('checkpointsButton', 'diff', 'Code checkpoints', 'Review workspace changes and restore selected files.', 'dialog')}
+              ${optionItem('browserPreviewButton', 'globe', 'Browser preview', 'Inspect a local app and attach elements, errors or screenshots.', 'dialog')}
+              ${optionItem('mcpButton', 'link', 'Tool connections (MCP)', 'Manage the connections owned by each provider CLI.', 'dialog')}
               <button id="subagentsButton" role="menuitemcheckbox" aria-checked="true"><span class="menuText"><strong id="subagentsLabel">Subagents: Automatic</strong><small id="subagentsHint">Let the provider delegate when useful. Changes apply to the next request.</small></span><span class="menuCheck">${icon('check')}</span></button>
-            </div>
-            <div role="group" aria-labelledby="optionsDisplay"><span id="optionsDisplay" class="menuHeading">Display</span>
+            </div></section>
+            <section class="optionsSection"><button id="optionsDisplay" class="optionsHeading" data-section="display" role="menuitem" aria-expanded="false" aria-controls="sectionDisplay"><span>Display</span>${icon('chevron')}</button><div id="sectionDisplay" role="group" aria-labelledby="optionsDisplay" hidden>
               <button role="menuitemcheckbox" data-display="finalOnly"><span class="menuText"><strong>Final response only after completion</strong><small>Show live work, then keep the final reply. Turn off to see all work.</small></span><span class="menuCheck">${icon('check')}</span></button>
               <button role="menuitemcheckbox" data-display="thinking"><span class="menuText"><strong>Expand thinking by default</strong><small>Each thinking section can also be toggled separately.</small></span><span class="menuCheck">${icon('check')}</span></button>
               <button role="menuitemcheckbox" data-display="compact"><span class="menuText"><strong>Compact spacing</strong><small>Fit more of the conversation on screen.</small></span><span class="menuCheck">${icon('check')}</span></button>
               <button role="menuitemcheckbox" data-display="wide"><span class="menuText"><strong>Use full panel width</strong><small>Let replies grow as you resize. Turn off for a narrower reading width.</small></span><span class="menuCheck">${icon('check')}</span></button>
               <button role="menuitemcheckbox" data-display="follow"><span class="menuText"><strong>Follow latest messages</strong><small>Stay at the bottom unless you scroll up.</small></span><span class="menuCheck">${icon('check')}</span></button>
-            </div>
-            <div role="group" aria-labelledby="optionsVoice"><span id="optionsVoice" class="menuHeading">Voice</span>
+            </div></section>
+            <section class="optionsSection"><button id="optionsAppearance" class="optionsHeading" data-section="appearance" role="menuitem" aria-expanded="false" aria-controls="sectionAppearance"><span>Appearance</span>${icon('chevron')}</button><div id="sectionAppearance" role="group" aria-labelledby="optionsAppearance" hidden>
+              ${THEMES.map(theme => `<button role="menuitemradio" data-theme="${theme.id}" aria-checked="${theme.id === 'host'}"><span class="themeSwatch" data-palette="${theme.id}" aria-hidden="true"></span><span class="menuText"><strong>${theme.name}</strong><small>${theme.hint}</small></span><span class="menuCheck">${icon('check')}</span></button>`).join('')}
+            </div></section>
+            <section class="optionsSection"><button id="optionsVoice" class="optionsHeading" data-section="voice" role="menuitem" aria-expanded="false" aria-controls="sectionVoice"><span>Voice</span>${icon('chevron')}</button><div id="sectionVoice" role="group" aria-labelledby="optionsVoice" hidden>
               <button role="menuitemcheckbox" id="autoSend" aria-checked="false"><span class="menuText"><strong>Auto-send voice</strong><small>Send as soon as you stop speaking.</small></span><span class="menuCheck">${icon('check')}</span></button>
               <button role="menuitemcheckbox" id="mute" aria-checked="false"><span class="menuText"><strong>Mute voice chat replies</strong><small>Voice chat answers stay in the chat instead of playing aloud.</small></span><span class="menuCheck">${icon('check')}</span></button>
-            </div>
+            </div></section>
           </div>
         </div>
         <button id="send" class="send" title="Send (Enter)" aria-label="Send">${icon('send')}</button>

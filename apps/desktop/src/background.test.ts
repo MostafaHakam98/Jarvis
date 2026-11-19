@@ -90,3 +90,22 @@ test('the tray switches the phone remote once a bot token is set', () => {
   assert.equal(remote(true, false).checked, true, 'a running remote can always be switched off');
   assert.deepEqual(calls, ['remote true']);
 });
+
+test('Away keeps the desktop awake between routine runs and releases only its own demand', () => {
+  const { background, calls } = fixture();
+  background.update([idle]); background.setAway(true); background.setAway(true);
+  assert.deepEqual(calls, ['start 1']);
+  background.update([working]); background.update([idle]); assert.equal(background.keepingAwake, true);
+  background.setAway(false); assert.deepEqual(calls, ['start 1', 'stop 1']);
+  background.update([working]); background.setAway(true); background.setAway(false);
+  assert.equal(background.keepingAwake, true, 'a running chat retains the blocker after Away ends');
+  background.update([idle]); assert.deepEqual(calls, ['start 1', 'stop 1', 'start 2', 'stop 2']);
+  background.setAway(true); background.dispose(); background.update([working]); background.setAway(true); assert.equal(background.keepingAwake, false);
+});
+
+test('failed Away sleep acquisition does not leave a hidden keep-awake demand', () => {
+  const background = new Background({ start: () => { throw new Error('OS refused inhibitor'); }, stop() {} }, () => {});
+  assert.throws(() => background.setAway(true), /refused/);
+  assert.doesNotThrow(() => background.update([idle]));
+  assert.equal(background.keepingAwake, false); background.dispose();
+});

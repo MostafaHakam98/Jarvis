@@ -18,17 +18,34 @@ function anchor(label: string, target: string): string | undefined {
     return `<a href="#" class="fileLink" data-file="${target}" title="${target}">${label}</a>`;
   return undefined;
 }
+/** Conservative inline-code detection: explicit paths, or slash-separated files/directories.
+ * Bare names and expressions are ambiguous; commands, globs and URLs must remain ordinary code.
+ */
+function codePath(code: string): boolean {
+  if (code !== code.trim() || /[<>|;&*?]/.test(code) || /\s--?\w/.test(code)) return false;
+  // A single slash-prefixed word may be an agent/Telegram command, such as /stop.
+  if (/^\/[^/\s]+(?:\s|$)/.test(code) && !/^\/[^/\s]+\.[^/\s]+$/.test(code)) return false;
+  if (LOCAL.test(code)) return true;
+  if (/\s|^[a-z][a-z\d+.-]*:/i.test(code)) return false;
+  const path = code.replace(/(?::\d+(?::\d+)?|#L\d+(?:C\d+)?(?:-L?\d+)?)$/i, '');
+  return /^(?:[^/\\:\s]+[/\\])+(?:[^/\\:\s]+\.[^/\\:\s]+)?$/.test(path);
+}
 function inline(text: string): string {
   const codes: string[] = [];
   const links: string[] = [];
-  let html = escapeHtml(text).replace(/`([^`\n]+)`/g, (_, code: string) => `\u0000${codes.push(code) - 1}\u0000`);
+  const restoreCodes = (html: string, linkPaths: boolean) => html.replace(/\u0000(\d+)\u0000/g, (whole, index: string) => {
+    const code = codes[Number(index)]; if (code === undefined) return whole;
+    const escaped = escapeHtml(code); const label = `<code>${escaped}</code>`;
+    return linkPaths && codePath(code) ? anchor(label, escaped)! : label;
+  });
+  let html = escapeHtml(text.replace(/`([^`\n]+)`/g, (_, code: string) => `\u0000${codes.push(code) - 1}\u0000`));
   // Links are set aside so emphasis never rewrites a path such as /a_b_c/ inside them.
   html = html.replace(LINK, (whole, label: string, angled: string | undefined, plain: string | undefined) => {
-    const html = anchor(emphasis(label), (angled ?? plain)!.trim());
+    const html = anchor(restoreCodes(emphasis(label), false), (angled ?? plain)!.trim());
     return html ? `\u0001${links.push(html) - 1}\u0001` : whole;
   });
   html = emphasis(html).replace(/\u0001(\d+)\u0001/g, (_, index: string) => links[Number(index)]!);
-  return html.replace(/\u0000(\d+)\u0000/g, (_, index: string) => `<code>${codes[Number(index)]}</code>`);
+  return restoreCodes(html, true);
 }
 const cells = (row: string) => row.trim().replace(/^\|/, '').replace(/\|$/, '').split(/(?<!\\)\|/).map(cell => cell.trim().replace(/\\\|/g, '|'));
 /** GitHub-style tables. Without a separator row the lines are shown as written. */

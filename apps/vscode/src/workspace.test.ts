@@ -274,3 +274,58 @@ test('the remote API opens a chat without switching to it, reports every patch e
   for (let index = f.workspace.remote.chats().length; index < 8; index++) assert.ok(f.workspace.remote.create('Phone'));
   assert.equal(f.workspace.remote.create('Phone'), undefined, 'no ninth chat');
 });
+
+test('MCP mutations serialize across panes and prevent work starting during native authentication',async()=>{
+  const f=fixture();await f.workspace.receive({type:'createChat'});
+  const first=f.records[0]!,second=f.records[1]!;
+  const work=second.chat.send('Run');await tick();
+  const original=first.pane.handle.bind(first.pane);const actions:string[]=[];let release!:()=>void;
+  first.pane.handle=async message=>{
+    if(message.type==='mcp'){
+      actions.push(message.request.action);
+      if(message.request.action==='login')await new Promise<void>(resolve=>{release=resolve;});
+      if(message.request.action==='cancel')release();
+      return;
+    }
+    return original(message);
+  };
+  try{
+    await f.send('main',{type:'mcp',request:{agent:'codex',action:'remove',name:'docs',confirmed:true}});
+    assert.deepEqual(actions,[],'busy work blocks global configuration edits');
+    second.chat.stop();await work;
+    const login=f.send('main',{type:'mcp',request:{agent:'codex',action:'login',name:'docs'}});await tick();
+    await f.send(f.workspace.openChats[1]!.id,{type:'send',text:'must wait'});
+    assert.equal(second.agent.runs.length,1);
+    await f.send('main',{type:'mcp',request:{agent:'codex',action:'cancel'}});await login;
+    assert.deepEqual(actions,['login','cancel']);
+  }finally{f.workspace.dispose();}
+});
+
+test('Away exposes existing local approvals for replay and omits phone turns and history', async () => {
+  const f = fixture(); const first = f.records[0]!;
+  const work = first.chat.send('Run tests'); await tick();
+  const question = first.agent.hooks!.ask({ kind: 'permission', title: 'Run tests', canAlways: false }, first.agent.signal!); await tick();
+  const events = f.workspace.remote.pendingLocal();
+  assert.equal(events.filter(event => event.type === 'started').length, 1);
+  assert.equal(events.filter(event => event.type === 'ask').length, 1);
+  const checks = await f.workspace.remote.providers(['codex']);
+  assert.equal(checks[0]?.level, 'warning', 'adapters without login reporting never get a false ready');
+  first.chat.stop(); await work; await question;
+  assert.deepEqual(f.workspace.remote.pendingLocal(), []);
+  const phone = f.workspace.remote.send('main', 'Phone request', { via: 'telegram', modeCeiling: 'ask' }); await tick();
+  assert.deepEqual(f.workspace.remote.pendingLocal(), []);
+  first.chat.stop(); await phone; f.workspace.dispose();
+});
+
+test('the workspace Away toolbar routes validated actions through the active native pane', async () => {
+  const f = fixture(); await f.workspace.receive({ type: 'createChat' });
+  const first: unknown[] = [], second: unknown[] = [];
+  f.records[0]!.platform.onMessage(raw => first.push(raw));
+  f.records[1]!.platform.onMessage(raw => second.push(raw));
+  await f.workspace.receive({ type: 'away', action: 'status' }); await tick();
+  assert.deepEqual(first, []);
+  assert.deepEqual(second, [{ type: 'away', action: 'status' }]);
+  await f.workspace.receive({ type: 'away', action: 'arbitrary-command' }); await tick();
+  assert.equal(second.length, 1);
+  f.workspace.dispose();
+});

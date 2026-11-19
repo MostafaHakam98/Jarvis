@@ -1086,3 +1086,36 @@ test('worker content cannot overwrite main replies or contaminate handoff contex
   assert.match(agents.codex.runs[0]!.text, /Main reply/);
   assert.doesNotMatch(agents.codex.runs[0]!.text, /Worker reply/);
 });
+
+test('checkpoints bracket actual queued turns, and Stop retains the lease until provider cleanup settles', async () => {
+  const agents = { claude: new FakeAgent('claude'), codex: new FakeAgent('codex'), gemini: new FakeAgent('gemini') };
+  let complete!: () => void; let entered!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const work = new Promise<void>(resolve => { complete = resolve; });
+  agents.claude.script = async () => { entered(); await work; };
+  const events: string[] = [];
+  const chat = new Chat(agents, '/work', { conversation: () => undefined, remember() {} }, () => {}, 'claude', 'ask', undefined, 'repo', undefined,
+    async text => { events.push('before:'+text); return { async finish() { events.push('after:'+text); } }; });
+  const send = chat.send('one'); await started;
+  const queued = chat.send('two'); assert.deepEqual(events,['before:one']);
+  chat.stop(); await send; await queued;
+  assert.equal(chat.state.busy,false,'Stop returns promptly');
+  assert.deepEqual(events,['before:one'],'an unsettled provider retains its snapshot lease');
+  complete(); await new Promise(resolve => setTimeout(resolve,10));
+  assert.deepEqual(events,['before:one','after:one']);
+  assert.equal(chat.state.queue?.length,1);
+  chat.dispose();
+});
+
+test('checkpoint capture failure prevents execution and preserves the queued request with its attachments', async () => {
+  const agents = { claude: new FakeAgent('claude'), codex: new FakeAgent('codex'), gemini: new FakeAgent('gemini') };
+  const chat = new Chat(agents, '/work', { conversation: () => undefined, remember() {} }, () => {}, 'claude', 'ask', undefined, 'repo', undefined,
+    async () => { throw new Error('Checkpoint storage unavailable'); });
+  chat.attach({ id: 'img', label: 'notes.txt', content: 'original attachment' });
+  await chat.send('Fix this');
+  assert.equal(agents.claude.runs.length,0);
+  assert.equal(chat.state.queuePaused,true);
+  assert.equal(chat.state.queue?.[0]?.text,'Fix this');
+  assert.deepEqual(chat.state.queue?.[0]?.attachments,['notes.txt']);
+  chat.dispose();
+});
