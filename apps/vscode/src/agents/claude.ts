@@ -18,6 +18,7 @@ const execute = promisify(execFile);
 export interface ClaudeSdk {
   query(input: { prompt: string | AsyncIterable<SDKUserMessage>; options: Options }): AsyncIterable<SDKMessage> & {
     interrupt?(): Promise<unknown>;
+    close?(): void;
     supportedCommands?(): Promise<SlashCommand[]>;
     supportedModels?(): Promise<ModelInfo[]>;
     usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET?(options: { skipBehaviors: boolean }): Promise<SDKControlGetUsageResponse>;
@@ -96,11 +97,23 @@ export class ClaudeAgent implements Agent {
   readonly id = 'claude' as const;
   readonly label = 'Claude';
   private forwardSubagentText = true;
-  private active: { interrupt?: () => Promise<unknown>; interruption?: Promise<boolean>; ended: Promise<void> } | undefined;
+  /**
+   * answered: the turn's result arrived, but the CLI has not reported it idle, because background work is pending.
+   * end: ends the turn without waiting for that work.
+   */
+  private active: { interrupt?: () => Promise<unknown>; interruption?: Promise<boolean>; ended: Promise<void>; answered?: boolean; end?: () => void } | undefined;
+  /**
+   * The CLI process of the latest query. Background tasks (monitors, shells, subagents) can keep it running after its
+   * turn is over, still writing to the session, while the SDK has already closed its input, so it can no longer ask
+   * for permission or take an interrupt. It is closed before the next query, which may resume the same session.
+   */
+  private child: { close(): void; exited: Promise<void> } | undefined;
 
   async steer(_input: TurnInput): Promise<SteerResult> {
     const run = this.active;
     if (!run) return 'idle';
+    // Nothing is left to interrupt: the reply is complete and only background work keeps the turn open.
+    if (run.answered && run.end) { run.end(); await run.ended; return 'idle'; }
     if (!run.interrupt) return 'unavailable';
     // Wait for the old query's cleanup before the queue resumes the same native session.
     run.interruption ??= Promise.resolve().then(run.interrupt).then(() => true, () => false);
@@ -215,14 +228,25 @@ export class ClaudeAgent implements Agent {
     }
   }
 
+  /** The next query may resume the same session, so the previous process must be gone first, or both would write to it. */
+  private async release() {
+    const previous = this.child;
+    if (!previous) return;
+    previous.close();
+    await previous.exited;
+    if (this.child === previous) this.child = undefined;
+  }
+
   async run(input: TurnInput, hooks: TurnHooks, signal: AbortSignal): Promise<void> {
     const executable = await this.find();
     const sdk = await this.sdk();
+    await this.release();
     const abortController = new AbortController();
     const abort = () => abortController.abort();
     signal.addEventListener('abort', abort, { once: true });
     if (signal.aborted) abort();
-    const env: Record<string, string | undefined> = { ...process.env, CLAUDE_AGENT_SDK_CLIENT_APP: `jarvis/${APP_VERSION}` };
+    // Forwards the CLI's session state, which otherwise only the SDK sees: 'idle' after a result is its signal that the turn is over.
+    const env: Record<string, string | undefined> = { ...process.env, CLAUDE_AGENT_SDK_CLIENT_APP: `jarvis/${APP_VERSION}`, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1' };
     delete env.CLAUDECODE;
     let stderr = '';
     const streamed = new Set<string>();
@@ -240,8 +264,19 @@ export class ClaudeAgent implements Agent {
     let started = false;
     /** Set when the CLI reports that the plan limit rejected this turn. */
     let limited: { resetsAt?: number | undefined } | undefined;
+    /** The CLI's session state, when it reports one. */
+    let state: 'idle' | 'running' | 'requires_action' | undefined;
+    /**
+     * The turn ends when the CLI says so, not when its process exits: background tasks can keep the process alive
+     * long after the reply. Anything it sends after that is read and dropped until it exits or the next query closes it.
+     */
+    let over = false;
+    let resolveTurn!: () => void; let rejectTurn!: (error: unknown) => void;
+    const turn = new Promise<void>((resolve, reject) => { resolveTurn = resolve; rejectTurn = reject; });
+    const finish = () => { if (!over) { over = true; resolveTurn(); } };
+    const fail = (error: unknown) => { if (!over) { over = true; rejectTurn(error); } };
     let ended!: () => void;
-    const control: NonNullable<ClaudeAgent['active']> = { ended: new Promise(resolve => { ended = resolve; }) };
+    const control: NonNullable<ClaudeAgent['active']> = { ended: new Promise(resolve => { ended = resolve; }), end: finish };
 
     const canUseTool: CanUseTool = async (tool, toolInput, options) => {
       const asking = AbortSignal.any([signal, options.signal]);
@@ -294,7 +329,7 @@ export class ClaudeAgent implements Agent {
           }
         } catch { /* Rate-limit display must never block a conversation. */ }
       };
-      for await (const message of query) {
+      const handle = async (message: SDKMessage) => {
         started = true;
         const workerId = 'parent_tool_use_id' in message ? message.parent_tool_use_id || undefined : undefined;
         if (workerId && !workers.has(workerId)) updateWorker(workerId, {});
@@ -310,6 +345,13 @@ export class ClaudeAgent implements Agent {
           }
           case 'system':
             if (message.subtype === 'init') { hooks.emit({ type: 'session', id: message.session_id }); void refreshUsage(); }
+            else if (message.subtype === 'session_state_changed') {
+              state = message.state;
+              // A result followed by idle: the CLI has nothing more to do for this turn.
+              if (state === 'idle' && finished) finish();
+              // Running again after the result: a background task finished and the CLI continues the turn.
+              else if (state !== 'idle') control.answered = false;
+            }
             else if (message.subtype === 'task_started' && message.tool_use_id && (message.task_type === 'local_agent' || message.subagent_type || workers.has(message.tool_use_id))) {
               tasks.set(message.task_id, message.tool_use_id);
               if (message.is_backgrounded) background.add(message.tool_use_id);
@@ -377,14 +419,26 @@ export class ClaudeAgent implements Agent {
                 cache: promptCache(inputTokens, models.reduce((n, item) => n + item.cacheReadInputTokens, 0), models.reduce((n, item) => n + item.cacheCreationInputTokens, 0)),
                 outputTokens: models.reduce((n, item) => n + item.outputTokens, 0), costUsd: message.total_cost_usd } });
             }
-            if (control.interruption && await control.interruption) return;
+            if (control.interruption && await control.interruption) { finish(); break; }
             if (message.subtype !== 'success') throw claudeFailure(message.errors?.join('\n') || message.subtype, limited);
             if (message.is_error) throw claudeFailure(message.result, limited);
             hooks.emit({ type: 'done', summary: elapsed(message.duration_ms) });
+            // The SDK's own rule for the end of a run: no session state yet, or already idle. Otherwise wait for idle.
+            if (state === undefined || state === 'idle') finish(); else control.answered = true;
             break;
         }
-      }
-      if (!finished && !signal.aborted) throw claudeFailure(stderr || 'Claude exited before finishing.', limited);
+      };
+      const exited = (async () => {
+        try {
+          for await (const message of query) {
+            if (over) continue;
+            try { await handle(message); } catch (error) { fail(error); }
+          }
+          if (!finished && !signal.aborted) fail(claudeFailure(stderr || 'Claude exited before finishing.', limited)); else finish();
+        } catch (error) { fail(error); }
+      })();
+      this.child = { close: () => { if (query.close) query.close(); else abortController.abort(); }, exited };
+      await turn;
     } catch (error) {
       if (!signal.aborted && control.interruption && await control.interruption) return;
       if (signal.aborted || error instanceof ActionFailure) throw error;
@@ -403,5 +457,5 @@ export class ClaudeAgent implements Agent {
       signal.removeEventListener('abort', abort);
     }
   }
-  dispose() {}
+  dispose() { this.child?.close(); }
 }

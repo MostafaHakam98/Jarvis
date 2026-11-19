@@ -690,6 +690,74 @@ test('Claude Send now interrupts streaming input, waits for cleanup and resumes 
   assert.equal(await agent.steer(update), 'idle');
 });
 
+/** Fails instead of hanging when a turn never settles. */
+function settles<T>(work: Promise<T>, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`${label} did not settle`)), 2000); });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+/** A CLI process that a background task (a Monitor, a background shell) keeps alive after its turn, until it is closed. */
+function lingeringClaude(after: SDKMessage[]) {
+  const state = { queries: 0, closed: 0, interrupts: 0, exited: false, env: [] as (Record<string, string | undefined> | undefined)[] };
+  const sdk: ClaudeSdk = {
+    query(input) {
+      const index = state.queries++;
+      state.env.push(input.options.env);
+      let close!: () => void;
+      const closing = new Promise<void>(resolve => { close = resolve; });
+      const messages = (async function* () {
+        for await (const _ of input.prompt as AsyncIterable<import('@anthropic-ai/claude-agent-sdk').SDKUserMessage>) { /* One request. */ }
+        if (index > 0) {
+          assert.ok(state.exited, 'the lingering process is closed before the session is resumed');
+          yield { type: 'result', subtype: 'success', is_error: false, result: 'Continued', duration_ms: 1 } as SDKMessage;
+          return;
+        }
+        try {
+          yield { type: 'system', subtype: 'init', session_id: 'LINGER' } as SDKMessage;
+          yield { type: 'system', subtype: 'session_state_changed', state: 'running' } as SDKMessage;
+          yield { type: 'assistant', parent_tool_use_id: null, message: { id: 'reply', content: [{ type: 'text', text: 'Monitor is running.' }] } } as SDKMessage;
+          yield { type: 'result', subtype: 'success', is_error: false, result: 'Monitor is running.', duration_ms: 9000 } as SDKMessage;
+          for (const message of after) yield message;
+          await closing;
+        } finally { state.exited = true; }
+      })();
+      return Object.assign(messages, { async interrupt() { state.interrupts++; }, close() { state.closed++; close(); } });
+    }, async listSessions() { return []; }, async getSessionMessages() { return []; },
+  };
+  return { sdk, state };
+}
+
+test('Claude ends the turn when the CLI reports idle, although a background task keeps its process running', async () => {
+  // The CLI goes idle, then the background task wakes it for a turn of its own that Jarvis can no longer serve.
+  const { sdk, state } = lingeringClaude([
+    { type: 'system', subtype: 'session_state_changed', state: 'idle' } as SDKMessage,
+    { type: 'assistant', parent_tool_use_id: null, message: { id: 'late', content: [{ type: 'text', text: 'Monitor event: still copying.' }] } } as SDKMessage,
+  ]);
+  const agent = new ClaudeAgent(() => '/bin/sh', () => '', async () => sdk); const output = hooks();
+  await settles(agent.run({ text: 'compress the drive', cwd: '/w', mode: 'full' }, output.hooks, new AbortController().signal), 'the turn');
+  assert.equal(state.env[0]?.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS, '1', 'session state reaches Jarvis, not only the SDK');
+  assert.equal(output.events.filter(event => event.type === 'done').length, 1);
+  assert.ok(!output.events.some(event => event.type === 'textDone' && /Monitor event/.test(event.text)), 'nothing after the end of the turn is shown');
+  assert.equal(await agent.steer({ text: 'Continue', cwd: '/w', mode: 'full' }), 'idle', 'Send now has no turn to wait for');
+  assert.equal(state.closed, 0, 'background work is not stopped until the session is needed again');
+  await settles(agent.run({ text: 'Continue', cwd: '/w', mode: 'full', conversationId: 'LINGER' }, hooks().hooks, new AbortController().signal), 'the next turn');
+  assert.equal(state.closed, 1); assert.equal(state.interrupts, 0);
+});
+
+test('Claude Send now ends a replied turn that only background work keeps open, without interrupting', async () => {
+  // No idle after the result: the CLI keeps the turn open while a background task runs.
+  const { sdk, state } = lingeringClaude([]);
+  const agent = new ClaudeAgent(() => '/bin/sh', () => '', async () => sdk); const output = hooks();
+  const running = agent.run({ text: 'compress the drive', cwd: '/w', mode: 'full' }, output.hooks, new AbortController().signal);
+  for (let i = 0; i < 100 && !output.events.some(event => event.type === 'done'); i++) await new Promise(resolve => setTimeout(resolve, 1));
+  assert.equal(await settles(agent.steer({ text: 'Continue', cwd: '/w', mode: 'full' }), 'Send now'), 'idle');
+  await settles(running, 'the turn');
+  assert.equal(state.interrupts, 0, 'a finished reply has nothing to interrupt');
+  await settles(agent.run({ text: 'Continue', cwd: '/w', mode: 'full', conversationId: 'LINGER' }, hooks().hooks, new AbortController().signal), 'the next turn');
+  assert.equal(state.closed, 1);
+  agent.dispose();
+});
+
 test('Claude blocks delegation even in full access and keeps nested workers and interleaved streams separate', async () => {
   const messages = [
     { type: 'assistant', message: { id: 'main', content: [{ type: 'tool_use', id: 'w1', name: 'Agent', input: { description: 'Review', prompt: 'Review the patch' } }] } },
