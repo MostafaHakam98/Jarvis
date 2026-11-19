@@ -113,3 +113,12 @@ Remaining acceptance versus future work:
 This redesign is a source/build update, not an installation or reload. Existing 0.11.1 installation evidence above is historical and does not establish that a running window contains these new changes. Active user work is not resumed, reloaded or restarted by this work.
 
 Broader regression evidence: all four full chat UI cases (.tmp/checkpoint-review-all-ui.log), all four workspace UI cases (.tmp/checkpoint-review-workspace.log), isolated native VS Code and desktop smoke tests (.tmp/checkpoint-review-vscode.log and .tmp/checkpoint-review-desktop.log), source guard self-tests and dependency compatibility checks passed. Concurrent Claude adapter/test edits appeared during verification; they were preserved and are separate from the checkpoint UI work. The final unit count includes those two additional tests.
+
+
+## Release 0.11.2, 19 November 2026
+
+Includes the Routines dialog and Connections toolbar pill, the checkpoint review redesign and larger shared checkpoint store, the themed desktop title bar, the waiting-chat banner, the Claude idle-turn fix and the Gemini error/mode fixes.
+
+Verification: typecheck, 383 unit tests, all three builds, dependency audit (no advisories), source guard and dependency checks, all four chat UI cases including the Routines dialog, all four workspace UI cases, the provider-free native smoke tests in isolated desktop and VS Code profiles, and the executor archive test. The live provider smoke stopped at Codex because the account had reached its usage limit; Claude answered in both hosts. Rerun the full native smoke after the Codex limit resets.
+
+Installed desktop 0.11.2 from the DEB and the VS Code extension 0.11.2 from the VSIX; the installed UI bundles match the build. Running windows were not restarted: restart desktop and reload VS Code windows when idle to load 0.11.2. The executor archive is built but not deployed; it still needs a chosen always-on host.
