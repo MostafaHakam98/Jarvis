@@ -54,7 +54,7 @@ node scripts/vscode-test.mjs ui # native multi-chat UI, commands and settings mi
 node scripts/vscode-test.mjs   # the extension inside a separate, isolated VS Code window
 npm run test:desktop       # the desktop app with an isolated profile; screenshots in .tmp/desktop/
 npm run package:extension  # apps/vscode/jarvis-<version>.vsix
-code --install-extension apps/vscode/jarvis-0.12.0.vsix
+code --install-extension apps/vscode/jarvis-0.13.0.vsix
 npm run desktop            # run the desktop app from source
 npm run package:desktop    # AppImage, .deb and Windows zip (installer too on Windows or with Wine) in apps/desktop/release/
 ```
