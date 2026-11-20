@@ -1,3 +1,4 @@
+import { findHandoffs } from './catchup/handoff.js';
 /**
  * What to say out loud from a written reply: its opening prose, skipping headings, tables, code and lists, with paths
  * shortened to file names. The rest stays on screen.
@@ -54,6 +55,8 @@ function inline(text: string): string {
  * and code blocks, images and raw links are replaced by a short mention instead of being spelled out.
  */
 export function readAloudText(markdown: string, language = 'en', max = 7000): string {
+  // A task receipt is a visual summary of what was just said; reading it aloud repeats the reply.
+  for (const match of findHandoffs(markdown).reverse()) markdown = markdown.slice(0, match.start) + markdown.slice(match.end);
   const codeNote = language.startsWith('ar') ? 'الكود معروض على الشاشة.' : 'The code is shown on screen.';
   const lines: string[] = [];
   let fence: string | undefined;

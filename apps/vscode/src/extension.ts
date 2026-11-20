@@ -88,6 +88,9 @@ function vscodePlatform(context: vscode.ExtensionContext, view: vscode.WebviewVi
     onHidden: listener => view.onDidChangeVisibility(() => { if (!view.visible) listener(); }),
     copy: text => Promise.resolve(vscode.env.clipboard.writeText(text)),
     openExternal: async url => { await vscode.env.openExternal(vscode.Uri.parse(url)); },
+    chooseFolder: async () => (await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false, title: 'Follow a project in Catch-up', openLabel: 'Follow' }))?.[0]?.fsPath,
+    // Another project opens in its own window, so this window's chats and queues are untouched.
+    openProject: async path => { await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(path), { forceNewWindow: true }); },
     openFile: async ({ path, kind, line }) => {
       const uri = vscode.Uri.file(path);
       const inWorkspace = !!vscode.workspace.getWorkspaceFolder(uri);

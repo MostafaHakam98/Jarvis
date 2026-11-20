@@ -1,5 +1,6 @@
 import { AwayView } from './away-view.js';
 import { RoutinesView } from './routines-view.js';
+import { renderReply, wireHandoffs } from './handoff-view.js';
 import { McpView } from './mcp-view.js';
 import { checkpointList, checkpointReview } from './checkpoint-view.js';
 import { enhanceCodeBlocks } from './code-blocks.js';
@@ -9,7 +10,7 @@ import { agentTree, visibleEntries } from './transcript-view.js';
 import { AGENT_IDS, AGENT_NAMES } from './agents/types.js';
 import { modelChoices, modelEfforts } from './composer-options.js';
 import { MicrophoneRecorder, captureErrorReason } from '@jarvis/audio';
-import type { AccountState, ClientMessage, DesktopClientMessage, DesktopHostMessage, HostMessage, RemoteSheet, SettingField, ViewState } from './protocol.js';
+import type { AccountState, CatchupRequest, ClientMessage, DesktopClientMessage, DesktopHostMessage, HostMessage, RemoteSheet, SettingField, ViewState } from './protocol.js';
 import type { Entry } from './chat.js';
 import type { Answer, Ask, Mode, AgentId, SkillChoice, AgentCatalog, Effort } from './agents/types.js';
 import type { RefineMode } from './refine.js';
@@ -514,7 +515,10 @@ function renderEntry(entry: Entry): HTMLElement {
     case 'assistant': {
       const node = element('div', `msg assistant${entry.history ? ' history' : ''}`);
       node.dir = 'auto';
-      node.append(element('div', 'messageRole', 'Assistant'), element('div', 'markdown', renderMarkdown(entry.text)));
+      const reply = renderReply(entry.text);
+      const body = element('div', 'markdown', reply.html);
+      node.append(element('div', 'messageRole', 'Assistant'), body);
+      if (reply.handoffs.length) wireHandoffs(body, reply.handoffs, text => post({ type: 'copy', text }), () => postCatchup({ type: 'catchup', action: 'open' }));
       enhanceCodeBlocks(node, text => post({ type: 'copy', text }));
       enhanceTables(node, entry.id, tableWidths, persist);
       const listen = element('button', 'msgAction listen', `<span class="listenIcon" aria-hidden="true">${icon('speaker')}<span class="bars"><i></i><i></i><i></i></span></span><span class="listenLabel">Listen</span>`) as HTMLButtonElement;
@@ -1260,6 +1264,8 @@ modal?.addEventListener('keydown', event => {
 
 let awayView: AwayView | undefined;
 let routinesView: RoutinesView | undefined;
+/** A receipt's Catch-up button asks the workspace, which opens its Catch-up panel beside the chats. */
+const postCatchup = (message: CatchupRequest) => vscode.postMessage(message);
 let checkpointView: ReturnType<typeof checkpointReview> | undefined;
 let accountState: AccountState | undefined;
 let accountRows: Map<AgentId, { status: HTMLElement; login: HTMLButtonElement; logout: HTMLButtonElement }> | undefined;

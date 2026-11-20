@@ -57,6 +57,8 @@ export interface DesktopContext {
   state: JsonFile<DesktopState>;
   secrets: DesktopSecrets;
   openFolder(): void;
+  /** Switches the window to another project folder, after the workspace confirms no chat has work. */
+  openProject?(path: string): void;
   post?(message: HostMessage): void;
   workspaceState?: Memento;
   globalState?: Memento;
@@ -152,6 +154,11 @@ export function desktopPlatform(context: DesktopContext): Platform & { receive(r
     },
     copy: async text => clipboard.writeText(text),
     openExternal: async url => { await shell.openExternal(url); },
+    chooseFolder: async () => {
+      const result = await dialog.showOpenDialog(window, { title: 'Follow a project in Catch-up', buttonLabel: 'Follow', properties: ['openDirectory'] });
+      return result.canceled ? undefined : result.filePaths[0];
+    },
+    ...(context.openProject ? { openProject: async (path: string) => { context.openProject!(path); } } : {}),
     openFile: async ({ path, kind, launches }) => {
       // Opening with the default app would run executables and .desktop files, so those are only revealed.
       if (launches || kind === 'binary') { shell.showItemInFolder(path); return; }

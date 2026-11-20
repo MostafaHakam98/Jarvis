@@ -8,6 +8,9 @@ Start with the [product vision](product/vision.md) and [ordered roadmap](product
 | Work with the laptop off | [Self-hosted server executor](guides/server.md) |
 | Schedule daily/weekly jobs and email reports | [Scheduled jobs and reports](guides/jobs.md) |
 | Delegate a multi-step objective with verified steps | [Mission control](guides/missions.md) |
+| Review updates across selected coding projects | [Project update-card skill](guides/project-catchup.md) |
+| Catch up across the projects you follow, in Jarvis | [Catch-up guide](guides/catch-up.md) |
+| Read the Catch-up design and its evidence rules | [Catch-up plan](product/catch-up.md) |
 | Recover queued or interrupted work | [Restart recovery](guides/recovery.md) |
 | Prepare a running host before leaving | [Away mode](guides/away-mode.md) |
 | Install optional Windows tools | [Windows setup](guides/windows.md) |

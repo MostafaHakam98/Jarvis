@@ -1,0 +1,4 @@
+interface:
+  display_name: "Project catch-up"
+  short_description: "Calm project updates with one useful next action"
+  default_prompt: "Use $project-catchup to review my selected projects and recommend one next action with evidence."

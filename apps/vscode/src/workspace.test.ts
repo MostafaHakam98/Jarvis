@@ -373,3 +373,44 @@ test('the workspace Away toolbar routes validated actions through the active nat
   assert.equal(second.length, 1);
   f.workspace.dispose();
 });
+
+test('Catch-up is owned by the workspace: requests are validated, and resuming opens a draft without sending', async t => {
+  const { mkdir: makeDir, realpath: resolveReal } = await import('node:fs/promises');
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const root = await resolveReal(await mkdtemp(join(tmpdir(), 'jarvis-catchup-ws-')));
+  const saved = { HOME: process.env.HOME, CODEX_HOME: process.env.CODEX_HOME, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR };
+  // Hermetic: no real provider history or skill configuration is read.
+  Object.assign(process.env, { HOME: join(root, 'home'), CODEX_HOME: join(root, 'home', '.codex'), CLAUDE_CONFIG_DIR: join(root, 'home', '.claude') });
+  t.after(async () => { for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } await rm(root, { recursive: true, force: true }); });
+  const repo = join(root, 'repo'); await makeDir(repo);
+  await promisify(execFile)('safe-git', ['init', '-q', repo]);
+  const base = { ...platform(), folder: { path: repo, name: 'repo' }, storage: join(root, 'storage') };
+  const f = fixture(base);
+  await f.workspace.receive({ type: 'workspaceReady' });
+  // Catch-up talks to the workspace panel, never into a chat.
+  const workspaceMessages = <T extends WorkspaceHostMessage['type']>(type: T) => f.emitted.filter((message): message is Extract<WorkspaceHostMessage, { type: T }> => message.type === type);
+  await f.workspace.receive({ type: 'catchup', action: 'open' });
+  assert.equal(workspaceMessages('catchupBusy').length, 1);
+  assert.equal(workspaceMessages('catchupPanel').length, 0, 'the bar toggle already shows the panel');
+  assert.ok(!f.emitted.some(message => message.type === 'pane' && message.message.type.startsWith('catchup')));
+  const onboarding = workspaceMessages('catchup').at(-1)!;
+  assert.equal(onboarding.snapshot.onboarding?.current?.path, repo);
+  await f.send('main', { type: 'catchup', action: 'follow', paths: [repo] });
+  const review = workspaceMessages('catchup').at(-1)!.snapshot;
+  // A receipt's Catch-up button inside a chat asks the workspace to show its panel.
+  await f.send('main', { type: 'catchup', action: 'open' });
+  assert.deepEqual(workspaceMessages('catchupPanel').at(-1), { type: 'catchupPanel', open: true });
+  assert.equal(review.cards.length, 1);
+  assert.equal(review.cards[0]!.current, true);
+  // Malformed ids never reach a chat panel.
+  await f.send('main', { type: 'catchup', action: 'pin', snapshot: review.id, project: 'not-a-uuid' });
+  assert.ok(!f.records[0]!.messages.includes('catchup'));
+  await f.send('main', { type: 'catchup', action: 'resume', snapshot: review.id, project: review.cards[0]!.id, target: 'new', text: 'Resume the repo, check status first.' });
+  assert.equal(f.workspace.openChats.length, 2);
+  const resumed = f.workspace.activeChatId;
+  assert.notEqual(resumed, 'main');
+  const draft = f.emitted.find(message => message.type === 'pane' && message.id === resumed && message.message.type === 'transcript');
+  assert.deepEqual(draft && draft.type === 'pane' ? draft.message : undefined, { type: 'transcript', text: 'Resume the repo, check status first.', send: false });
+  assert.equal(f.records.every(record => record.agent.runs.length === 0), true, 'resuming never starts a turn');
+});

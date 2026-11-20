@@ -30,6 +30,8 @@ function codePath(code: string): boolean {
   const path = code.replace(/(?::\d+(?::\d+)?|#L\d+(?:C\d+)?(?:-L?\d+)?)$/i, '');
   return /^(?:[^/\\:\s]+[/\\])+(?:[^/\\:\s]+\.[^/\\:\s]+)?$/.test(path);
 }
+/** One line of Markdown (code, emphasis, links) without block structure. */
+export function renderInline(text: string): string { return inline(text); }
 function inline(text: string): string {
   const codes: string[] = [];
   const links: string[] = [];

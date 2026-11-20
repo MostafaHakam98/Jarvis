@@ -2,8 +2,9 @@ import type { DesktopHostMessage, HostMessage, RemoteSheet, WorkspaceHostMessage
 import { enter, movePane } from './motion.js';
 import { chatPicker } from './chat-picker.js';
 import { applyTheme, themeId, type ThemeId } from './themes.js';
+import { CatchupView } from './catchup-view.js';
 
-type Saved = { panes?: Record<string, unknown>; columnWeights?: Record<string, number[]>; theme?: ThemeId; [key: string]: unknown };
+type Saved = { panes?: Record<string, unknown>; columnWeights?: Record<string, number[]>; theme?: ThemeId; catchup?: boolean; [key: string]: unknown };
 interface ViewApi { postMessage(message: unknown): void; getState(): Saved | undefined; setState(state: Saved): void }
 declare function acquireVsCodeApi(): ViewApi;
 
@@ -15,11 +16,12 @@ export async function startWorkspace() {
   let theme = themeId(saved.theme);
   applyTheme(document, theme);
   const themeListeners = new Map<string, (theme: ThemeId) => void>();
-  const persist = () => api.setState({ panes: states, columnWeights, theme });
+  let catchupOpen = false;
+  const persist = () => api.setState({ panes: states, columnWeights, theme, catchup: catchupOpen });
   const frames = new Map<string, HTMLIFrameElement>();
   const pending = new Map<string, (HostMessage | DesktopHostMessage)[]>();
   const connected = new Set<string>();
-  const picker = chatPicker(document.getElementById('chatSwitch') as HTMLButtonElement, document.getElementById('chatChoices')!, id => post({ type: 'activateChat', id }));
+  const picker = chatPicker(document.getElementById('chatSwitch') as HTMLButtonElement, document.getElementById('chatChoices')!, id => { toChats(); post({ type: 'activateChat', id }); });
   const container = document.getElementById('chatPanes')!;
   const split = document.getElementById('splitChats')!;
   const close = document.getElementById('closeChat') as HTMLButtonElement;
@@ -29,7 +31,7 @@ export async function startWorkspace() {
   let waitingChats: string[] = [];
   document.getElementById('nextWaiting')!.addEventListener('click', () => {
     const index = waitingChats.indexOf(active); const id = waitingChats[(index + 1) % waitingChats.length];
-    if (id) post({ type: 'activateChat', id });
+    if (id) { toChats(); post({ type: 'activateChat', id }); }
   });
   const remote = document.getElementById('remoteIndicator');
   const connectionsButton = document.getElementById('connections') as HTMLButtonElement;
@@ -129,6 +131,38 @@ export async function startWorkspace() {
   connectionsButton.addEventListener('click', () => post({ type: 'connections' }));
   document.getElementById('awayButton')!.addEventListener('click', () => post({ type: 'away', action: 'status' }));
   document.getElementById('routinesButton')!.addEventListener('click', () => post({ type: 'routines', action: 'status' }));
+  // ---- Catch-up: a mode you toggle from the bar. Wide views dock it beside the chats, so a resumed chat opens next to
+  // the card it came from; narrow views swap it with the chats. Hiding keeps the review, its scroll and what you marked.
+  const catchupButton = document.getElementById('catchupButton') as HTMLButtonElement;
+  const catchupPane = document.getElementById('catchupPane')!;
+  const workspaceBody = document.getElementById('workspaceBody')!;
+  const narrow = () => workspaceBody.clientWidth < 900;
+  const catchup = new CatchupView(message => post(message), text => post({ type: 'pane', id: active, message: { type: 'copy', text } }),
+    () => { if (narrow()) showCatchup(false); }, () => showCatchup(false));
+  catchupPane.append(catchup.body);
+  catchupPane.tabIndex = -1;
+  function showCatchup(open: boolean, collect = true) {
+    const changed = open !== catchupOpen;
+    catchupOpen = open;
+    catchupPane.hidden = !open;
+    workspaceBody.classList.toggle('catchupOn', open);
+    catchupButton.setAttribute('aria-pressed', String(open));
+    catchupButton.title = open ? 'Hide Catch-up (it keeps your place)' : 'Show Catch-up: what changed across the projects you follow, and where to resume';
+    if (open) {
+      // Collect only when nothing is showing yet; returning later offers a refresh instead of moving cards.
+      if (collect && !catchup.loaded) post({ type: 'catchup', action: 'open' }); else catchup.revisit();
+      if (changed) { enter(catchupPane); catchupPane.focus({ preventScroll: true }); }
+    } else if (catchupPane.contains(document.activeElement)) catchupButton.focus();
+    gridKey = ''; layoutColumns(); persist();
+  }
+  /** Going to a chat from a narrow view leaves Catch-up (it stays as it was for next time). */
+  function toChats() { if (catchupOpen && narrow()) showCatchup(false); }
+  catchupButton.addEventListener('click', () => showCatchup(!catchupOpen));
+  document.getElementById('catchupClose')!.addEventListener('click', () => showCatchup(false));
+  catchupPane.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.defaultPrevented || (event.target as HTMLElement).closest('textarea, input, details[open]')) return;
+    event.preventDefault(); showCatchup(false);
+  });
   const deliver = (id: string, message: HostMessage | DesktopHostMessage) => {
     const frame = frames.get(id);
     if (frame && connected.has(id)) {
@@ -200,6 +234,20 @@ export async function startWorkspace() {
       for (const id of frames.keys()) deliver(id, message); return;
     }
     if (message.type === 'routinesStatus') { for (const id of frames.keys()) deliver(id, message); return; }
+    switch (message.type) {
+      case 'catchupPanel': showCatchup(message.open, false); return;
+      case 'catchupBusy': catchup.loading(message.text); return;
+      case 'catchup':
+        catchup.update(message.snapshot, message.acknowledged);
+        if (message.kept?.length) { notice.textContent = 'A newer review from another window was kept for some cards.'; notice.hidden = false; clearTimeout(timer); timer = setTimeout(() => { notice.hidden = true; }, 6000); }
+        return;
+      case 'catchupPacket': catchup.showPacket(message.packet); return;
+      case 'catchupFailed':
+        catchup.failed(message.text);
+        if (!catchupOpen) { notice.textContent = message.text; notice.hidden = false; clearTimeout(timer); timer = setTimeout(() => { notice.hidden = true; }, 6000); }
+        return;
+      case 'catchupStale': catchup.markStale(); return;
+    }
     if (message.type === 'remoteStatus') {
       showRemote(message.remote);
       for (const id of frames.keys()) deliver(id, { type: 'remoteSheet', remote: message.remote });
@@ -257,10 +305,11 @@ export async function startWorkspace() {
     }
     persist();
   });
-  document.getElementById('addChat')!.addEventListener('click', () => post({ type: 'createChat' }));
+  document.getElementById('addChat')!.addEventListener('click', () => { toChats(); post({ type: 'createChat' }); });
   split.addEventListener('click', () => post({ type: 'chatLayout', split: split.getAttribute('aria-pressed') !== 'true' }));
   close.addEventListener('click', () => post({ type: 'closeChat', id: active }));
   post({ type: 'workspaceReady' });
+  if (saved.catchup === true) showCatchup(true);
 }
 
 interface WindowState { maximized: boolean; fullScreen: boolean; focused: boolean; folder: string }
