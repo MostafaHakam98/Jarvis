@@ -78,7 +78,7 @@ export class ExecutorHost {
     const globalState=memento(this.state,()=>this.state.data.global);
     const workspaceState: Memento=memento(this.state,()=>folder);
     return {
-      folder:{path,name:basename(path)},storage:join(this.options.data,'resources'),resource:name=>join(this.options.resources,name),remote:true,
+      folder:{path,name:basename(path)},storage:join(this.options.data,'resources'),workStorage:this.options.data,resource:name=>join(this.options.resources,name),remote:true,
       settings:this.settings,workspaceState,globalState,secrets:this.secrets,
       post(){},onMessage:inert,onHidden:inert,async copy(){throw new Error('No clipboard on the executor.');},
       async pick(){throw new Error('This executor has no graphical picker. Configure its host directly.');},

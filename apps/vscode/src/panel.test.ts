@@ -14,6 +14,49 @@ const memory = (): Memento => {
   return { get: (<T>(key: string, fallback?: T) => values.has(key) ? values.get(key) as T : fallback) as Memento['get'], async update(key, value) { values.set(key, value); } };
 };
 
+test('real shared panel restores queued work before the view is ready and resumes only after review', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'jarvis-panel-recovery-')); t.after(() => rm(root, { recursive: true, force: true }));
+  const settings = memory(); await settings.update('refinePrompts', 'off'); await settings.update('checkpointsEnabled', false);
+  const platform: Platform = {
+    settings: { ...settings, onDidChange: () => ({ dispose() {} }) }, workspaceState: memory(), globalState: memory(),
+    folder: { path: root, name: 'scratch' }, storage: root, resource: name => join(root, name), remote: true,
+    secrets: { async get() { return undefined; }, async store() {}, async delete() {}, onDidChange: () => ({ dispose() {} }) },
+    post() {}, onMessage: () => ({ dispose() {} }), onHidden: () => ({ dispose() {} }),
+    async copy() {}, async pick() { return undefined; }, async chooseFiles() { return []; },
+    async saveFile() {}, async openSettings() {}, async voiceKey() {}, progress: (_, task) => task(),
+  };
+  const calls: string[] = []; let wait = true;
+  const agent = (id: AgentId): Agent => ({ id, label: id, async check() {}, async list() { return []; }, async history() { return []; }, async complete() { return ''; }, dispose() {},
+    async run(input, hooks, signal) {
+      calls.push(input.text); hooks.emit({ type: 'session', id: 'recovery-session' });
+      if (wait) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+      else { hooks.emit({ type: 'textDone', id: 'reply', text: 'Done' }); hooks.emit({ type: 'done' }); }
+    },
+  });
+  const create = () => new JarvisPanel(platform, undefined, undefined, { claude: agent('claude'), codex: agent('codex'), gemini: agent('gemini') });
+  const first = create();
+  const running = first.sendRemote('Running work', { via: 'telegram', modeCeiling: 'ask' }); await new Promise(resolve => setImmediate(resolve));
+  await first.sendRemote('Pending work', { via: 'telegram', modeCeiling: 'ask', attachments: [{ id: 'n', label: 'notes.md', content: 'Actual attached text' }] });
+  first.dispose(); await running; await new Promise(resolve => setImmediate(resolve));
+  wait = false;
+  const isolated = new JarvisPanel({ ...platform, workspaceState: memory(), workStorage: join(root, 'another-profile') }, undefined, undefined,
+    { claude: agent('claude'), codex: agent('codex'), gemini: agent('gemini') });
+  assert.equal(isolated.queued, 0, 'sharing speech downloads must not share work journals across profiles'); isolated.dispose();
+  const second = create();
+  try {
+    assert.equal(second.busy, false); assert.equal(second.queued, 2); assert.equal(second.queueRunning, false);
+    assert.equal(second.remoteState!.queuePaused, true);
+    assert.equal(second.remoteState!.queue![0]!.interrupted, true);
+    assert.equal(calls.length, 1);
+    const interrupted = second.remoteState!.queue![0]!.id;
+    await second.handle({ type: 'removeQueued', id: interrupted });
+    await second.handle({ type: 'resumeQueue' });
+    assert.equal(calls.length, 2); assert.match(calls[1]!, /Pending work\n\nActual attached text/);
+    assert.equal(second.queued, 0);
+  } finally { second.dispose(); }
+  const third = create(); assert.equal(third.queued, 0); third.dispose();
+});
+
 test('a real panel reports patches and toasts to observers before the view is ready', async () => {
   const root = await mkdtemp(join(tmpdir(), 'jarvis-panel-'));
   const posted: HostMessage[] = [];

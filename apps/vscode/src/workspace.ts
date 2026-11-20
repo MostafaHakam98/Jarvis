@@ -50,7 +50,7 @@ export function chatScope(base: Platform, id: string) {
   return { settings, workspaceState, globalState };
 }
 
-export type ChatPane = Pick<JarvisPanel, 'handle' | 'transcript' | 'busy' | 'queued' | 'queueRunning' | 'holdQueue' | 'archiveId' | 'session' | 'dispose' | 'observe' | 'sendRemote'> & Partial<Pick<JarvisPanel, 'remoteState' | 'listCheckpoints' | 'reviewCheckpoint' | 'restoreCheckpoint' | 'providerReadiness'>>;
+export type ChatPane = Pick<JarvisPanel, 'handle' | 'transcript' | 'busy' | 'queued' | 'queueRunning' | 'holdQueue' | 'archiveId' | 'session' | 'dispose' | 'observe' | 'sendRemote'> & Partial<Pick<JarvisPanel, 'remoteState' | 'recoverRemote' | 'listCheckpoints' | 'reviewCheckpoint' | 'restoreCheckpoint' | 'providerReadiness'>>;
 /** A chat as the desktop's remote control sees it. */
 export interface RemoteChat { id: string; title: string; busy: boolean; waiting: boolean; queued: number; agent?: AgentId; mode?: import('./agents/types.js').Mode }
 type RemoteCommand = Extract<ClientMessage, { type: 'answer' | 'stop' | 'newConversation' | 'agent' | 'mode' }>;
@@ -92,7 +92,7 @@ export class ChatWorkspace {
       platform.onMessage(dispatch);
       pane.receive = raw => platform.receive!(raw);
     }
-    const scoped: Platform = { ...platform, canRestoreCheckpoint: () => !this.busy && !this.queued,
+    const scoped: Platform = { ...platform, workRecovery: id, canRestoreCheckpoint: () => !this.busy && !this.queued,
       onMessage: listener => { listeners.add(listener); return { dispose: () => listeners.delete(listener) }; } };
     pane.panel = this.createPanel(scoped, () => this.activity(), (agent, sessionId) => {
       const other = [...this.panes.values()].find(item => item !== pane && item.panel?.session?.id === sessionId && item.panel?.session?.agent === agent);
@@ -143,6 +143,16 @@ export class ChatWorkspace {
     /** Resolves when the chat's queue is empty again; rejects at once when the request is refused (closed chat, full queue). */
     send: async (paneId: string, text: string, request: RemoteRequest) => this.remotePanel(paneId, true).sendRemote(text, request),
     handle: async (paneId: string, message: RemoteCommand) => this.remotePanel(paneId, message.type === 'newConversation').handle(message),
+    queue: (paneId: string) => {
+      const state = this.remotePanel(paneId, false).remoteState;
+      if (state?.recoveryError) throw new ActionFailure(state.recoveryError);
+      return (state?.queue ?? []).map(({ id, text, attachments, interrupted, reviewKey }) => ({ id, text, attachments, ...(interrupted ? { interrupted } : {}), ...(reviewKey ? { reviewKey } : {}) }));
+    },
+    recover: async (paneId: string, action: 'resume' | 'remove' | 'retry', id: string | undefined, ceiling: 'ask' | 'auto') => {
+      const panel = this.remotePanel(paneId, true);
+      if (!panel.recoverRemote) throw new ActionFailure('Queue recovery is unavailable in this host.');
+      await panel.recoverRemote(action, id, ceiling);
+    },
     checkpoints: async (paneId: string) => await this.remotePanel(paneId, false).listCheckpoints?.() ?? [],
     reviewCheckpoint: async (paneId: string, id: string) => {
       const panel = this.remotePanel(paneId, false); if (!panel.reviewCheckpoint) throw new ActionFailure('Checkpoint review is unavailable.'); return panel.reviewCheckpoint(id);
@@ -192,6 +202,20 @@ export class ChatWorkspace {
   get queued() { return [...this.panes.values()].reduce((total, pane) => total + (pane.panel?.queued ?? 0), 0); }
   get queueRunning() { return [...this.panes.values()].some(pane => pane.panel?.queueRunning); }
 
+  /** Folder changes replace every pane. Show the chat whose work must be resolved first. */
+  prepareFolderChange(): boolean {
+    const hasWork = (pane: Pane) => !!pane.panel?.busy || !!pane.panel?.queued;
+    const pane = hasWork(this.current) ? this.current : [...this.panes.values()].find(hasWork);
+    if (!pane) return true;
+    this.activate(pane.id);
+    const title = (pane.panel?.remoteState ?? pane.view?.chat)?.conversation?.title || pane.title;
+    const queued = pane.panel?.queued ?? 0;
+    const actions = [pane.panel?.busy ? 'stop its current request' : '',
+      queued ? `finish or remove its ${queued} queued ${queued === 1 ? 'request' : 'requests'}` : ''].filter(Boolean);
+    this.toast(`Cannot switch project folders while "${title}" has work. In this chat, ${actions.join(' and ')}, then open the folder again.`);
+    return false;
+  }
+
   async receive(raw: unknown) {
     if (this.disposed) return;
     const parsed = WorkspaceClientSchema.safeParse(raw);
@@ -223,7 +247,7 @@ export class ChatWorkspace {
         const parsed = ClientMessageSchema.safeParse(message.message);
         if (parsed.success && parsed.data.type === 'account') return this.changeAccount(pane, parsed.data);
         if (parsed.success && parsed.data.type === 'mcp') return this.changeMcp(pane, parsed.data);
-        if (this.accountPane && parsed.success && ['send', 'forceQueued', 'resumeQueue', 'newConversation', 'agent', 'refreshConnection'].includes(parsed.data.type)) {
+        if (this.accountPane && parsed.success && ['send', 'forceQueued', 'resumeQueue', 'allowRetry', 'newConversation', 'agent', 'refreshConnection'].includes(parsed.data.type)) {
           this.toast('Finish or cancel the account change before starting work.'); return;
         }
         if (message.message && typeof message.message === 'object' && 'type' in message.message && message.message.type === 'openHistory' && 'id' in message.message) {
@@ -240,7 +264,7 @@ export class ChatWorkspace {
     const pane = this.current;
     if (message.type === 'account') return this.changeAccount(pane, message);
     if (message.type === 'mcp') return this.changeMcp(pane, message);
-    if (this.accountPane && ['send', 'forceQueued', 'resumeQueue', 'refreshConnection'].includes(message.type)) { this.toast('Finish or cancel the account change first.'); return; }
+    if (this.accountPane && ['send', 'forceQueued', 'resumeQueue', 'allowRetry', 'refreshConnection'].includes(message.type)) { this.toast('Finish or cancel the account change first.'); return; }
     try { await pane.panel?.handle(message); }
     catch (error) { this.publish(pane, { type: 'toast', text: error instanceof Error ? error.message : String(error) }); }
   }

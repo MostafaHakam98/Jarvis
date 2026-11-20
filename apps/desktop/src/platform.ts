@@ -51,6 +51,7 @@ export interface DesktopContext {
   window: BrowserWindow;
   folder: string | undefined;
   storage: string;
+  workStorage?: string;
   resources: string;
   settings: Settings & Pick<DesktopSettings, 'fields'>;
   state: JsonFile<DesktopState>;
@@ -87,6 +88,7 @@ export function desktopPlatform(context: DesktopContext): Platform & { receive(r
       fields: () => settings.fields().map(field => ({ ...field, value: scope.settings.get(field.key, field.value) })) } }),
     folder: folder ? { name: basename(folder) || folder, path: folder } : undefined,
     storage: context.storage,
+    workStorage: context.workStorage ?? context.storage,
     resource: name => join(context.resources, name),
     remote: false,
     settings,

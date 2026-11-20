@@ -1,10 +1,10 @@
-# 405 possible Jarvis features
+# Idea catalog
 
-These are suggestions, not shipped capabilities. The catalog mixes major product bets with practical improvements; it does not claim 405 globally novel inventions. External services, shared data and outgoing actions would require explicit connection and permissions.
+This brainstorming catalog is retained to preserve useful possibilities beyond the current roadmap. It is not an implementation checklist or a current capability inventory. Some ideas now have narrower implementations in Jarvis; consult the [ordered roadmap](roadmap.md) and [verification register](../verification/README.md) before treating an item as missing.
 
-Several ideas extend existing foundations such as routines, approval visibility and report retries. Their proposed broader scope is future work; the catalog is brainstorming, not a second implementation checklist.
+The original five product bets and 405 suggestions below are historical ideation. The current vision turns their strongest connected themes into a staged orchestration product; rankings and wording here do not override that plan. External connections, shared data and outgoing actions require explicit scope and permissions.
 
-## Five strongest product bets
+## Original five product bets
 
 1. **Away mode / repository watchtower:** one readiness check before leaving, bounded missions, meaningful updates and recovery evidence.
 2. **Personal memory vault:** approved project facts, decisions and continuity capsules with expiry and deletion controls.

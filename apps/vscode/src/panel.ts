@@ -3,6 +3,7 @@ import { emptyCatalog, selectedSkills, checkOptions } from './composer-options.j
 import type { AgentCatalog, RunOptions, Effort } from './agents/types.js';
 import { join } from 'node:path';
 import { HistoryStore, importHistory } from './history.js';
+import { RecoveryStore } from './recovery.js';
 import { Checkpoints, checkpointBudget } from './checkpoints.js';
 import { BrowserPreview } from './browser-preview.js';
 import { McpManager } from './mcp-manager.js';
@@ -94,6 +95,7 @@ export class JarvisPanel {
       conversation: agent => { const value = platform.workspaceState.get<ConversationRef>(memoryKey(agent)); return value && this.canOpen(agent, value.id) ? value : undefined; },
       remember: (agent, conversation) => void platform.workspaceState.update(memoryKey(agent), conversation),
     };
+    const journal = this.folder && platform.workRecovery !== false ? new RecoveryStore(platform.workStorage ?? platform.storage, this.cwd, platform.workRecovery ?? 'main') : undefined;
     if (this.folder) {
       this.chat = new Chat(this.agents, this.cwd, memory, patch => { this.post(patch); this.observed(patch); this.saveHistory(); if (patch.type === 'state') this.update(); },
         platform.workspaceState.get<AgentId>('saycraft.agent', 'claude'), platform.globalState.get<Mode>('saycraft.mode', 'ask'), this.refiner, this.folder.name, () => this.execution(this.chat?.state.agent ?? 'claude'),
@@ -104,7 +106,7 @@ export class JarvisPanel {
             await run.finish(); await platform.workspaceState.update('jarvis.lastCheckpoint', run.id);
             this.post({ type: 'checkpointReady', id: run.id });
           } };
-        });
+        }, journal, () => config.get<string>('remoteModeCeiling', 'ask') === 'auto' ? 'auto' : 'ask');
     }
     this.voice = new Voice(platform.secrets, config, new LocalSpeech(platform.storage, resource('speech-worker.py'), () => config.get('localSpeechModel', 'small')), {
       changed: () => this.update(),
@@ -129,7 +131,21 @@ export class JarvisPanel {
     if (this.folder) void this.refreshCatalog();
     const last = platform.workspaceState.get<string>('saycraft.archive');
     const saved = last ? this.history.get(last) : undefined;
-    if (saved && this.chat && (!saved.conversation || this.canOpen(saved.agent, saved.conversation.id))) this.chat.restore(saved); else void this.chat?.open();
+    let recovering = false;
+    // Recover before accepting UI/remote requests. A damaged journal is preserved and blocks writes.
+    try {
+      const recovered = journal?.load();
+      if (recovered && this.chat && (recovered.active || recovered.queue.length)) {
+        recovering = true;
+        if (recovered.conversation && !this.canOpen(recovered.agent, recovered.conversation.id)) throw new ActionFailure('Recovered work uses a session already open in another chat. Close the duplicate chat and reopen this project.');
+        const archive = this.history.get(recovered.archiveId);
+        if (archive) this.chat.restore(archive);
+        this.chat.restoreWork(recovered);
+      }
+    } catch (error) { recovering = true; this.chat?.recoveryProblem(error instanceof Error ? error.message : String(error)); }
+    if (!recovering) {
+      if (saved && this.chat && (!saved.conversation || this.canOpen(saved.agent, saved.conversation.id))) this.chat.restore(saved); else void this.chat?.open();
+    }
   }
 
   private get autoSend() { return this.platform.globalState.get('saycraft.autoSend', true); }
@@ -148,6 +164,7 @@ export class JarvisPanel {
   /** Queued requests that start without the user. A paused queue waits for Resume. */
   get queueRunning() { return !!this.queued && !this.chat?.state.queuePaused; }
   holdQueue() { this.chat?.holdQueue(); }
+  async recoverRemote(action: 'resume' | 'remove' | 'retry', id: string | undefined, ceiling: 'ask' | 'auto') { await this.chat?.recoverRemote(action, id, ceiling); }
   get archiveId() { return this.chat?.snapshot.id; }
   get session() { return this.chat?.state.conversation?.id ? { agent: this.chat.state.agent, id: this.chat.state.conversation.id } : undefined; }
   async listCheckpoints() { return await this.checkpoints?.list() ?? []; }
@@ -279,6 +296,7 @@ export class JarvisPanel {
       case 'saveQueued': return chat.saveQueued(message.id, message.text);
       case 'cancelQueued': return chat.cancelQueued(message.id);
       case 'resumeQueue': return chat.resumeQueue();
+      case 'allowRetry': return chat.allowRetry(message.id, message.reviewKey);
       case 'answer': return chat.answer(message.id, message.answer);
       case 'agent': await chat.setAgent(message.agent); return this.platform.workspaceState.update('saycraft.agent', message.agent);
       case 'mode': await this.platform.globalState.update('saycraft.mode', message.mode); return chat.setMode(message.mode);

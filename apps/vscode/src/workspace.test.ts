@@ -137,6 +137,50 @@ test('a queue paused by a usage limit can switch accounts, keeps its requests an
   f.workspace.dispose();
 });
 
+test('folder changes show the background chat blocking the switch without stopping its work', async t => {
+  const f = fixture(); t.after(() => f.workspace.dispose());
+  await f.workspace.receive({ type: 'workspaceReady' }); await f.send('main', { type: 'ready' });
+  const first = f.records[0]!;
+  const work = first.chat.send('Keep the backup running'); await tick();
+  await first.chat.send('Follow up');
+  await f.workspace.receive({ type: 'createChat' });
+  const idle = f.workspace.activeChatId;
+  assert.notEqual(idle, 'main');
+  assert.equal(f.workspace.prepareFolderChange(), false);
+  assert.equal(f.workspace.activeChatId, 'main');
+  assert.equal(first.chat.state.busy, true);
+  assert.equal(first.agent.signal?.aborted, false);
+  assert.equal(first.chat.state.queue?.length, 1);
+  assert.deepEqual(f.emitted.at(-1), { type: 'workspaceToast', text: 'Cannot switch project folders while "Keep the backup running" has work. In this chat, stop its current request and finish or remove its 1 queued request, then open the folder again.' });
+
+  first.chat.stop(); await work;
+  await f.workspace.receive({ type: 'activateChat', id: idle });
+  assert.equal(f.workspace.prepareFolderChange(), false, 'a paused queue still belongs to its project');
+  assert.equal(f.workspace.activeChatId, 'main');
+  const message = f.emitted.at(-1);
+  assert.ok(message?.type === 'workspaceToast');
+  assert.match(message.text, /finish or remove its 1 queued request/);
+  assert.doesNotMatch(message.text, /stop its current request/);
+  first.chat.removeQueued(first.chat.state.queue![0]!.id);
+  assert.equal(f.workspace.prepareFolderChange(), true);
+});
+
+test('folder changes leave idle chats selected and recheck work that starts later', async t => {
+  const f = fixture(); t.after(() => f.workspace.dispose());
+  await f.workspace.receive({ type: 'workspaceReady' });
+  await f.workspace.receive({ type: 'createChat' });
+  const idle = f.workspace.activeChatId;
+  const count = f.emitted.length;
+  assert.equal(f.workspace.prepareFolderChange(), true);
+  assert.equal(f.workspace.activeChatId, idle);
+  assert.equal(f.emitted.length, count, 'idle folders do not show a warning');
+  const work = f.records[0]!.chat.send('Started while choosing a folder'); await tick();
+  assert.equal(f.workspace.prepareFolderChange(), false);
+  assert.equal(f.workspace.activeChatId, 'main');
+  f.records[0]!.chat.stop(); await work;
+  assert.equal(f.workspace.prepareFolderChange(), true);
+});
+
 test('concurrent chats isolate images, enhancement settings, streams, approvals and stopping', async () => {
   const f = fixture(); await f.workspace.receive({ type: 'workspaceReady' }); await f.send('main', { type: 'ready' });
   await f.workspace.receive({ type: 'createChat' });

@@ -832,8 +832,10 @@ function renderViewContent() {
   const resumeAt = resumes && (resumes.toDateString() === new Date().toDateString()
     ? resumes.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : resumes.toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }));
   const waitingForEdit = !chat.busy && !chat.queuePaused && !!queued[0]?.editing;
-  $('queueTitle').textContent = `${queued.length} queued${resumeAt ? ` · usage limit, resumes ${resumeAt}` : chat.queuePaused ? ' · paused' : waitingForEdit ? ' · waiting for your edit' : ''}`;
+  const interrupted = queued.some(item => item.interrupted);
+  $('queueTitle').textContent = `${queued.length} queued${interrupted ? ' · interrupted work needs review' : resumeAt ? ` · usage limit, resumes ${resumeAt}` : chat.queuePaused ? ' · paused' : waitingForEdit ? ' · waiting for your edit' : ''}`;
   $('resumeQueue').hidden = !chat.queuePaused || chat.busy;
+  ($('resumeQueue') as HTMLButtonElement).disabled = interrupted;
   // Re-rendering a row replaces it; keep the caret in the queue editor across state updates.
   const focused = document.activeElement instanceof HTMLTextAreaElement && document.activeElement.closest('.queueEditor')
     ? { key: document.activeElement.closest<HTMLElement>('.queueItem')?.dataset.key, start: document.activeElement.selectionStart, end: document.activeElement.selectionEnd } : undefined;
@@ -1049,11 +1051,22 @@ function queueRow(item: QueueRow): HTMLElement {
     files.title = item.attachments.join('\n'); files.setAttribute('aria-label', `${item.attachments.length} attached`);
     row.append(files);
   }
-  const now = element('button', 'queueNow secondary', item.sending ? 'Sending…' : 'Send now') as HTMLButtonElement;
+  const now = element('button', 'queueNow secondary', item.interrupted ? 'Review retry' : item.sending ? 'Sending…' : 'Send now') as HTMLButtonElement;
   now.setAttribute('aria-label', `Send queued request now: ${queueSummary(item)}`);
   now.title = 'Steer the active run using its current model and access. If live delivery is unavailable, run this message next.';
   now.disabled = !item.canForce;
-  now.addEventListener('click', () => post({ type: 'forceQueued', id: item.id }));
+  if (item.interrupted) {
+    now.setAttribute('aria-label', `Review interrupted request: ${queueSummary(item)}`);
+    now.title = 'This request may already have performed actions. Review before allowing a retry.';
+  }
+  now.addEventListener('click', () => {
+    if (!item.interrupted) { post({ type: 'forceQueued', id: item.id }); return; }
+    const explanation = element('p', '', 'This request was interrupted and may already have changed files or performed external actions. Check the transcript, files and Code checkpoints before retrying. Allowing a retry keeps the queue paused until you choose Resume or Send now.');
+    const prompt = element('pre', 'attachmentText', escapeHtml(item.text || item.attachments.join(', ')));
+    const allow = element('button', 'secondary', 'I checked the work — allow retry') as HTMLButtonElement;
+    allow.addEventListener('click', () => { if (item.reviewKey) post({ type: 'allowRetry', id: item.id, confirmed: true, reviewKey: item.reviewKey }); closeSheet?.(); });
+    openSheet('Review interrupted request', [explanation, prompt, allow], () => {});
+  });
   const edit = element('button', 'secondary queueEdit', `${icon('pencil')}<span>Edit</span>`) as HTMLButtonElement;
   edit.title = 'Edit text and attachments'; edit.setAttribute('aria-label', `Edit queued request: ${queueSummary(item)}`);
   edit.disabled = item.sending;

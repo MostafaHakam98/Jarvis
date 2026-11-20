@@ -115,6 +115,7 @@ export const ClientMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('saveQueued'), id: z.string().max(40), text: z.string().max(100_000) }),
   z.object({ type: z.literal('cancelQueued'), id: z.string().max(40) }),
   z.object({ type: z.literal('resumeQueue') }),
+  z.object({ type: z.literal('allowRetry'), id: z.string().max(40), confirmed: z.literal(true), reviewKey: z.string().regex(/^[a-f0-9]{64}$/) }),
   z.object({ type: z.literal('answer'), id: z.string().max(40), answer: AnswerSchema }),
   z.object({ type: z.literal('agent'), agent: z.enum(['claude', 'codex', 'gemini']) }),
   z.object({ type: z.literal('mode'), mode: z.enum(['ask', 'auto', 'full', 'plan']) }),

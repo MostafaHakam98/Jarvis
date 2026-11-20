@@ -165,7 +165,7 @@ function start() {
     }, { enabled: remote.enabled, available: remoteAvailable }));
     tray.setContextMenu(trayItems);
   };
-  // The phone remote (Telegram): runs while it is switched on and a bot token is set. See docs/remote-control-plan.md.
+  // The phone remote (Telegram): runs while it is switched on and a bot token is set. See docs/development/architecture.md.
   let remoteAvailable = false;
   const routineActivity = new Map<string, { busy: boolean; waiting: boolean }>();
   // Phone voice notes get their own speech worker, so they never compete with a chat's microphone. It starts on the first note.
@@ -187,7 +187,7 @@ function start() {
       const folderState = (state.data.folders[path] ??= {});
       const key = `jarvis.routine.${task.id}`;
       const scope = (folderState[key] ??= { workspace: {}, global: {} }) as { workspace: Record<string, unknown>; global: Record<string, unknown> };
-      const platform = desktopPlatform({ window: win, folder: path, storage, resources: join(dist, 'resources'), settings, state, secrets,
+      const platform = desktopPlatform({ window: win, folder: path, storage, workStorage: userData, resources: join(dist, 'resources'), settings, state, secrets,
         workspaceState: memento(state, () => scope.workspace), globalState: memento(state, () => scope.global), post: () => {}, openFolder: () => {} });
       return routineSession(task, platform, () => settings.get<string>('remoteModeCeiling', 'ask') === 'auto' ? 'auto' : 'ask', (busy, waiting) => {
         if (busy) routineActivity.set(task.id, { busy, waiting }); else routineActivity.delete(task.id);
@@ -260,7 +260,7 @@ function start() {
     if (path) { state.data.global.lastFolder = path; void state.save(); }
     win.setTitle(path ? `Jarvis · ${path}` : 'Jarvis');
     shownFolder = path; sendWindowState();
-    const platform = desktopPlatform({ window: win, folder: path, storage, resources: join(dist, 'resources'), settings, state, secrets, openFolder: chooseFolder,
+    const platform = desktopPlatform({ window: win, folder: path, storage, workStorage: userData, resources: join(dist, 'resources'), settings, state, secrets, openFolder: chooseFolder,
       remote: { away: (action, reviewed) => remote.awayAction(action, reviewed), routines: request => remote.routineAction(request), routinesSnapshot: () => remote.routinesSnapshot(), sheet: () => remote.sheet(), saveToken: async token => { await remote.saveToken(token); if (token && panel) await connection.connect(panel.activeChatId); }, pair: () => remote.pair(), unpair: () => connection.unpair(), connect: async paneId => { if (!panel) throw new Error('Open a chat first.'); await connection.connect(paneId ?? panel.activeChatId); if (!remote.bridge.pairing) win.webContents.send('jarvis', { type: 'connectionsForm', remote: await remote.sheet() }); }, disconnect: () => connection.disconnect(),
         allowFolder: () => remote.allowCurrentFolder(), revokeFolder: name => remote.revokeRepository(name) } });
     const workspace = new ChatWorkspace(platform, message => {
@@ -280,16 +280,20 @@ function start() {
     void win.loadURL(`${ORIGIN}/`);
   };
   const chooseFolder = () => {
-    if (panel?.busy || panel?.queued) { win.webContents.send('jarvis', { type: 'toast', text: 'Stop the current request and remove queued requests first.' }); return; }
+    if (panel && !panel.prepareFolderChange()) return;
     void dialog.showOpenDialog(win, { title: 'Open a project folder', properties: ['openDirectory', 'createDirectory'], ...(folder ? { defaultPath: folder } : {}) })
-      .then(result => { if (!result.canceled && result.filePaths[0]) open(result.filePaths[0]); });
+      .then(result => {
+        if (result.canceled || !result.filePaths[0]) return;
+        if (panel && !panel.prepareFolderChange()) return;
+        open(result.filePaths[0]);
+      });
   };
 
   ipcMain.on('jarvis', (event, raw: unknown) => { if (event.sender === win.webContents) receive?.(raw); });
   // The smoke test shows the window without taking focus: hidden windows stop painting, so screenshots would wait forever.
   win.once('ready-to-show', () => { if (process.env.JARVIS_SMOKE) win.showInactive(); else if (!process.argv.includes('--start-hidden') || !tray) win.show(); });
   win.on('close', event => {
-    // While the phone remote is on, closing keeps Jarvis reachable (D2 in docs/remote-control-plan.md).
+    // While the phone remote is on, closing keeps Jarvis reachable (see docs/development/architecture.md).
     if (closeAction({ quitting, keepRunning: keepRunning() || remote.enabled, tray: !!tray }) === 'close') return;
     // Hide instead: the chats, their agents and the queue keep running, and the tray or a new launch brings the window back.
     event.preventDefault();

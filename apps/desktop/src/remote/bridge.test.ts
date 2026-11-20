@@ -14,6 +14,47 @@ const stranger: Sender = { channel: 'telegram', userId: '7', chatId: '7' };
 const text = (value: string, from = me): Inbound => ({ kind: 'text', from, text: value });
 const command = (name: string, args = '', from = me): Inbound => ({ kind: 'command', from, name, args });
 
+test('paired phone queue recovery requires fresh, chat-bound retry confirmation and passes the current ceiling', async () => {
+  const f = fixture(); f.panes.set('/work/shop', 'main');
+  const items = [{ id: 'e1', text: 'Interrupted task', attachments: ['notes.md'], interrupted: true }];
+  const recovered: unknown[] = [];
+  f.workspace.queue = () => items;
+  f.workspace.recover = async (...args) => { recovered.push(args); };
+  await f.bridge.inbound(command('queue', '', stranger));
+  assert.equal(f.sent.length, 0, 'unpaired users cannot read recovered prompts');
+  await f.bridge.inbound(command('queue'));
+  assert.match(f.texts().at(-1)!, /INTERRUPTED/);
+  await f.bridge.inbound(command('queue', 'retry e1'));
+  const token = /\/queue confirm ([a-f0-9]+)/.exec(f.texts().at(-1)!)![1]!;
+  assert.equal(recovered.length, 0);
+  await f.bridge.inbound(command('queue', `confirm ${token}`));
+  assert.deepEqual(recovered, [['main', 'retry', 'e1', 'ask']]);
+  await f.bridge.inbound(command('queue', `confirm ${token}`));
+  assert.match(f.texts().at(-1)!, /expired/);
+  await f.bridge.inbound(command('queue', 'resume'));
+  assert.deepEqual(recovered.at(-1), ['main', 'resume', undefined, 'ask']);
+  await f.bridge.inbound(command('queue', 'retry e1'));
+  const expired = /\/queue confirm ([a-f0-9]+)/.exec(f.texts().at(-1)!)![1]!;
+  f.advance(61_000);
+  await f.bridge.inbound(command('queue', `confirm ${expired}`));
+  assert.match(f.texts().at(-1)!, /expired/);
+  await f.bridge.inbound(command('queue', 'retry e1'));
+  const changed = /\/queue confirm ([a-f0-9]+)/.exec(f.texts().at(-1)!)![1]!;
+  items[0]!.text = 'Changed on desktop';
+  await f.bridge.inbound(command('queue', `confirm ${changed}`));
+  assert.match(f.texts().at(-1)!, /request changed/);
+  await f.bridge.inbound(command('queue', 'retry e1'));
+  const disconnected = /\/queue confirm ([a-f0-9]+)/.exec(f.texts().at(-1)!)![1]!;
+  f.bridge.attach(f.workspace, '/work/shop');
+  await f.bridge.inbound(command('queue', `confirm ${disconnected}`));
+  assert.match(f.texts().at(-1)!, /expired/);
+  await f.bridge.inbound(command('queue', 'remove e1'));
+  assert.deepEqual(recovered.at(-1), ['main', 'remove', 'e1', 'ask']);
+  f.workspace.queue = () => { throw new Error('Saved work could not be read; it was preserved.'); };
+  await f.bridge.inbound(command('queue'));
+  assert.match(f.texts().at(-1)!, /could not be read/);
+});
+
 function fixture(options: { paired?: boolean; ceiling?: 'ask' | 'auto'; send?(message: Outbound): Promise<void>; speech?: BridgeOptions['speech']; confirmVoice?: boolean; replies?: BridgeOptions['replies']; replyPolicy?: () => ReplyPolicy; notifyLocal?: () => boolean; reminderMinutes?: () => number } = {}) {
   const sent: Outbound[] = [];
   const audit: AuditEvent[] = [];

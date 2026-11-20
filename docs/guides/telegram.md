@@ -8,7 +8,7 @@ Build and install the extension from the Saycraft checkout:
 
 ```bash
 npm run package:extension
-code --install-extension apps/vscode/jarvis-0.11.1.vsix --force
+code --install-extension apps/vscode/jarvis-0.11.2.vsix --force
 ```
 
 Run **Developer: Reload Window** after installing. Open your real repository with **File > Open Folder**, then open Jarvis. The commands **Jarvis: Connect this chat to Telegram** and **Jarvis: Connections** are also in the command palette. Telegram requires a trusted, file-backed workspace. In a remote VS Code workspace, the connection and agents run on that remote machine, which has its own credentials and local owner.
@@ -32,7 +32,7 @@ If the old host has already closed, its token must have been saved in the new ho
 
 ## Work on a real repository
 
-Open the repository root, select Claude, Codex or Gemini, and start with **Ask first**. For the Bespoke project, the repository root is `/home/mostafahakam/Desktop/Personal/Bespoke`; `workbench` is a subfolder. Select the chat you want to continue from the phone, then choose **Connect this chat** in **Connections**.
+Open the repository root, select Claude, Codex or Gemini, and start with **Ask first**. Use the repository root rather than an incidental subfolder. Select the chat you want to continue from the phone, then choose **Connect this chat** in **Connections**.
 
 From Telegram, send `/status`, then a harmless request such as "Read the README and report the test command without modifying files." The request appears in the same chat. Try `/agent codex`, `/mode ask`, `/chats` and `/use <number>`. Full access is never available remotely; Auto requires **Phone requests may** / `jarvis.remoteModeCeiling` to allow it.
 
@@ -94,9 +94,9 @@ Schedules and pending reports persist within their host/profile. Transferring th
 
 The shared session-connection interface and channel adapter contract separate host/session selection from messaging transport. A future WhatsApp or Jarvis app integration can use this entry point. Those providers are not implemented or offered as working connections yet.
 
-## Away mode (0.11.0 source)
+## Away mode
 
-Away requires 0.11.0 or newer. Version 0.11.1 is now installed in both hosts; reload VS Code or restart desktop when idle to activate the update. Copy queued text before restarting because queues are in memory. Click **Away** beside Connections, resolve blocked checks and review warnings. Start it before leaving, then use **/away** on mobile data to inspect the host. Desktop Away holds its sleep blocker between jobs; VS Code reports its sleep/window limitations and requires the window to stay running. No existing routine needs to be recreated.
+Away requires a current build. Reload VS Code or restart desktop when idle to activate an installed update. Older builds have memory-only queues; the new [recovery implementation](recovery.md) protects work queued after activation. Click **Away** beside Connections, resolve blocked checks and review warnings. Start it before leaving, then use **/away** on mobile data to inspect the host. Desktop Away holds its sleep blocker between jobs; VS Code reports its sleep/window limitations and requires the window to stay running. No existing routine needs to be recreated.
 
 **/away summary** reports running work, pending approvals, routines and recent completions. Changes are sent automatically while Away is on; unchanged summaries are suppressed. **/away off** ends oversight and releases the desktop Away blocker without canceling work. The current session's recent outcomes are kept in memory; existing chat history and routine report persistence are separate. Explicit disconnect, project changes and host shutdown end Away. Closing the laptop lid or manually suspending can still stop work.
 

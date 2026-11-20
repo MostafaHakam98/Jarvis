@@ -900,7 +900,7 @@ for (const support of ['missing', 'unavailable', 'idle'] as const) test(`Send no
   assert.equal(agents.claude.runs[1]?.conversationId, 'S1');
 });
 
-test('failed Send now preserves the message, attachments and original queue ordering', async () => {
+test('uncertain Send now preserves order and attachments and requires review before a retry', async () => {
   const { chat, agents } = fixture(); const end = deferred<void>();
   agents.claude.script = async () => { if (agents.claude.runs.length === 1) await end.promise; };
   agents.claude.steer = async () => { throw new Error('Delivery failed'); };
@@ -908,8 +908,12 @@ test('failed Send now preserves the message, attachments and original queue orde
   await chat.send('older'); chat.attach({ id: 'image', label: 'keep.png', content: '', image: { mimeType: 'image/png', base64: 'keep' } });
   await chat.send('force'); const before = chat.state.queue;
   await chat.forceQueued(chat.state.queue![1]!.id);
-  assert.deepEqual(chat.state.queue, before);
+  assert.deepEqual(chat.state.queue?.map(({ interrupted: _, reviewKey: _key, ...item }) => item), before);
+  assert.equal(chat.state.queue![1]!.interrupted, true);
   end.resolve(); await first;
+  assert.equal(agents.claude.runs.length, 1, 'uncertain steering is not automatically replayed');
+  await assert.rejects(chat.resumeQueue(), /Review interrupted/);
+  chat.allowRetry(chat.state.queue![1]!.id, chat.state.queue![1]!.reviewKey!); await chat.resumeQueue();
   assert.equal(agents.claude.runs[2]?.images?.[0]?.base64, 'keep');
 });
 

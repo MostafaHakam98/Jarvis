@@ -37,6 +37,10 @@ export interface PickOptions<T> {
 export interface EditorContext { path: string; languageId: string; selection?: { text: string; startLine: number; endLine: number } }
 
 export interface Platform {
+  /** Stable pane identity for host-local recovery; routines use their scheduler's separate recovery policy. */
+  workRecovery?: string | false;
+  /** Stable profile data directory; recovery must not follow a shared/downloaded speech-model directory. */
+  workStorage?: string;
   canRestoreCheckpoint?(): boolean;
   connections?: { connect(paneId: string, channel: 'telegram'): Promise<void>; show(): Promise<void> };
   /** Electron needs a separate picker/message endpoint for each chat. Native VS Code pickers need no fork. */

@@ -4,7 +4,7 @@ import type { LocalSpeech } from '../../../vscode/src/local-speech.js';
 export type SpeechEngine = Pick<LocalSpeech, 'installed' | 'transcribe' | 'dispose'>;
 
 /**
- * Speech recognition for phone voice notes (H8 in docs/remote-control-plan.md). The bridge owns one worker, separate
+ * Speech recognition for phone voice notes (see docs/development/architecture.md). The bridge owns one worker, separate
  * from the chats' microphones, and transcribes one note at a time in arrival order. Nothing is downloaded or started
  * until the first voice note; that note then prepares the environment and model if they are missing.
  */

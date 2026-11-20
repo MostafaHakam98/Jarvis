@@ -1,0 +1,24 @@
+# Jarvis documentation
+
+Start with the [product vision](product/vision.md) and [ordered roadmap](product/roadmap.md). They distinguish working capabilities, the source changes in this checkout, and future development. The [verification register](verification/README.md) is the authoritative list of open acceptance checks.
+
+| Need | Read |
+| --- | --- |
+| Connect VS Code/desktop to your phone | [Telegram guide](guides/telegram.md) |
+| Work with the laptop off | [Self-hosted server executor](guides/server.md) |
+| Recover queued or interrupted work | [Restart recovery](guides/recovery.md) |
+| Prepare a running host before leaving | [Away mode](guides/away-mode.md) |
+| Install optional Windows tools | [Windows setup](guides/windows.md) |
+| Build, verify or repair profile data | [Development](development/README.md) |
+| Understand the current engine and planned boundaries | [Architecture](development/architecture.md) |
+| Inspect competitor evidence and decisions | [Research](research/competitors.md) |
+| Explore ideas outside the current roadmap | [Unscheduled idea catalog](product/ideas.md) |
+| Test the phone, background behavior or recovery | [Verification register](verification/README.md) |
+
+The root and app READMEs remain the entry points for installation and everyday chat use. Run commands from the repository root unless a guide says otherwise.
+
+## Documentation maintenance
+
+Update capability status and verification when behavior changes. A built feature is distinct from device/account acceptance and from activating a release in a running app. Keep outstanding checks visible until evidence exists. Product ideas are proposals, not a claim that integrations, a server or a mobile app have been deployed.
+
+The November 17–19 component audits, machine-specific evidence JSON, completed competitor/Away/remote implementation narratives, and obsolete background walkthrough were superseded by this structure. The brainstorming catalog is retained under Product with explicit historical/unscheduled status. Current limitations and acceptance gates were carried into the verification register and guides; selected product ideas are prioritized in the roadmap. Historical reports remain recoverable from version history rather than competing with current instructions. Existing `.tmp` logs are local historical evidence, not portable CI results.

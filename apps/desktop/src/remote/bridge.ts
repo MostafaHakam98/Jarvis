@@ -10,6 +10,8 @@ import type { ChannelAdapter, Choice, Inbound, Outbound, Sender } from './types.
 
 /** What the bridge needs from `ChatWorkspace.remote`. */
 export interface RemoteWorkspace {
+  queue?(paneId: string): { id: string; text: string; attachments: string[]; interrupted?: boolean; reviewKey?: string }[];
+  recover?(paneId: string, action: 'resume' | 'remove' | 'retry', id: string | undefined, ceiling: 'ask' | 'auto'): Promise<void>;
   providers?(ids: AgentId[]): Promise<import('../../../vscode/src/away.js').AwayCheck[]>;
   pendingLocal?(): TurnEvent[];
 
@@ -129,6 +131,7 @@ export class RemoteBridge {
   private warned = false;
   private generation = 0;
   private readonly restores = new Map<string, { paneId: string; id: string; paths: string[]; expiresAt: number; generation: number }>();
+  private readonly retries = new Map<string, { paneId: string; id: string; expiresAt: number; fingerprint: string }>();
   private observing: Promise<void> = Promise.resolve();
   private sending: Promise<void> = Promise.resolve();
   private readonly now: () => number;
@@ -143,6 +146,7 @@ export class RemoteBridge {
   attach(workspace: RemoteWorkspace | undefined, folder: string | undefined) {
     this.generation++;
     this.restores.clear();
+    this.retries.clear();
     this.pendingVoice = 0;
     this.workspace = workspace; this.folder = folder;
     for (const turn of this.turns.values()) { turn.cancel?.(); turn.replyAbort.abort(); }
@@ -227,6 +231,7 @@ export class RemoteBridge {
       '/chats: the open chats; /use <number> to switch',
       '/new: start a new conversation',
       '/stop: stop the current request',
+      '/queue: review saved work; /queue resume, remove <id>, retry <id>',
       '/agent [claude|codex|gemini]: inspect or change the phone chat agent',
       '/mode [ask|auto|plan]: inspect or change its mode within the desktop ceiling',
       '/folders and /open <name>: approved repositories',
@@ -247,6 +252,40 @@ export class RemoteBridge {
     const chat = chats.find(item => item.id === current);
     const state = (item: RemoteChat) => item.waiting ? 'waiting for you' : item.busy ? 'working' : 'idle';
     switch (name) {
+      case 'queue': {
+        if (!workspace?.queue || !workspace.recover || !current) return this.say('Select a chat with /use first. Queue recovery requires a current Jarvis build.');
+        const [action, id] = args.trim().split(/\s+/);
+        try {
+          const items = workspace.queue(current);
+          if (!action || action === 'list') return this.say(items.length ? [
+            'Queued work (recovered work stays paused):',
+            ...items.map(item => `${item.id}${item.interrupted ? ' — INTERRUPTED: may already have performed actions' : ''}: ${clip(item.text || item.attachments.join(', '), 140)}${item.attachments.length ? ` (${item.attachments.length} attachments)` : ''}`),
+            'Inspect the transcript/files/checkpoints before retrying interrupted work. /queue retry <id> prepares confirmation; /queue remove <id> discards; /queue resume starts allowed work within the current phone permission ceiling.',
+          ].join('\n') : 'No queued work in this chat.');
+          if (action === 'resume') {
+            await workspace.recover(current, 'resume', undefined, this.options.ceiling());
+            return this.say('Queue resume requested within the current phone permission ceiling. /status shows progress.');
+          }
+          if (action === 'confirm') {
+            const pending = id ? this.retries.get(id) : undefined; if (id) this.retries.delete(id);
+            const item = items.find(item => item.id === pending?.id);
+            if (!pending || pending.paneId !== current || pending.expiresAt < this.now() || !item?.interrupted || JSON.stringify(item) !== pending.fingerprint) return this.say('Retry confirmation expired or the request changed. Review it again with /queue.');
+            await workspace.recover(current, 'retry', item.id, this.options.ceiling());
+            return this.say('Retry allowed; work stays paused. /queue resume starts it.');
+          }
+          const item = items.find(item => item.id === id);
+          if (!item) return this.say('Use an exact request ID from /queue.');
+          if (action === 'remove') { await workspace.recover(current, 'remove', item.id, this.options.ceiling()); return this.say('Queued request removed.'); }
+          if (action === 'retry' && item.interrupted) {
+            for (const [key, pending] of this.retries) if (pending.expiresAt < this.now()) this.retries.delete(key);
+            if (this.retries.size >= 20) return this.say('Too many retry confirmations. Wait a minute and review again.');
+            const token = randomBytes(8).toString('hex');
+            this.retries.set(token, { paneId: current, id: item.id, expiresAt: this.now() + 60_000, fingerprint: JSON.stringify(item) });
+            return this.say(`Interrupted request: ${clip(item.text || item.attachments.join(', '), 300)}\nIt may already have performed actions. Inspect the transcript, files and /checkpoints. After checking, /queue confirm ${token} allows retry but does not start work. This confirmation expires in one minute.`);
+          }
+          return this.say('Use /queue, /queue resume, /queue remove <id> or /queue retry <interrupted-id>.');
+        } catch (error) { return this.say(error instanceof Error ? error.message : 'Queue recovery failed.'); }
+      }
       case 'checkpoints': case 'changes': case 'restore': case 'restore-confirm': {
         const generation = this.generation;
         if (!workspace?.checkpoints || !workspace.reviewCheckpoint || !workspace.restoreCheckpoint || !current) return this.say('Select a chat with /use first. Checkpoints require a current Jarvis build.');
@@ -320,7 +359,7 @@ export class RemoteBridge {
         try {
           await workspace.handle(current, { type: name === 'new' ? 'newConversation' : 'stop' });
           return this.say(name === 'new' ? `Started a new conversation in "${chat.title}".`
-            : `Stopped.${chat.queued ? ` ${chat.queued} queued request(s) are paused; resume them on the desktop.` : ''}`);
+            : `Stopped.${chat.queued ? ` ${chat.queued} queued request(s) are paused; review them with /queue.` : ''}`);
         } catch (error) { return this.say(error instanceof Error ? error.message : String(error)); }
       }
       default: return this.say('Unknown command. /help lists what I understand.');

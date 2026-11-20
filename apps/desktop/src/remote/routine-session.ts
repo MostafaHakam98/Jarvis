@@ -17,7 +17,7 @@ export function routineSession(task: Routine, platform: Platform, ceiling: () =>
     get: <T>(key: string, fallback: T): T => key === 'refinePrompts' ? 'off' as T : platform.settings.get(key, fallback),
     update: (key, value) => platform.settings.update(key, value), onDidChange: listener => platform.settings.onDidChange(listener),
   };
-  const panel = new JarvisPanel({ ...platform, settings }, () => changed(), undefined, agents);
+  const panel = new JarvisPanel({ ...platform, settings, workRecovery: false }, () => changed(), undefined, agents);
   changed = () => activity(panel.busy, panel.transcript.some(entry => entry.kind === 'ask' && entry.state === 'pending'));
   const watcher = new TurnWatcher(event => { if (event.type === 'finished') finished = event; for (const listener of listeners) listener(event); });
   const subscription = panel.observe(message => watcher.observe(id, message));

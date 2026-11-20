@@ -1,6 +1,6 @@
 # Windows setup and acceptance
 
-The Windows x64 build of Jarvis 0.9.5 adds an optional-tools page to the desktop NSIS installer. The app does not contain provider accounts or pre-authenticated agents. Install the selected CLIs, then sign in separately from **Jarvis → Accounts**. The same installed CLIs are discoverable by the VS Code extension.
+The Windows x64 installer includes an optional-tools page to the desktop NSIS installer. The app does not contain provider accounts or pre-authenticated agents. Install the selected CLIs, then sign in separately from **Jarvis → Accounts**. The same installed CLIs are discoverable by the VS Code extension.
 
 ## Installer selections
 

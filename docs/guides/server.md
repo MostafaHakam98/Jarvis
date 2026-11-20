@@ -66,8 +66,12 @@ journalctl --user -u jarvis-executor -n 50
 
 Stop the foreground pairing process before starting this service. Ensure the service environment's PATH includes your provider CLI installations, or set their absolute paths in settings. For operation after logging out, arrange user lingering with the host administrator; a user service alone does not guarantee it survives logout. See the [systemd service reference](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html).
 
-The unit restarts failed processes, limits stop time and terminates its child process group on shutdown. SIGINT/SIGTERM stop polling and agents. After an unexpected shutdown Jarvis reports that interrupted requests need review; it does not blindly resubmit them. Routines keep their existing durable result delivery and missed-interval rules. The service does not override laptop lid/sleep policy; its host must stay awake. The boot folder is the explicit **--folder** argument; approved repository choices remain persisted for **/folders** and **/open**.
+The unit restarts failed processes, limits stop time and terminates its child process group on shutdown. SIGINT/SIGTERM stop polling and agents. With the queue-recovery source changes, ordinary queued/active requests are recovered paused. Review them through `/chats`, `/use` and `/queue`; uncertain work requires explicit retry confirmation. See [restart recovery](recovery.md). Older builds report an unclean shutdown without preserving ordinary queue payloads. Routines keep their existing durable result delivery and missed-interval rules. The service does not override laptop lid/sleep policy; its host must stay awake. The boot folder is the explicit **--folder** argument; approved repository choices remain persisted for **/folders** and **/open**.
 
 ## Acceptance still required
 
 Development tests use fake Telegram and provider adapters, temporary repositories and isolated ownership paths. No real bot is taken over and no cloud machine is deployed by those tests. Verify real phone delivery, provider login, sleep/logout/restart behavior and voice on the chosen server before relying on unattended work. Existing Windows and phone acceptance gates remain unchanged.
+
+## Calendar jobs and email
+
+Current routines accept intervals from 1m to 30d; `1d` and `7d` are elapsed intervals, not timezone-aware daily/weekly calendar rules. Results currently go to the paired Telegram account. Email, calendar schedules and WhatsApp are not implemented. The [next server-jobs increment](../product/roadmap.md#1--reliable-server-jobs-and-reports) adds those scheduling/delivery foundations in stages.

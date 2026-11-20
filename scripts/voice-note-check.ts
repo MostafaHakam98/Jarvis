@@ -1,4 +1,4 @@
-// Item 2.1 of docs/remote-control-plan.md: does the local speech worker transcribe a Telegram voice note (OGG
+// See docs/verification/telegram.md: does the local speech worker transcribe a Telegram voice note (OGG
 // container, Opus audio) as it arrives, without converting it first? Runs the real faster-whisper worker on this
 // computer; nothing is uploaded. Opt-in, because it needs the speech environment and model already downloaded:
 //   npm run test:voice-note                        the bundled fixture (OGG/Opus, 48 kHz mono, as Telegram records)

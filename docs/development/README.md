@@ -1,6 +1,6 @@
 # Development, verification and profile recovery
 
-## Reproduce the 0.9.5 checks
+## Build and verify the current source
 
 Use Node 22 or newer. The lockfile is part of the release.
 
@@ -30,13 +30,13 @@ Use `JARVIS_EXTENSION_PATH` and `JARVIS_EXPECT_EXTENSION_VERSION` to test the in
 
 Electron Builder is a root build tool. The scoped minimatch override updates affected modern consumers while retaining the function API expected by legacy minimatch 3 consumers. `scripts/dependency-check.mjs` exercises both APIs and a real directory filter.
 
-As of 2026-11-18, [GHSA-fc5q-39xc-vjpf](https://github.com/advisories/GHSA-fc5q-39xc-vjpf) affects picomatch through 4.0.7 and has no patched release. It is used by development packaging tools, not shipped Jarvis bundles. `npm ci` runs `prepare:dependencies`, applying an exact-source-hash-checked mitigation to the installed parser. Repeated extglobs (`+(...)` and `*(...)`) throw before regex generation; ordinary globs and non-repeated `@(a|b)` remain supported. Jarvis's package patterns do not require repeated extglobs. Packaging refuses unmitigated or unexpected dependency source. `npm ci --ignore-scripts` requires an explicit `npm run prepare:dependencies` afterward.
+The project retains a mitigation for [GHSA-fc5q-39xc-vjpf](https://github.com/advisories/GHSA-fc5q-39xc-vjpf) in the locked packaging toolchain; inspect the fresh audit output for current upstream status. It is used by development packaging tools, not shipped Jarvis bundles. `npm ci` runs `prepare:dependencies`, applying an exact-source-hash-checked mitigation to the installed parser. Repeated extglobs (`+(...)` and `*(...)`) throw before regex generation; ordinary globs and non-repeated `@(a|b)` remain supported. Jarvis's package patterns do not require repeated extglobs. Packaging refuses unmitigated or unexpected dependency source. `npm ci --ignore-scripts` requires an explicit `npm run prepare:dependencies` afterward.
 
-This is a temporary restriction, not an upstream security fix. Tests cover the reported dangerous patterns under a child-process deadline, normal matching, legacy API compatibility, idempotence and unexpected-source rejection. The audit gate retains raw npm reports in `.tmp/dependency-audit{,-runtime}.json`, requires zero runtime findings, permits only the reviewed advisory and paths, and expires **2026-12-18**. Unknown findings fail. Remove the patch/exception and rerun compatibility, UI and package checks when an upstream fix is available. Plain `npm audit` will still report the upstream advisory; do not describe the whole tree as vulnerability-free.
+This is a temporary restriction, not an upstream security fix. Tests cover the reported dangerous patterns under a child-process deadline, normal matching, legacy API compatibility, idempotence and unexpected-source rejection. The audit gate retains raw npm reports in `.tmp/dependency-audit{,-runtime}.json`, requires zero runtime findings, permits only the reviewed advisory and paths, and expires **2026-12-18**. Unknown findings fail. Remove the patch/exception and rerun compatibility, UI and package checks when an upstream fix is available. If the locked advisory is still reported, plain `npm audit` will continue to show it; do not infer a clean whole-tree scan from the runtime result.
 
 ## Source history and CI
 
-The previously unversioned checkout now has a local baseline on `FIX-audit-hardening-HA`. No remote was invented or pushed. Use `safe-git` and `safe-glab` for repository work. The repository-local hook is enabled with:
+This checkout has local source history and CI definitions. No authoritative remote is currently configured. Use `safe-git` and `safe-glab` for repository work. The repository-local hook is enabled with:
 
 ```bash
 safe-git config --local core.hooksPath .githooks
@@ -44,7 +44,7 @@ safe-git config --local core.hooksPath .githooks
 
 The global hook was not edited. The local hook checks staged files for credential patterns and environment files, allowing legitimate Python IPC `print` and API-key environment-variable names. It is a targeted guard, not a complete secret scanner. Never commit real profiles, tokens or audio recordings.
 
-GitHub Actions verifies Linux checks/packages and native Windows installer/zip packaging; GitLab CI verifies Linux checks/packages. Both retain artifacts. These definitions have local execution/syntax evidence; there is no remote pipeline result until an authoritative remote is connected and run.
+The GitHub Actions definitions cover Linux checks/packages and native Windows installer/zip packaging; GitLab CI definitions cover Linux checks/packages. Both retain artifacts. These definitions have local execution/syntax evidence; there is no remote pipeline result until an authoritative remote is connected and run.
 
 ## Deadlines and retries
 
@@ -60,8 +60,12 @@ To restore, stop the affected host when its work is finished, keep a copy of the
 
 ## Windows optional tools and release evidence
 
-See [Windows setup](windows-setup.md) for installer selections, retries, private runtime discovery and native acceptance. `npm run test:windows-setup` exercises PowerShell setup plans and failure handling without downloading tools; Windows CI additionally installs/probes the providers and runs the installed app UI smoke test. This is not provider sign-in or live phone acceptance.
+See [Windows setup](../guides/windows.md) for installer selections, retries, private runtime discovery and native acceptance. `npm run test:windows-setup` exercises PowerShell setup plans and failure handling without downloading tools; Windows CI additionally installs/probes the providers and runs the installed app UI smoke test. This is not provider sign-in or live phone acceptance.
 
 After packaging, run `node scripts/release-evidence.mjs --linux` or `--windows` to record package hashes, host platform and revision context. Missing expected packages fail. Local dirty source is recorded explicitly; remote pipelines use their supplied commit SHA. CI artifacts retain this manifest and dependency reports. No authoritative remote is configured in the current checkout, so no remote green result is claimed.
 
 On this machine, the installed desktop's Wayland smoke initially crashed in the compositor. An isolated `env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 JARVIS_DESKTOP_EXECUTABLE=/opt/Jarvis/jarvis node scripts/desktop-test.mjs ui` passed without changing the desktop session or app settings. Native Wayland behavior remains a separate environment-specific check.
+
+## Ordinary queue recovery
+
+The shared engine now journals queued/active requests separately from portable archives. See [behavior, storage failures and limits](../guides/recovery.md) and [verification](../verification/recovery.md). Routines retain their separate durable scheduling/outbox policy. Do not use normal profiles or real account turns to simulate corruption/restart in automated tests.

@@ -4,11 +4,11 @@ The Jarvis panel as its own window, for Ubuntu and Windows, without VS Code. Sam
 
 Everything in the [VS Code guide](../vscode/README.md) applies, except where this page says otherwise.
 
-Version 0.9.5, **Jarvis Remote**, includes Telegram text control, voice notes, routines and desktop completion notifications, with bounded speech/RPC waits and profile recovery.
+**Jarvis Remote** includes Telegram text control, voice notes, routines and desktop completion notifications, with bounded speech/RPC waits and profile recovery.
 
 ## Install
 
-On Windows, the 0.9.5 setup offers Claude/Codex CLI checkboxes plus Gemini, private Node, Git, Python and VS Code. Existing CLIs are kept; provider sign-in remains separate. See [Windows setup and acceptance](../../docs/windows-setup.md).
+On Windows, setup offers Claude/Codex CLI checkboxes plus Gemini, private Node, Git, Python and VS Code. Existing CLIs are kept; provider sign-in remains separate. See [Windows setup and acceptance](../../docs/guides/windows.md).
 
 | System | File in `apps/desktop/release/` | How |
 | --- | --- | --- |
@@ -49,7 +49,7 @@ Jarvis puts an icon in the system tray (on Ubuntu, the top bar). Its menu shows 
 - The first time the window hides, a notification says that Jarvis is still running.
 - **Notify when done** (Settings, on by default): when Jarvis is hidden or unfocused, a system notification reports completion, failure, or a pending approval/question. Click it to bring Jarvis forward and open that chat. Stop is silent. System notification permissions and Do Not Disturb still apply.
 - **No idle sleep while an agent works.** While any chat is working (including while it waits for your approval), Jarvis asks the system not to suspend: on Ubuntu this shows as an "Electron (suspend)" inhibitor in `gnome-session-inhibit --list`. The screen may still turn off. When every chat is idle, normal sleep returns.
-- **Testing it by hand:** [docs/testing-background-mode.md](../../docs/testing-background-mode.md), which also works while other Jarvis instances run.
+- **Testing it by hand:** [docs/verification/background.md](../../docs/verification/background.md), which also works while other Jarvis instances run.
 - **Limits.** Closing the laptop lid, choosing Suspend yourself, or a low battery still suspends the computer, and work pauses until it wakes. Hiding the window stops voice recording and spoken replies, as minimizing does. Without a tray (some desktops have none), closing the window quits as before, even with the setting on.
 
 ## Phone remote with Telegram
@@ -119,7 +119,7 @@ Telegram bot conversations are not end-to-end encrypted; requests and replies tr
 
 Automated checks cover pairing, authorization, commands, approvals and stale buttons, message ordering, rate limits, reply splitting, bot offsets, cancellation, desktop notifications and mode ceilings. Browser checks cover the Telegram transcript badge, masked token field and pairing controls. Desktop smoke checks use an isolated profile without a real bot token and exercise settings, the tray and close-to-tray behavior.
 
-**Basic Telegram text and voice input were confirmed by the user after the connection and speech fixes. Full acceptance is still pending.** Follow [testing-telegram-remote.md](../../docs/testing-telegram-remote.md) with your bot and a phone on mobile data. This is the remaining acceptance gate for the Phase 1 POC; automated fake Bot API tests do not establish live Telegram delivery. Windows tray and notification behavior also require a Windows run.
+**Basic Telegram text and voice input were confirmed by the user after the connection and speech fixes. Full acceptance is still pending.** Follow [phone acceptance checks](../../docs/verification/telegram.md) with your bot and a phone on mobile data. This is the remaining acceptance gate for the Phase 1 POC; automated fake Bot API tests do not establish live Telegram delivery. Windows tray and notification behavior also require a Windows run.
 
 ## Differences from the extension
 
@@ -218,7 +218,7 @@ Create routines from **Routines** above the chats: choose a name, an approved re
 
 `/routine help` lists create, list/show, pause/resume, run once, stop/remove, agent/mode, interval and task-edit controls. Pause affects future runs; Stop also cancels the active run. A local repository check does not fetch remote commits unless the saved task explicitly requests it. Use **Start Jarvis at login** to start this profile hidden in the tray after signing in. It does not wake the laptop or prevent idle suspend between runs.
 
-See [Work in VS Code, then continue through Telegram](../../docs/using-vscode-and-telegram.md) for the real-project setup and [live acceptance checks](../../docs/testing-telegram-remote.md). The VS Code extension also includes the bridge. Open **Connections** and choose **Connect this chat** to connect the selected chat, or **Connect existing bot** to transfer an idle bot between hosts without pairing again. The same dialog manages first-time setup and Disconnect; its toolbar button shows a green or red dot while Telegram is on. Only one host polls at a time; routines remain saved in their originating host.
+See [Work in VS Code, then continue through Telegram](../../docs/guides/telegram.md) for the real-project setup and [live acceptance checks](../../docs/verification/telegram.md). The VS Code extension also includes the bridge. Open **Connections** and choose **Connect this chat** to connect the selected chat, or **Connect existing bot** to transfer an idle bot between hosts without pairing again. The same dialog manages first-time setup and Disconnect; its toolbar button shows a green or red dot while Telegram is on. Only one host polls at a time; routines remain saved in their originating host.
 
 ## Checkpoints, browser context and tool connections
 
@@ -228,7 +228,7 @@ The desktop shares code checkpoints, selected-file restore and Telegram checkpoi
 
 **Tool connections (MCP)** is available in the same menu and through **Connections**. Provider CLIs retain configuration/credentials; Jarvis lists names/status and offers supported add/remove/authentication controls. Complete active work before modifying connections. Advanced configuration and Gemini authentication use native provider tools. VS Code inline editor suggestions are extension-only.
 
-For Telegram/routines without either window, see [always-on executor setup](../../docs/always-on-executor.md). A chosen host needs its own repository and signed-in provider CLIs; deployment and phone acceptance remain separate.
+For Telegram/routines without either window, see [always-on executor setup](../../docs/guides/server.md). A chosen host needs its own repository and signed-in provider CLIs; deployment and phone acceptance remain separate.
 
 ## Away mode
 
@@ -239,3 +239,7 @@ Away summaries report running/queued work, pending approvals, routines and recen
 Keep the laptop plugged in and the lid open. Manual suspend, shutdown and losing network access still interrupt work. Readiness is a point-in-time check; account availability can change. Away does not restart automatically after quitting or migrate work to a server.
 
 Checkpoint capacity bounds protection rather than blocking the chat: each snapshot holds up to 10,000 files and 64 MB, with files that have uncommitted changes first, then source/configuration files, smallest first. Larger repositories continue with an informational **limited coverage** notice. Review the excluded-file list; excluded files cannot be restored. Genuine snapshot I/O failures still pause the request. These limits do not protect external effects such as changing disks or remote systems.
+
+## Restart recovery
+
+The current source journals ordinary queued/active requests, including their attachment payloads and provider options, in the selected profile. Reopening restores them paused. Interrupted or unacknowledged work requires Review retry and explicit acknowledgement before Resume/Send now; actions may already have happened. The paired phone can inspect/remove/allow/resume through `/queue`. This also works on the executor. See [recovery behavior and limits](../../docs/guides/recovery.md). Older running builds keep their memory-only queues until the updated source is installed and activated.

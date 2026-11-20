@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { HistorySnapshot } from './history.js';
 import { inactiveEntries } from './history.js';
 import { ActionFailure } from '@jarvis/audio/errors';
@@ -6,6 +6,7 @@ import { clip, UsageLimitReached, type Agent, type AgentEvent, type AgentId, typ
 import { imageUrl } from './attachments.js';
 import { brief, worthRefining, type Refiner } from './refine.js';
 import { doing } from './activity.js';
+import type { WorkJournal, WorkRecovery } from './recovery.js';
 
 export type Entry = (
   | { kind: 'worker'; id: string; label: string; parentId?: string; status: import('./agents/types.js').WorkerStatus; prompt?: string; result?: string }
@@ -24,13 +25,14 @@ export interface Attachment { id: string; label: string; content: string; image?
 export interface QueuedFile { id: string; label: string; preview?: string; detail?: string }
 export interface ConversationRef { id: string; title: string }
 export interface ChatState {
+  recoveryError?: string;
   queueSending?: string;
   /** Epoch ms when a paused queue resumes by itself after a usage limit resets. */
   queueResumesAt?: number;
   earlierMessages?: number;
   agent: AgentId; mode: Mode; busy: boolean; status?: string; enhancing?: boolean;
   /** editing: open in the queue editor, which then also gets each attachment's preview (images) or content (text). */
-  queue?: { id: string; text: string; attachments: string[]; mode: Mode; editing?: boolean; files?: QueuedFile[] }[]; queuePaused?: boolean;
+  queue?: { id: string; text: string; attachments: string[]; mode: Mode; interrupted?: boolean; reviewKey?: string; editing?: boolean; files?: QueuedFile[] }[]; queuePaused?: boolean;
   conversation?: ConversationRef; attachments: { id: string; label: string; preview?: string }[]; usage?: Usage;
 }
 export type ChatPatch =
@@ -90,6 +92,7 @@ interface Queued {
   id: string; text: string; attachments: Attachment[]; voice: boolean; mode: Mode; options: RunOptions; continuation?: boolean; forced?: boolean; request?: string; via?: string; modeCeiling?: Mode;
   /** Set while the user edits the item: what Cancel restores. The queue waits for this item until the edit ends. */
   editing?: { text: string; attachments: Attachment[] };
+  interrupted?: boolean;
 }
 /** Clipboard images commonly all arrive as image.png. Only replace text context by label. */
 function withAttachment(list: Attachment[], attachment: Attachment): Attachment[] {
@@ -98,6 +101,7 @@ function withAttachment(list: Attachment[], attachment: Attachment): Attachment[
   return [...list.filter(item => !replaces(item)), attachment];
 }
 const title = (text: string) => text.replace(/\s+/g, ' ').trim().slice(0, 80) || 'New conversation';
+const reviewKey = (item: Queued) => createHash('sha256').update(JSON.stringify(item)).digest('hex');
 /** Modes from least to most permissive. `plan` only reads and proposes. */
 const PERMISSIVENESS: Record<Mode, number> = { plan: 0, ask: 1, auto: 2, full: 3 };
 /** The chat's mode, unless it allows more than the ceiling: then the ceiling. A chat in plan mode stays in plan mode. */
@@ -117,6 +121,8 @@ export class Chat {
   private conversation: ConversationRef | undefined;
   private busy = false;
   private queue: Queued[] = [];
+  private journalActive: Queued | undefined;
+  private recoveryBlocked: string | undefined;
   /** Set while a queue paused by a usage limit waits for the limit to reset. */
   private limitWait: { at: number; timer: ReturnType<typeof setTimeout> } | undefined;
   private draining = false;
@@ -138,19 +144,68 @@ export class Chat {
   constructor(private readonly agents: Record<AgentId, Agent>, private readonly cwd: string, private readonly memory: ChatMemory,
     private readonly publish: (patch: ChatPatch) => void, private agent: AgentId = 'claude', private mode: Mode = 'ask',
     private readonly refiner?: Refiner, private readonly workspace = '', private readonly execution?: () => RunOptions,
-    private readonly beforeTurn?: (text: string) => Promise<{ finish(): Promise<void>; notice?: string } | undefined>) {}
+    private readonly beforeTurn?: (text: string) => Promise<{ finish(): Promise<void>; notice?: string } | undefined>,
+    private readonly journal?: WorkJournal, private readonly remoteCeiling?: () => 'ask' | 'auto') {}
 
   get state(): ChatState {
-    return { earlierMessages: this.earlier.length, agent: this.agent, mode: this.mode, busy: this.busy, ...(this.status ? { status: this.status } : {}), ...(this.enhancing ? { enhancing: true } : {}),
+    return { earlierMessages: this.earlier.length, agent: this.agent, mode: this.mode, busy: this.busy, ...(this.recoveryBlocked ? { recoveryError: this.recoveryBlocked } : {}), ...(this.status ? { status: this.status } : {}), ...(this.enhancing ? { enhancing: true } : {}),
       ...(this.conversation ? { conversation: this.conversation } : this.handoff ? { conversation: { id: '', title: this.handoff.title } } : {}), ...(this.usage[this.agent] ? { usage: this.usage[this.agent] } : {}),
-      queue: this.queue.map(({ id, text, attachments, mode, editing }) => ({ id, text, attachments: attachments.map(item => item.label), mode,
+      queue: this.queue.map(item => { const { id, text, attachments, mode, editing, interrupted } = item; return { id, text, attachments: attachments.map(item => item.label), mode, ...(interrupted ? { interrupted, reviewKey: reviewKey(item) } : {}),
         // Previews only for the item being edited: state is published often, and images are large.
-        ...(editing ? { editing: true, files: attachments.map(file => ({ id: file.id, label: file.label, ...(file.image ? { preview: imageUrl(file.image) } : { detail: clip(file.content, 4000) }) })) } : {}) })),
+        ...(editing ? { editing: true, files: attachments.map(file => ({ id: file.id, label: file.label, ...(file.image ? { preview: imageUrl(file.image) } : { detail: clip(file.content, 4000) }) })) } : {}) }; }),
       queuePaused: this.queuePaused,
       ...(this.steering ? { queueSending: this.steering.id } : {}), ...(this.limitWait ? { queueResumesAt: this.limitWait.at } : {}),
       attachments: this.attachments.map(({ id, label, image }) => ({ id, label, ...(image ? { preview: imageUrl(image) } : {}) })) };
   }
   get transcript(): Entry[] { return this.entries; }
+  /** Restore intent, never live processes or approvals. Even quota retries wait for a fresh operator decision. */
+  restoreWork(saved: WorkRecovery) {
+    this.idle();
+    if (!saved.queue.length && !saved.active) return;
+    this.archiveId = saved.archiveId; this.agent = saved.agent;
+    this.conversation = saved.conversation; this.handoff = saved.handoff;
+    this.queue = structuredClone([...(saved.active ? [{ ...saved.active, interrupted: true }] : []), ...saved.queue]) as Queued[];
+    for (const item of this.queue) {
+      if (item.interrupted) item.continuation = true;
+      // An editor open at shutdown reopens as the last saved request, not as an abandoned editing lock.
+      if (item.editing) { item.text = item.editing.text; item.attachments = item.editing.attachments; delete item.editing; }
+      this.clampRemote(item);
+    }
+    this.queuePaused = true;
+    this.next = this.queue.reduce((latest, item) => Math.max(latest, Number(/^e(\d+)$/.exec(item.id)?.[1] ?? 0)), this.next);
+    this.notice('Saved work recovered and paused. Review queued requests and attachments, then Resume. Interrupted requests may already have performed actions: check the transcript, files and checkpoints before allowing a retry.', 'info');
+    this.changed();
+  }
+  recoveryProblem(message: string) { this.recoveryBlocked = message; this.queuePaused = true; this.notice(message, 'error'); this.changed(); }
+  private saveWork() {
+    if (this.disposed) return;
+    if (this.recoveryBlocked) throw new ActionFailure(this.recoveryBlocked);
+    try {
+      this.journal?.save({ archiveId: this.archiveId, agent: this.agent,
+        ...(this.conversation ? { conversation: this.conversation } : {}), ...(this.handoff ? { handoff: this.handoff } : {}),
+        queue: this.queue.filter(item => item.id !== this.journalActive?.id), ...(this.journalActive ? { active: this.journalActive } : {}) });
+    } catch (error) { this.queuePaused = true; throw error; }
+  }
+  private clampRemote(item: Queued) {
+    if (item.via) { item.modeCeiling = clampMode(item.modeCeiling ?? 'ask', this.remoteCeiling?.() ?? 'auto'); item.mode = clampMode(item.mode, item.modeCeiling); }
+  }
+  /** Acknowledges uncertain execution; Resume remains a separate action. */
+  allowRetry(id: string, key: string) {
+    const item = this.queue.find(item => item.id === id);
+    if (!item?.interrupted || this.busy) return;
+    if (reviewKey(item) !== key) throw new ActionFailure('This request changed. Review it again before allowing a retry.');
+    item.interrupted = false; this.saveWork(); this.changed();
+  }
+  /** Phone recovery can only reduce authority, including for requests originally queued locally. */
+  async recoverRemote(action: 'resume' | 'remove' | 'retry', id: string | undefined, ceiling: 'ask' | 'auto') {
+    if (this.busy) throw new ActionFailure('Stop or finish this chat before recovering queued work.');
+    if (action === 'remove') { if (id) this.removeQueued(id); return; }
+    for (const item of this.queue) { item.modeCeiling = clampMode(item.modeCeiling ?? ceiling, ceiling); item.mode = clampMode(item.mode, item.modeCeiling); }
+    if (action === 'retry') { const item = this.queue.find(item => item.id === id); if (item) this.allowRetry(item.id, reviewKey(item)); return; }
+    if (this.queue.some(item => item.interrupted)) throw new ActionFailure('Review interrupted requests and allow a retry or remove them before resuming.');
+    this.cancelLimitWait(); this.saveWork(); this.queuePaused = false; this.changed();
+    void this.drain().catch(error => this.recoveryProblem(error instanceof Error ? error.message : String(error)));
+  }
   get snapshot(): HistorySnapshot {
     return { format: 'jarvis-chat', version: 1, id: this.archiveId, title: this.conversation?.title ?? this.handoff?.title ?? title((this.earlier.find(item => item.kind === 'user') ?? this.entries.find(item => item.kind === 'user'))?.text ?? ''),
       workspace: this.cwd, agent: this.agent, source: this.historySource, updatedAt: Date.now(), entries: [...this.earlier, ...this.entries],
@@ -249,11 +304,13 @@ export class Chat {
 
   /** Phone requests carry their own attachments, preserve composer drafts, and run within their mode ceiling. */
   async send(text: string, voice = false, options?: RunOptions, remote?: RemoteRequest): Promise<void> {
+    if (this.disposed) throw new ActionFailure('This chat is closed.');
     if (!text.trim() && !(remote ? remote.attachments?.length : this.attachments.length)) return;
     if (this.queue.length >= 10) throw new ActionFailure('The queue is full (10 requests). Remove a queued request before sending another.');
     if (!this.busy && !this.queue.length) this.queuePaused = false;
     this.queue.push({ id: this.id(), text: text.trim(), attachments: remote ? structuredClone(remote.attachments ?? []) : this.attachments, voice, mode: clampMode(this.mode, remote?.modeCeiling),
       options: structuredClone({ ...this.execution?.(), ...options }), ...(remote ? { via: remote.via, modeCeiling: remote.modeCeiling } : {}) });
+    try { this.saveWork(); } catch (error) { this.queue.pop(); this.queuePaused = true; throw error; }
     if (!remote) this.attachments = [];
     this.changed();
     await this.drain();
@@ -262,6 +319,7 @@ export class Chat {
   removeQueued(id: string) {
     if (this.steering?.id === id) return;
     this.queue = this.queue.filter(item => item.id !== id);
+    this.saveWork();
     if (!this.queue.length) this.cancelLimitWait();
     this.changed();
   }
@@ -272,16 +330,19 @@ export class Chat {
     if (this.steering?.id === id) throw new ActionFailure('This request is being sent now.');
     if (item.editing) return;
     item.editing = { text: item.text, attachments: item.attachments };
+    this.saveWork();
     this.changed();
   }
   attachQueued(id: string, attachment: Attachment) {
     const item = this.edited(id);
     item.attachments = withAttachment(item.attachments, attachment);
+    this.saveWork();
     this.changed();
   }
   detachQueued(id: string, attachmentId: string) {
     const item = this.edited(id);
     item.attachments = item.attachments.filter(file => file.id !== attachmentId);
+    this.saveWork();
     this.changed();
   }
   async saveQueued(id: string, text: string): Promise<void> {
@@ -291,6 +352,7 @@ export class Chat {
     // An enhanced prompt kept from a usage-limit retry described the old words.
     if (trimmed !== item.editing!.text) delete item.request;
     item.text = trimmed; delete item.editing;
+    this.saveWork();
     this.changed();
     await this.drain();
   }
@@ -298,6 +360,7 @@ export class Chat {
     const item = this.queue.find(item => item.id === id);
     if (!item?.editing) return;
     item.text = item.editing.text; item.attachments = item.editing.attachments; delete item.editing;
+    this.saveWork();
     this.changed();
     await this.drain();
   }
@@ -311,11 +374,15 @@ export class Chat {
   async forceQueued(id: string): Promise<void> {
     const item = this.queue.find(item => item.id === id);
     if (!item || this.steering || item.editing) return;
+    this.clampRemote(item);
+    if (item.interrupted) throw new ActionFailure('Review this interrupted request and allow its retry first.');
     let release!: () => void;
     this.steering = { id, settled: new Promise(resolve => { release = resolve; }) };
     this.changed();
     const active = this.activeRun;
     try {
+      // A crash between steering and acknowledgement must not silently resend this message.
+      if (active) { item.interrupted = true; this.saveWork(); }
       const agent = this.agents[this.agent];
       const result = active && !active.abort.signal.aborted && clampMode(active.mode, item.modeCeiling) === active.mode
         ? await untilAborted(Promise.resolve(agent.steer?.({ ...item.options, text: [item.text, ...item.attachments.map(file => file.content)].filter(Boolean).join('\n\n'),
@@ -326,8 +393,10 @@ export class Chat {
         this.queue = this.queue.filter(queued => queued !== item);
         this.add({ kind: 'user', id: this.id(), text: item.text, attachments: item.attachments.map(file => file.label), ...(item.via ? { via: item.via } : {}), ...(item.voice ? { voice: true } : {}) });
       } else if (active?.abort.signal.aborted) {
+        item.interrupted = true;
         this.notice('The run was stopped. Your message is still queued.', 'info');
       } else {
+        delete item.interrupted;
         item.forced = true;
         this.queue = [item, ...this.queue.filter(queued => queued !== item)];
         if (result === 'resume' && active) {
@@ -338,14 +407,18 @@ export class Chat {
         if (!active) this.queuePaused = false;
       }
     } catch (error) {
+      if (item.interrupted) this.queuePaused = true;
       if (!this.disposed) this.notice(active?.abort.signal.aborted ? 'The run was stopped before delivery was confirmed. Your message is still queued.'
         : `Could not confirm Send now. Your message is still queued. ${error instanceof Error ? error.message : String(error)}`, active?.abort.signal.aborted ? 'info' : 'error');
     } finally {
-      this.steering = undefined; release(); this.changed();
+      this.steering = undefined; release(); this.saveWork(); this.changed();
     }
     await this.drain();
   }
-  async resumeQueue() { this.cancelLimitWait(); this.queuePaused = false; this.changed(); await this.drain(); }
+  async resumeQueue() {
+    if (this.queue.some(item => item.interrupted)) throw new ActionFailure('Review interrupted requests and allow a retry or remove them before resuming.');
+    this.cancelLimitWait(); this.saveWork(); this.queuePaused = false; this.changed(); await this.drain();
+  }
   private async drain(): Promise<void> {
     if (this.draining || this.queuePaused) return;
     this.draining = true;
@@ -353,20 +426,27 @@ export class Chat {
       while (this.queue.length && !this.queuePaused) {
         if (this.steering) await this.steering.settled;
         // The next request is open in the editor: wait for Save or Cancel rather than send it half edited or out of order.
-        if (!this.queue.length || this.queuePaused || this.queue[0]!.editing) break;
+        if (!this.queue.length || this.queuePaused || this.queue[0]!.editing || this.queue[0]!.interrupted) break;
         const next = this.queue.shift()!;
+        this.journalActive = next;
+        try { this.saveWork(); }
+        catch (error) { this.journalActive = undefined; this.queue.unshift(next); this.queuePaused = true; this.changed(); throw error; }
         const outcome = await this.runTurn(next);
+        this.journalActive = undefined;
         if (this.disposed) break;
         if (outcome === 'failed' && next.forced) {
           // A failed continuation must not consume the user's only in-memory copy of their attachments.
           this.queue.unshift(next); this.changed();
         }
+        try { this.saveWork(); }
+        catch (error) { this.queuePaused = true; this.recoveryProblem(error instanceof Error ? error.message : String(error)); break; }
       }
     } finally { this.draining = false; }
   }
 
   /** On a usage limit, records on the item what a retry needs and returns the limit error. */
   private async runTurn(item: Queued): Promise<'completed' | 'failed' | UsageLimitReached> {
+    this.clampRemote(item);
     const { text, attachments, voice, mode, options, continuation = false, via } = item;
     this.cancelLimitWait();
     const user: Extract<Entry, { kind: 'user' }> = { kind: 'user', id: this.id(), text: text.trim(), attachments: attachments.map(item => item.label), ...(via ? { via } : {}), ...(voice ? { voice: true } : {}) };
@@ -394,6 +474,7 @@ export class Chat {
         this.status = `Handing it to ${agent.label}…`; this.changed();
       }
       sent = request;
+      item.request = request; this.saveWork();
       const continuationNote = continuation && !/^[/!$]/.test(request.trimStart()) ? 'Continue the in-progress task using the work already done, applying this user update:' : '';
       const prompt = [this.handoff?.text, continuationNote, request, ...attachments.map(item => item.content)].filter(Boolean).join('\n\n');
       const images = attachments.flatMap(item => item.image ? [item.image] : []);
@@ -423,7 +504,10 @@ export class Chat {
         if (progressed) item.continuation = true;
         // Publish the failure while this turn is still busy, so observers and notifications see its real outcome.
         this.queue.unshift(item); this.waitForLimit(error);
-      } else this.notice(error instanceof ActionFailure ? error.message : `Something went wrong: ${error instanceof Error ? error.message : String(error)}`, 'error');
+      } else {
+        if (!executionWork && !this.queue.includes(item) && !item.forced) this.queue.unshift(item);
+        this.notice(error instanceof ActionFailure ? error.message : `Something went wrong: ${error instanceof Error ? error.message : String(error)}`, 'error');
+      }
     } finally {
       try {
         if (checkpoint && executionWork && !executionSettled) {
@@ -451,7 +535,10 @@ export class Chat {
     const others = this.queue.length - 1;
     const kept = others ? `This request and ${others} queued ${others === 1 ? 'request are' : 'requests are'} kept` : 'This request is kept in the queue';
     if (at && at > Date.now()) {
-      const timer = setTimeout(() => { this.limitWait = undefined; void this.resumeQueue(); }, Math.min(at - Date.now() + LIMIT_GRACE, 2 ** 31 - 1));
+      const timer = setTimeout(() => {
+        this.limitWait = undefined;
+        void this.resumeQueue().catch(error => this.recoveryProblem(error instanceof Error ? error.message : String(error)));
+      }, Math.min(at - Date.now() + LIMIT_GRACE, 2 ** 31 - 1));
       timer.unref?.();
       this.limitWait = { at, timer };
       this.notice(`${error.message} ${kept} and will send after the limit resets at ${clock(at)}. Choose Resume to try sooner, or remove ${others ? 'them' : 'it'} to cancel.`, 'error');
@@ -513,7 +600,7 @@ export class Chat {
     resolve(answer);
   }
 
-  dispose() { this.disposed = true; this.queue = []; this.stop(); for (const agent of Object.values(this.agents)) agent.dispose(); }
+  dispose() { this.disposed = true; this.queue = []; this.stop(); for (const agent of Object.values(this.agents)) agent.dispose(); this.journal?.dispose?.(); }
 
   private apply(event: AgentEvent, first: string) {
     // Provider IDs can overlap between the main agent and its workers.
@@ -531,6 +618,7 @@ export class Chat {
           this.conversation = { id: event.id, title: this.conversation?.title ?? this.handoff?.title ?? title(first) };
           this.handoff = undefined;
           this.memory.remember(this.agent, this.conversation);
+          try { this.saveWork(); } catch (error) { this.stop(); throw error; }
           this.changed();
         }
         break;
