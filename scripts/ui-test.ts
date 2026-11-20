@@ -649,7 +649,7 @@ async function routinesChecks(page: Page, app: string, theme: string) {
   await page.locator('#sheetTitle', { hasText: 'Routines' }).waitFor();
   const body = page.locator('.routinesBody');
   assert.equal(await body.locator('img').count(), 0, 'routine text is never HTML');
-  assert.match(await body.innerText(), /hourly-check · saycraft[\s\S]*Every 1h · codex \/ ask · Last run done[\s\S]*Report waiting for Telegram/);
+  assert.match(await body.innerText(), /hourly-check · saycraft[\s\S]*Every 1h · codex \/ ask · Last run done[\s\S]*Report waiting to send/);
   await page.getByRole('button', { name: 'Run now', exact: true }).click();
   assert.deepEqual((await posted(page)).at(-1), { type: 'routines', action: 'run', name: 'hourly-check' });
   assert.equal(await page.getByRole('button', { name: 'Run now', exact: true }).isDisabled(), true, 'one request at a time');
@@ -668,10 +668,10 @@ async function routinesChecks(page: Page, app: string, theme: string) {
   await send(page, { type: 'routinesForm', routines: snapshot });
 
   await page.getByRole('button', { name: 'New routine', exact: true }).click();
-  const form = page.locator('.routineForm');
+  const form = page.locator('.routineForm:not(.missionForm)');
   assert.equal(await form.locator('select').nth(0).inputValue(), 'saycraft', 'the open repository is preselected');
-  assert.equal(await form.locator('select').nth(2).inputValue(), 'claude', 'new routines start from the Telegram chat agent');
-  assert.equal(await form.locator('select').nth(3).inputValue(), 'plan');
+  assert.equal(await form.locator('select').nth(1).inputValue(), 'claude', 'new routines start from the Telegram chat agent');
+  assert.equal(await form.locator('select').nth(2).inputValue(), 'plan');
   assert.equal(await form.locator('option[value="auto"]').count(), 0, 'auto is offered only within the phone ceiling');
   const submit = page.getByRole('button', { name: 'Create routine', exact: true });
   await form.getByLabel('Name').fill('Hourly Check');
@@ -680,10 +680,14 @@ async function routinesChecks(page: Page, app: string, theme: string) {
   await form.getByLabel('Name').fill('hourly-check');
   assert.match(await form.innerText(), /already exists/);
   await form.getByLabel('Name').fill('nightly');
-  await form.getByLabel('Interval count').fill('12'); await form.getByLabel('Interval unit').selectOption('h');
+  await form.getByLabel('Schedule').fill('weekdays 25:00');
+  assert.match(await form.innerText(), /schedule such as/, 'an invalid schedule explains the accepted forms');
+  await form.getByLabel('Schedule').fill('weekdays 09:00 UTC');
+  assert.match(await form.locator('.schedulePreview').innerText(), /^Next: .+, .+, .+ \(UTC\)$/, 'the next runs are previewed while typing');
+  await form.getByLabel('Schedule').fill('12h');
   await form.getByLabel('Repository').selectOption('docs');
   await submit.click();
-  assert.deepEqual((await posted(page)).at(-1), { type: 'routines', action: 'create', name: 'nightly', repository: 'docs', every: '12h', prompt: 'Summarize new commits.', agent: 'claude', mode: 'plan' });
+  assert.deepEqual((await posted(page)).at(-1), { type: 'routines', action: 'create', name: 'nightly', repository: 'docs', every: '12h', prompt: 'Summarize new commits.', agent: 'claude', mode: 'plan', notify: 'always', catchUp: 'once', destinations: ['telegram'] });
   await send(page, { type: 'toast', text: 'At most 20 routines can be saved.' });
   await send(page, { type: 'routinesForm', routines: snapshot });
   assert.equal(await form.isVisible(), true, 'a refused create keeps the draft');
@@ -694,11 +698,46 @@ async function routinesChecks(page: Page, app: string, theme: string) {
 
   await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
   assert.equal(await form.getByLabel('Name').isDisabled(), true); assert.equal(await form.getByLabel('Repository').isDisabled(), true);
-  await form.getByLabel('Interval count').fill('30'); await form.getByLabel('Interval unit').selectOption('m');
+  await form.getByLabel('Schedule').fill('30m'); await form.getByLabel('Reports').selectOption('changes');
   await page.getByRole('button', { name: 'Save changes', exact: true }).click();
-  assert.deepEqual((await posted(page)).at(-1), { type: 'routines', action: 'edit', name: 'hourly-check', every: '30m', prompt: snapshot.routines[0]!.prompt, agent: 'codex', mode: 'ask' });
+  assert.deepEqual((await posted(page)).at(-1), { type: 'routines', action: 'edit', name: 'hourly-check', every: '30m', prompt: snapshot.routines[0]!.prompt, agent: 'codex', mode: 'ask', notify: 'changes', catchUp: 'once', destinations: ['telegram'] });
   await send(page, { type: 'routinesForm', routines: { ...snapshot, routines: [{ ...snapshot.routines[0]!, every: '30m' }] } });
   assert.equal(await form.isVisible(), false);
+
+  // Run history, mission control and the decision queue.
+  const rich: Snapshot = { ...snapshot, timezone: 'UTC', email: { configured: true, addresses: [{ address: 'me@example.com', verified: true }] },
+    routines: [{ ...snapshot.routines[0]!, every: 'weekdays 09:00 UTC', notify: 'changes', destinations: ['telegram', 'email:me@example.com'], upcoming: [now + 3_600_000],
+      runs: [{ id: 'r1', trigger: 'catch-up', status: 'done', startedAt: now - 120_000, durationMs: 90_000, missed: 2, reason: 'The host was asleep or suspended at the scheduled time.', summary: '<b>2 new commits</b>',
+        deliveries: [{ id: 'd1', destination: 'telegram', state: 'sent', attempts: 1 }, { id: 'd2', destination: 'email:me@example.com', state: 'failed', attempts: 6, error: 'Refused' }] }] }],
+    missions: [{ name: 'fix-paging', repository: 'saycraft', objective: 'Fix the off-by-one.', acceptance: [], agent: 'claude', mode: 'ask', state: 'awaiting', usedMinutes: 3, maxMinutes: 120, updatedAt: now,
+      steps: [{ id: 1, title: 'Reproduce', state: 'verified', checkpoint: false, verify: 'npm test', evidence: { command: 'npm test', passed: true, exitCode: 0 } }, { id: 2, title: 'Fix', state: 'claimed', checkpoint: true }]}],
+    decisions: [{ id: 'abcd1234', mission: 'fix-paging', kind: 'checkpoint', text: 'Checkpoint after step 2.', createdAt: now, options: [{ value: 'continue', label: 'Continue' }, { value: 'abort', label: 'Abort' }] },
+      { id: 'd2', delivery: 'd2', kind: 'delivery', text: 'Report failed after 6 attempts.', createdAt: now, options: [{ value: 'retry', label: 'Retry' }, { value: 'discard', label: 'Discard' }] }] };
+  await send(page, { type: 'routinesForm', routines: rich });
+  const text = await body.innerText();
+  assert.match(text, /Waiting for you \(2\)/i); assert.match(text, /npm test: passed/); assert.match(text, /Agent claim, not verified/);
+  assert.match(text, /To Telegram, me@example\.com/); assert.match(text, /Changes only/);
+  assert.equal(await body.locator('b').count(), 0, 'run summaries are text');
+  await body.locator('.routineHistory summary').click();
+  assert.match(await body.locator('.routineHistory').innerText(), /catch-up · done in 2m · 2 missed[\s\S]*asleep[\s\S]*Telegram: sent · me@example\.com: failed/);
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  assert.deepEqual((await posted(page)).at(-1), { type: 'missions', action: 'decide', option: 'continue', name: 'fix-paging', decision: 'abcd1234' });
+  await send(page, { type: 'routinesForm', routines: rich });
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  assert.deepEqual((await posted(page)).at(-1), { type: 'missions', action: 'decide', option: 'retry', delivery: 'd2' });
+  await send(page, { type: 'routinesForm', routines: rich });
+  await page.getByRole('button', { name: 'New mission', exact: true }).click();
+  const missionForm = page.locator('.missionForm');
+  await missionForm.getByLabel('Name').fill('ship-docs'); await missionForm.getByLabel('Objective').fill('Document the jobs feature.');
+  await missionForm.getByLabel('Acceptance criteria').fill('- Links resolve\nGuide explains DST');
+  await page.getByRole('button', { name: 'Start planning', exact: true }).click();
+  assert.deepEqual((await posted(page)).at(-1), { type: 'missions', action: 'create', name: 'ship-docs', repository: 'saycraft', objective: 'Document the jobs feature.', agent: 'claude', acceptance: ['Links resolve', 'Guide explains DST'] });
+  await send(page, { type: 'routinesForm', routines: { ...rich, missions: [...rich.missions!, { ...rich.missions![0]!, name: 'ship-docs', state: 'planning', steps: [] }] } });
+  assert.equal(await missionForm.isVisible(), false, 'a created mission closes its form');
+  await page.getByRole('button', { name: 'New routine', exact: true }).click();
+  assert.equal(await form.getByLabel('me@example.com').isVisible(), true, 'verified email addresses are offered as destinations');
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await send(page, { type: 'routinesForm', routines: snapshot });
 
   for (const width of [650, 320]) {
     await page.setViewportSize({ width, height: 820 });
@@ -1427,7 +1466,7 @@ try {
     await page.click('#queueItems .queueNow');
     assert.match((await page.textContent('#modal .sheet'))!, /may already have changed files/);
     assert.equal(await page.locator('#modal .sheet script').count(), 0);
-    await page.getByRole('button', { name: 'I checked the work — allow retry' }).click();
+    await page.getByRole('button', { name: 'I checked the work: allow retry' }).click();
     assert.deepEqual((await posted(page)).slice(beforeRetry), [{ type: 'allowRetry', id: 'interrupted', confirmed: true, reviewKey: 'a'.repeat(64) }]);
     await send(page, { type: 'state', state: { ...state().chat, queuePaused: true, queue: [{ id: 'interrupted', text: 'Reviewed task', mode: 'ask', attachments: [] }] } });
     assert.equal(await page.isDisabled('#resumeQueue'), false);

@@ -1,4 +1,5 @@
 import { APP_VERSION } from '../version.js';
+import { childEnv } from './env.js';
 import { claudeModels } from '../composer-options.js';
 import type { AgentCatalog, AgentEvent, SteerResult } from './types.js';
 import { relative, isAbsolute } from 'node:path';
@@ -131,7 +132,7 @@ export class ClaudeAgent implements Agent {
   async login(action: AccountAction) { await authCommand(await this.cli(), ['auth', 'login', '--claudeai'], action); }
   async logout() { await authCommand(await this.cli(), ['auth', 'logout']); }
   async connection(): Promise<Connection> {
-    const env = { ...process.env }; delete env.CLAUDECODE;
+    const env = { ...childEnv() }; delete env.CLAUDECODE;
     const { file, args } = await this.cli();
     const { stdout } = await execute(file, [...args, 'auth', 'status', '--json'], { env, timeout: 15_000, maxBuffer: 64_000, windowsHide: true });
     const status = JSON.parse(stdout) as { loggedIn?: boolean; authMethod?: string; subscriptionType?: string; email?: string };
@@ -142,7 +143,7 @@ export class ClaudeAgent implements Agent {
   /** Plan quota without a model request: an idle session answers /usage over the control channel, then closes. */
   private async planUsage(): Promise<Usage | undefined> {
     const [executable, sdk] = await Promise.all([this.find(), this.sdk()]);
-    const env: Record<string, string | undefined> = { ...process.env, CLAUDE_AGENT_SDK_CLIENT_APP: `jarvis/${APP_VERSION}` };
+    const env: Record<string, string | undefined> = { ...childEnv(), CLAUDE_AGENT_SDK_CLIENT_APP: `jarvis/${APP_VERSION}` };
     delete env.CLAUDECODE;
     const abortController = new AbortController();
     let release = () => {};
@@ -163,7 +164,7 @@ export class ClaudeAgent implements Agent {
   async catalog(cwd: string): Promise<AgentCatalog> {
     const [executable, sdk] = await Promise.all([this.find(), this.sdk()]);
     const abortController = new AbortController();
-    const env = { ...process.env }; delete env.CLAUDECODE;
+    const env = { ...childEnv() }; delete env.CLAUDECODE;
     let release!: () => void;
     const closed = new Promise<void>(resolve => { release = resolve; });
     async function* idle(): AsyncIterable<SDKUserMessage> { await closed; }
@@ -200,7 +201,7 @@ export class ClaudeAgent implements Agent {
     const abort = () => abortController.abort();
     signal.addEventListener('abort', abort, { once: true });
     if (signal.aborted) abort();
-    const env: Record<string, string | undefined> = { ...process.env, CLAUDE_AGENT_SDK_CLIENT_APP: `jarvis/${APP_VERSION}` };
+    const env: Record<string, string | undefined> = { ...childEnv(), CLAUDE_AGENT_SDK_CLIENT_APP: `jarvis/${APP_VERSION}` };
     delete env.CLAUDECODE;
     let stderr = '';
     try {
@@ -246,7 +247,7 @@ export class ClaudeAgent implements Agent {
     signal.addEventListener('abort', abort, { once: true });
     if (signal.aborted) abort();
     // Forwards the CLI's session state, which otherwise only the SDK sees: 'idle' after a result is its signal that the turn is over.
-    const env: Record<string, string | undefined> = { ...process.env, CLAUDE_AGENT_SDK_CLIENT_APP: `jarvis/${APP_VERSION}`, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1' };
+    const env: Record<string, string | undefined> = { ...childEnv(), CLAUDE_AGENT_SDK_CLIENT_APP: `jarvis/${APP_VERSION}`, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1' };
     delete env.CLAUDECODE;
     let stderr = '';
     const streamed = new Set<string>();

@@ -1217,6 +1217,41 @@ body[data-jarvis-theme]:not([data-jarvis-theme="host"]) {
 .routineHint { margin: 0 0 10px; color: var(--vscode-editorWarning-foreground, #c69c55); font-size: 12px; }
 .routineProblem { min-height: 18px; margin: 8px 0 0; color: var(--muted); font-size: 12px; }
 .routineFormActions { display: flex; gap: 8px; margin-top: 6px; }
+/* Jobs 0.12: schedule preview, delivery targets, run history. */
+.schedulePreview[data-valid="true"] { color: var(--vscode-testing-iconPassed, #73bd91); }
+.routineSend { margin: 12px 0 0; padding: 0; border: 0; }
+.routineSend legend { font-weight: 500; padding: 0; margin-bottom: 5px; }
+.routineDestinations { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; }
+.routineCheck { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; overflow-wrap: anywhere; }
+.routineCheck input { width: auto; }
+.routineMuted { color: var(--muted); font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
+.routineHistory { margin-top: 4px; font-size: 12px; }
+.routineHistory summary { cursor: pointer; color: var(--muted); }
+.routineHistory ol { margin: 6px 0 0; padding-left: 16px; display: flex; flex-direction: column; gap: 6px; }
+.routineRun { display: flex; flex-direction: column; gap: 2px; }
+.routineRun[data-status="failed"] .routineRunHead, .routineRun[data-status="missed"] .routineRunHead { color: var(--vscode-errorForeground, #df7774); }
+.routineRun[data-status="unchanged"] .routineRunHead { color: var(--muted); }
+.routineRunSummary { opacity: .85; overflow-wrap: anywhere; }
+.routineDeliveries { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+/* Mission control and the decision queue. */
+.routinesSectionTitle { margin: 18px 0 8px; font-size: 12px; font-weight: 600; letter-spacing: .02em; text-transform: uppercase; color: var(--muted); }
+.decisionQueue .routinesSectionTitle { color: var(--vscode-editorWarning-foreground, #c69c55); }
+.decisionCard, .missionCard { display: flex; flex-direction: column; gap: 6px; padding: 12px; margin-bottom: 8px; border: 1px solid var(--edge); border-radius: 10px; min-width: 0; }
+.decisionCard { border-left: 3px solid var(--vscode-editorWarning-foreground, #c69c55); background: color-mix(in srgb, var(--vscode-editorWarning-foreground, #c69c55) 6%, transparent); }
+.decisionText { margin: 0; font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; }
+.decisionCard .routineActions, .missionCard .routineActions { justify-content: flex-start; }
+.missionCard[data-state="running"] { border-left: 3px solid var(--focus); }
+.missionCard[data-state="done"] { opacity: .9; }
+.missionCard > strong { font-weight: 500; font-size: 13px; overflow-wrap: anywhere; }
+.missionSteps { margin: 2px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.missionStep { display: grid; grid-template-columns: 16px 1fr; column-gap: 6px; }
+.missionStep > small { grid-column: 2; }
+.missionStepIcon { text-align: center; font-weight: 700; color: var(--muted); }
+.missionStep[data-state="verified"] .missionStepIcon { color: var(--vscode-testing-iconPassed, #73bd91); }
+.missionStep[data-state="failed"] .missionStepIcon, .missionStep[data-state="interrupted"] .missionStepIcon { color: var(--vscode-errorForeground, #df7774); }
+.missionStep[data-state="claimed"] .missionStepIcon { color: var(--vscode-editorWarning-foreground, #c69c55); }
+.missionStep[data-state="running"] .missionStepIcon { color: var(--focus); }
+.missionHead { border-bottom: 0; padding-bottom: 6px; }
 @media (max-width: 520px) {
   .routinesBody { padding: 14px; }
   .routinesHead, .routineRow { flex-direction: column; }

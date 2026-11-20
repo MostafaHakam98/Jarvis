@@ -2,16 +2,22 @@ import { stat } from 'node:fs/promises';
 import { basename } from 'node:path';
 import { AwayMode, awaySummary, type AwayCheck } from '../../../vscode/src/away.js';
 import { appendFile } from 'node:fs/promises';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
-import type { RemoteSheet, RoutineRequest, RoutinesSnapshot } from '../../../vscode/src/protocol.js';
+import type { MissionRequest, RemoteSheet, RoutineRequest, RoutinesSnapshot } from '../../../vscode/src/protocol.js';
 import type { Secrets, Settings } from '../../../vscode/src/platform.js';
 import type { DesktopState } from '../platform.js';
 import type { JsonFile } from '../store.js';
 import type { TurnEvent } from '../turns.js';
 import { chunks, RemoteBridge, type AuditEvent, type Pairing, type RemoteStore, type RemoteWorkspace } from './bridge.js';
 import { RemoteRepositories } from './repositories.js';
-import { duration, interval, Routines, type Routine, type RoutineMode } from './routines.js';
+import { duration, interval, Routines, type CatchUp, type Notify, type Routine, type RoutineMode, type SessionTask } from './routines.js';
+import { Missions, OPTION_LABEL, type DecisionOption, type Mission } from './missions.js';
+import { DeliveryError, Outbox, type Owner } from './outbox.js';
+import { sendMail, SmtpError, smtpConfig, SMTP_FROM_ENV, SMTP_URL_ENV, type SmtpConfig } from './email.js';
+import { clipText, deliveryDecision, destinationLabel, EmailAddresses, JobSettings, missionDecision, missionItem, missionLine, parseDestinations, routineDetail, routineItem, routineLine, runLine } from './jobs.js';
+import { at, hostZone, parseSchedule } from './schedule.js';
+import { TelegramError } from './telegram.js';
 import { AGENT_IDS, type AgentId } from '../../../vscode/src/agents/types.js';
 import type { RemoteSpeech } from './speech.js';
 import type { RemoteReplies, ReplyPolicy } from './replies.js';
@@ -58,7 +64,7 @@ export interface RemoteControlOptions {
   speech?: Pick<RemoteSpeech, 'installed' | 'transcribe'>;
   replies?: Pick<RemoteReplies, 'render'>;
   openRepository?(path: string): Promise<void> | void;
-  routineSession?(task: Routine, path: string): RoutineSession;
+  routineSession?(task: SessionTask, path: string): RoutineSession;
   adapter?(token: string, offset: { get(): number | undefined; set(value: number): void }, health: (online: boolean) => void): ChannelAdapter & { call?<T>(method: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<T> };
 }
 export interface RoutineSession {
@@ -85,7 +91,15 @@ export class RemoteControl {
   private folder: string | undefined;
   readonly repositories: RemoteRepositories;
   readonly routines: Routines;
+  readonly missions: Missions;
+  readonly outbox: Outbox;
+  readonly jobSettings: JobSettings;
+  readonly emails: EmailAddresses;
+  /** Decision buttons sent to the phone: mission decisions and failed deliveries. */
+  private readonly decisionTokens = new Map<string, { key: string; mission?: string; decision?: string; delivery?: string; option: DecisionOption | 'discard' }>();
   private readonly routineBridges = new Set<RemoteBridge>();
+  private readonly announced = new Set<string>();
+  private readonly announcing = new Set<string>();
   private inputBridge: RemoteBridge | undefined;
 
   constructor(private readonly options: RemoteControlOptions) {
@@ -110,9 +124,18 @@ export class RemoteControl {
       reminderMinutes: () => options.settings.get('remoteAskReminderMinutes', 0),
       command: (name, args) => this.command(name, args),
     });
-    this.routines = new Routines({ state: options.state, pairing: () => this.bridge.pairing, available: () => this.connected && !!this.bridge.pairing,
-      run: (task, signal) => this.runRoutine(task, signal), report: (text, owner) => this.report(text, owner),
-      changed: () => options.routinesChanged?.(this.routinesSnapshot()) });
+    this.jobSettings = new JobSettings(options.state);
+    this.emails = new EmailAddresses(options.state);
+    this.outbox = new Outbox({ state: options.state, send: delivery => this.transport(delivery), quiet: owner => this.jobSettings.quiet(owner), changed: () => this.jobsChanged() });
+    const available = () => this.connected && !!this.bridge.pairing;
+    this.routines = new Routines({ state: options.state, pairing: () => this.bridge.pairing, available, outbox: this.outbox, blocked: () => !!this.missions?.busy,
+      run: (task, signal) => this.runSession(task, { repository: task.repository, repositoryPath: task.repositoryPath, owner: task.owner, label: `Routine ${task.name}` }, signal),
+      changed: () => this.jobsChanged() });
+    this.missions = new Missions({ state: options.state, pairing: () => this.bridge.pairing, available, outbox: this.outbox, blocked: () => this.routines.busy,
+      resolve: name => this.repositories.resolve(name), changed: () => this.jobsChanged(),
+      decide: async mission => { const id = mission.decision?.id; await this.announce(mission); if (id) this.announced.add(id); },
+      run: (spec, signal) => this.runSession({ id: `mission-${spec.session}`, name: spec.name, agent: spec.agent, mode: spec.mode, prompt: spec.prompt },
+        { repository: spec.repository, repositoryPath: spec.repositoryPath, label: `Mission ${spec.name}` }, signal) });
     this.away = new AwayMode({
       host: options.awayHost?.label ?? 'Jarvis host',
       context: () => {
@@ -126,7 +149,7 @@ export class RemoteControl {
             options.awayHost?.lifecycle() ?? { id: 'lifecycle', label: 'Host lifetime', level: 'warning', detail: 'Keep this host running and online; closing it stops phone work.' },
           ],
           tasks: chats.filter(chat => chat.busy || chat.waiting || chat.queued).map(chat => ({ id: chat.id, title: chat.title.slice(0, 100), state: chat.waiting ? 'waiting' as const : chat.busy ? 'working' as const : 'queued' as const, queued: chat.queued, local: true, ...(chat.agent ? { agent: chat.agent } : {}) })),
-          routines: this.routines.list().map(task => ({ name: task.name, repository: task.repository, agent: task.agent, enabled: task.enabled, status: task.status ?? 'not run', nextAt: task.nextAt, reportPending: !!task.pendingReport })),
+          routines: this.routines.list().map(task => ({ name: task.name, repository: task.repository, agent: task.agent, enabled: task.enabled, status: task.status ?? 'not run', nextAt: task.nextAt, reportPending: this.outbox.list(task.owner).some(item => item.source === task.name && item.state === 'queued') })),
         };
       },
       inspect: async () => {
@@ -214,6 +237,7 @@ export class RemoteControl {
       if (this.abort !== abort || this.online === online) return;
       this.online = online;
       this.options.changed(false);
+      if (online) this.announcePending();
     };
     const adapter = this.options.adapter?.(token, offset, health) ?? new TelegramAdapter({ token, offset, health,
       ...(this.options.fetch ? { fetch: this.options.fetch } : {}), log: text => console.warn(`Jarvis remote ${new Date().toISOString()}: ${text}`) });
@@ -226,7 +250,7 @@ export class RemoteControl {
       // A late getMe response must not overwrite a polling failure or conflict.
       if (this.online === undefined) health(true); else this.options.changed(false);
     }, () => {});
-    this.routines.start();
+    this.routines.start(); this.missions.start();
     adapter.start(event => abort.signal.aborted ? undefined : this.inbound(event), abort.signal).catch(error => {
       if (this.abort !== abort) return;
       this.problem = fatal(error) ? 'Telegram rejected the bot token. Paste a valid one below.' : `The phone remote stopped: ${error instanceof Error ? error.message : String(error)}`;
@@ -237,7 +261,7 @@ export class RemoteControl {
   stop(clearProblem = true) {
     this.away?.stop();
     this.options.ownership?.release(this.runningToken);
-    this.routines.stop();
+    this.routines.stop(); this.missions.stop();
     for (const bridge of this.routineBridges) bridge.attach(undefined, undefined);
     this.inputBridge = undefined;
     this.generation++;
@@ -291,11 +315,13 @@ export class RemoteControl {
   }
   async revokeRepository(name: string) {
     for (const task of this.routines.list().filter(task => task.repository === name)) await this.routines.change(task.name, 'stop');
+    for (const mission of this.missions.list().filter(item => item.repository === name && !['done', 'failed', 'aborted'].includes(item.state))) await this.missions.abort(mission.name);
     await this.repositories.remove(name); this.options.changed(false);
   }
   private async inbound(event: import('./types.js').Inbound) {
     const paired = this.bridge.pairing;
     if (paired && event.from?.userId === paired.userId && event.from.chatId === paired.chatId) {
+      if (event.kind === 'choice' && this.decisionTokens.has(event.token)) return this.decideChoice(event.token, event.id);
       if (event.kind === 'choice') {
         const bridge = [...this.routineBridges].find(item => item.accepts(event));
         this.inputBridge = bridge;
@@ -312,20 +338,109 @@ export class RemoteControl {
     const to: Sender = { channel: 'telegram', userId: pairing.userId, chatId: pairing.chatId };
     const parts = chunks(text);
     if (parts) await adapter.send(to, { kind: 'text', text, format: 'markdown' });
-    else await adapter.send(to, { kind: 'file', name: 'routine-report.md', bytes: Buffer.from(text), caption: text.slice(0, 200) });
+    else await adapter.send(to, { kind: 'file', name: 'jarvis-report.md', bytes: Buffer.from(text), caption: text.slice(0, 200) });
   }
-  private async runRoutine(task: Routine, signal: AbortSignal): Promise<string> {
+  /** SMTP settings come from the host's private environment, like the bot token. Undefined when email is not set up. */
+  smtp(): SmtpConfig | undefined {
+    const env = this.env;
+    return smtpConfig(env[SMTP_URL_ENV], env[SMTP_FROM_ENV]);
+  }
+  /** One outbox destination. Offline or re-paired owners wait (blocked); network ambiguity is uncertain, never "sent". */
+  private async transport(delivery: { destination: string; owner: Owner; subject: string; text: string }): Promise<string | undefined> {
+    if (delivery.destination === 'telegram') {
+      const pairing = this.bridge.pairing;
+      if (!pairing || pairing.userId !== delivery.owner.userId || pairing.chatId !== delivery.owner.chatId) throw new DeliveryError('Waiting for its owner to be paired again.', 'blocked');
+      if (!this.adapter || !this.connected) throw new DeliveryError('Telegram is not connected.', 'blocked');
+      try { await this.report(delivery.text, pairing); return undefined; }
+      catch (error) { throw new DeliveryError(error instanceof Error ? error.message : String(error), error instanceof TelegramError && error.code > 0 ? 'failed' : 'uncertain'); }
+    }
+    if (delivery.destination.startsWith('email:')) {
+      const address = delivery.destination.slice(6);
+      let config: SmtpConfig | undefined;
+      try { config = this.smtp(); } catch (error) { throw new DeliveryError(error instanceof Error ? error.message : String(error), 'blocked'); }
+      if (!config) throw new DeliveryError(`Email is not configured on this host (${SMTP_URL_ENV}).`, 'blocked');
+      if (!this.emails.verified(delivery.owner, address)) throw new DeliveryError('The address is no longer verified for this owner.', 'rejected');
+      try { return await sendMail(config, address, delivery.subject, delivery.text); }
+      catch (error) { throw new DeliveryError(error instanceof Error ? error.message : String(error), error instanceof SmtpError && error.uncertain ? 'uncertain' : 'failed'); }
+    }
+    throw new DeliveryError('Unknown destination.', 'failed');
+  }
+  /** Repaints an open Routines dialog and tells the phone about deliveries that need a decision. */
+  private jobsChanged() {
+    this.options.routinesChanged?.(this.routinesSnapshot());
+    const pairing = this.bridge.pairing;
+    if (!pairing || !this.connected) return;
+    for (const item of this.outbox.list(pairing)) {
+      if ((item.state !== 'failed' && item.state !== 'uncertain') || (item as { announced?: boolean }).announced) continue;
+      if (this.announcing.has(item.id)) continue;
+      this.announcing.add(item.id);
+      // Marked only once the phone has the message, so a failed send is announced again later.
+      void this.ask(deliveryDecision(item).text, `delivery:${item.id}`, deliveryDecision(item).options.map(option => ({ delivery: item.id, option: option.value })), pairing)
+        .then(() => { (item as { announced?: boolean }).announced = true; return this.options.state.save(); }).catch(() => {}).finally(() => this.announcing.delete(item.id));
+    }
+  }
+  /** Decisions raised while Telegram was off (for example missions interrupted by a restart) are sent once it is online. */
+  private announcePending() {
+    for (const { mission, decision } of this.missions.decisions()) {
+      if (this.announced.has(decision.id)) continue;
+      void this.announce(mission).then(() => { this.announced.add(decision.id); }).catch(() => {});
+    }
+    this.jobsChanged();
+  }
+  private async ask(text: string, key: string, choices: { mission?: string; decision?: string; delivery?: string; option: DecisionOption | 'discard' }[], owner: Owner) {
+    const pairing = this.bridge.pairing; const adapter = this.adapter;
+    if (!pairing || !adapter || pairing.userId !== owner.userId || pairing.chatId !== owner.chatId) throw new Error('Telegram is not connected to this owner.');
+    for (const [token, item] of this.decisionTokens) if (item.key === key) this.decisionTokens.delete(token);
+    while (this.decisionTokens.size > 200) this.decisionTokens.delete(this.decisionTokens.keys().next().value!);
+    const buttons = choices.map(choice => { const token = `d${randomBytes(6).toString('base64url')}`; this.decisionTokens.set(token, { key, ...choice }); return { label: choice.option === 'discard' ? 'Discard' : OPTION_LABEL[choice.option], token }; });
+    const to: Sender = { channel: 'telegram', userId: pairing.userId, chatId: pairing.chatId };
+    const body = text.length > 3500 ? `${text.slice(0, 3400)}…\n\n(Full text: /mission show)` : text;
+    await adapter.send(to, { kind: 'ask', key, text: body, choices: buttons });
+  }
+  /** A mission is waiting for its owner: one message with a button per allowed answer. */
+  private async announce(mission: Mission) {
+    const decision = mission.decision; if (!decision) return;
+    await this.ask(`Mission ${mission.name} needs you (${decision.kind}, /decide ${decision.id}):\n${decision.text}`, `decision:${mission.id}`,
+      decision.options.map(option => ({ mission: mission.name, decision: decision.id, option })), mission.owner);
+  }
+  private async decideChoice(token: string, id: string) {
+    const found = this.decisionTokens.get(token); const adapter = this.adapter; const pairing = this.bridge.pairing;
+    if (!adapter || !pairing) return;
+    const to: Sender = { channel: 'telegram', userId: pairing.userId, chatId: pairing.chatId };
+    if (!found) { await adapter.send(to, { kind: 'ack', id, text: 'This decision is no longer waiting.' }); return; }
+    await adapter.send(to, { kind: 'ack', id });
+    for (const [other, item] of this.decisionTokens) if (item.key === found.key) this.decisionTokens.delete(other);
+    let outcome: string;
+    try { outcome = await this.decideItem(found.decision ?? found.delivery ?? '', found.option, undefined); }
+    catch (error) { outcome = error instanceof Error ? error.message : String(error); }
+    await adapter.send(to, { kind: 'resolve', key: found.key, text: outcome });
+  }
+  /** Answers a decision by its ID: a mission decision or a failed delivery. */
+  private async decideItem(id: string, option: string, note: string | undefined): Promise<string> {
+    const owner = this.bridge.pairing; if (!owner) throw new Error('Pair your phone first.');
+    const waiting = this.missions.decisions().find(item => item.decision.id === id);
+    if (waiting) {
+      if (!waiting.decision.options.includes(option as DecisionOption)) throw new Error(`Choose one of: ${waiting.decision.options.join(', ')}.`);
+      return this.missions.decide(waiting.mission.name, id, option as DecisionOption, note);
+    }
+    const delivery = this.outbox.list(owner).find(item => item.id === id);
+    if (!delivery) throw new Error('No waiting decision has that ID. Use /decisions.');
+    if (option === 'retry') { await this.outbox.retry(id, owner); void this.outbox.flush(); return `Retrying the report to ${destinationLabel(delivery.destination)}${delivery.state === 'uncertain' ? ' (marked as a possible duplicate)' : ''}.`; }
+    if (option === 'discard') { await this.outbox.discard(id, owner); return 'Report discarded.'; }
+    throw new Error('Use retry or discard for a delivery.');
+  }
+  private async runSession(task: SessionTask, scope: { repository: string; repositoryPath: string; owner?: Owner; label: string }, signal: AbortSignal): Promise<string> {
     signal.throwIfAborted();
-    const repo = this.repositories.resolve(task.repository);
-    if (repo.path !== task.repositoryPath) throw new Error('The repository approval changed. Recreate the routine for the approved folder.');
-    if (!this.options.routineSession) throw new Error('Routine execution is unavailable in this Jarvis build.');
+    const repo = this.repositories.resolve(scope.repository);
+    if (repo.path !== scope.repositoryPath) throw new Error('The repository approval changed. Recreate the job for the approved folder.');
+    if (!this.options.routineSession) throw new Error('Background execution is unavailable in this Jarvis build.');
     const mode = task.mode === 'auto' && this.options.settings.get<string>('remoteModeCeiling', 'ask') !== 'auto' ? 'ask' : task.mode;
     const session = this.options.routineSession({ ...task, mode }, repo.path);
     const store = stateStore(this.options.state);
     const bridge = new RemoteBridge({
       adapter: { channel: 'telegram', capabilities: TELEGRAM_CAPABILITIES, start: async () => {}, send: (to, message) => {
         if (!this.adapter) return Promise.reject(new Error('Telegram is off.'));
-        return this.adapter.send(to, 'text' in message ? { ...message, text: `Routine ${task.name}\n${message.text}` } : message);
+        return this.adapter.send(to, 'text' in message ? { ...message, text: `${scope.label}\n${message.text}` } : message);
       } },
       store: { ...store, remotePane: () => session.workspace.chats()[0]?.id, setRemotePane: () => {} },
       ceiling: () => this.options.settings.get<string>('remoteModeCeiling', 'ask') === 'auto' ? 'auto' : 'ask', audit: event => this.audit(event),
@@ -333,7 +448,7 @@ export class RemoteControl {
       reminderMinutes: () => this.options.settings.get('remoteAskReminderMinutes', 0),
     });
     bridge.attach(session.workspace, repo.path); this.routineBridges.add(bridge);
-    const watcher = session.observe(event => { this.away.observe(event, task); void bridge.turn(event); });
+    const watcher = session.observe(event => { this.away.observe(event, { id: task.id, name: task.name, agent: task.agent, ...(scope.owner ? { owner: scope.owner } : {}) }); void bridge.turn(event); });
     try { return await session.run(signal); }
     finally { this.away.endRoutine(task.id); watcher.dispose(); await bridge.flush(); bridge.attach(undefined, undefined); this.routineBridges.delete(bridge); if (this.inputBridge === bridge) this.inputBridge = undefined; session.dispose(); }
   }
@@ -350,26 +465,75 @@ export class RemoteControl {
       if (!this.options.openRepository) return 'Repository switching is unavailable.';
       const repo = this.repositories.resolve(args); await this.options.openRepository(repo.path); return `Opened ${repo.name}.`;
     }
+    if (name === 'agenda') return this.agendaText(Number(args) || 24);
+    if (name === 'email') return this.emailCommand(args);
+    if (name === 'mission' || name === 'missions') return this.missionCommand(args);
+    if (name === 'decisions') return this.decisionsCommand();
+    if (name === 'decide') {
+      const match = /^(\S+)\s+(\S+)(?:\s+--\s+([\s\S]+))?$/.exec(args.trim());
+      if (!match) return 'Use /decide <id> <option>, for example /decide 1a2b3c4d approve. /decisions lists what is waiting.';
+      return this.decideItem(match[1]!, match[2]!.toLowerCase(), match[3]);
+    }
     if (name !== 'routine' && name !== 'routines') return undefined;
+    const owner = this.bridge.pairing;
     const [action = 'list', target = '', value = ''] = args.trim().split(/\s+/).filter(Boolean);
-    if (action === 'list') return this.routines.list().map(task => `${task.name}: ${task.status === 'running' ? 'running' : task.enabled ? 'on' : 'paused'}, every ${duration(task.intervalMs)}, ${task.repository}, ${task.agent}/${task.mode}${task.lastAt ? `, last ${new Date(task.lastAt).toLocaleString()}` : ''}`).join('\n') || 'No routines. Use /routine help to create one.';
-    if (action === 'help') return 'Create: /routine create <name> <interval> <repository> -- <task>\nExample: /routine create hourly-check 1h saycraft -- Check git status and recent commits, make no changes, and summarize updates.\nIntervals: 1m to 30d. Repository names come from /folders.\n/routine list | show <name> | pause <name> | resume <name> | run <name> | stop <name> | remove <name>\n/routine agent <name> claude|codex|gemini\n/routine mode <name> ask|auto|plan\n/routine every <name> 1h\n/routine task <name> -- <new task>\nRuns only while Jarvis is on, awake and Telegram is connected. Missed runs do not pile up.';
+    const now = Date.now();
+    if (action === 'list') return this.routines.list().map(task => routineLine(task, now)).join('\n') || 'No routines. Use /routine help to create one.';
+    if (action === 'help') return ['Create: /routine create <name> <schedule> <repository> -- <task>',
+      'Schedules: 30m, 1h, 1d (intervals) or daily@08:00, weekdays@09:00, mon,thu@18:30, monthly@1@09:00, monthly@last@18:00, once@2026-12-01@09:00. Add @Area/City for a timezone.',
+      `Example: /routine create standup weekdays@08:30 saycraft -- Summarize yesterday's commits and open CI failures. Make no changes.`,
+      '/routine list | show <name> | history <name> | pause | resume | run | stop | remove <name>',
+      '/routine at <name> <schedule> (e.g. /routine at standup weekdays 08:30 Africa/Cairo)',
+      '/routine notify <name> always|changes|failures: changes sends only meaningful differences',
+      '/routine deliver <name> telegram,email: email needs /email add first',
+      '/routine catchup <name> once|skip: after downtime, run once or wait for the next slot',
+      '/routine limit <name> <minutes>, /routine agent <name> claude|codex|gemini, /routine mode <name> ask|auto|plan, /routine task <name> -- <new task>',
+      '/routine tz <Area/City>: default timezone. /routine quiet 22:00-07:00|off: hold reports, then send one digest.',
+      '/agenda [hours]: what runs next. Jobs run only while this host is on and Telegram is connected; missed slots are never replayed in a burst.'].join('\n');
+    if (!owner) return 'Pair your phone first.';
+    if (action === 'tz') return target ? `Default timezone for new calendar jobs: ${await this.jobSettings.setZone(owner, target)}.` : `Default timezone: ${this.jobSettings.zone(owner)}. Change it with /routine tz Area/City.`;
+    if (action === 'quiet') {
+      if (!target) return `Quiet hours: ${this.jobSettings.quietText(owner) ?? 'off'}. Use /routine quiet 22:00-07:00 or off.`;
+      const quiet = await this.jobSettings.setQuiet(owner, target);
+      return quiet ? `Quiet hours ${quiet} (${this.jobSettings.zone(owner)}): reports wait and arrive together as one digest.` : 'Quiet hours are off.';
+    }
     if (action === 'create') {
       const match = /^create\s+(\S+)\s+(\S+)\s+(\S+)\s+--\s+([\s\S]+)$/.exec(args);
-      if (!match) return 'Use /routine create <name> <interval> <repository> -- <task>. See /routine help.';
-      if (!interval(match[2]!)) return 'Use an interval such as 30m, 1h or 1d (1m to 30d).';
+      if (!match) return 'Use /routine create <name> <schedule> <repository> -- <task>. See /routine help.';
       const task = await this.createRoutine({ name: match[1]!, every: match[2]!, repository: match[3]!, prompt: match[4]!, ...this.routineDefaults() });
-      return `Created ${task.name}: first run shortly, then every ${duration(task.intervalMs)} while Jarvis is running and awake. Agent ${task.agent}, mode ${task.mode}.`;
+      return `Created ${task.name}: ${Routines.describe(task)}; first run ${at(task.nextAt, 'tz' in task.schedule ? task.schedule.tz : this.jobSettings.zone(owner), now)}. Agent ${task.agent}, mode ${task.mode}. /routine show ${task.name} previews the next runs.`;
     }
-    if (action === 'show') { const task = this.routines.find(target); return `${task.name}: every ${duration(task.intervalMs)} in ${task.repository}\n${task.agent}/${task.mode}; ${task.enabled ? 'on' : 'paused'}; ${task.status ?? 'not run yet'}\nNext: ${new Date(task.nextAt).toLocaleString()}\nTask: ${task.prompt}`; }
-    if (action === 'every') {
-      const ms = interval(value); if (!ms) return 'Use /routine every <name> 30m, 1h or 1d (1m to 30d).';
-      await this.routines.configure(target, { intervalMs: ms }); return `${target}: every ${duration(ms)}.`;
+    if (action === 'show') return routineDetail(this.routines.find(target), this.outbox, now);
+    if (action === 'history') {
+      const task = this.routines.find(target); const zone = 'tz' in task.schedule ? task.schedule.tz : this.jobSettings.zone(owner);
+      return task.runs?.length ? [`${task.name}: last ${task.runs.length} runs`, ...task.runs.map(run => `- ${runLine(run, this.outbox, zone, now)}${run.summary ? `\n  ${clipText(run.summary, 200)}` : ''}`)].join('\n') : `${task.name} has not run yet.`;
+    }
+    if (action === 'every' || action === 'at') {
+      const text = action === 'every' ? value : args.trim().split(/\s+/).slice(2).join(' ');
+      if (action === 'every' && !interval(value)) return 'Use /routine every <name> 30m, 1h or 1d (1m to 30d). For calendar times use /routine at.';
+      const schedule = parseSchedule(text, this.jobSettings.zone(owner), now);
+      await this.routines.configure(target, { schedule }); const task = this.routines.find(target);
+      return `${target}: ${Routines.describe(task)}; next ${task.enabled ? at(task.nextAt, 'tz' in schedule ? schedule.tz : this.jobSettings.zone(owner), now) : 'when resumed'}.`;
     }
     if (action === 'task') {
       const match = /^task\s+(\S+)\s+--\s+([\s\S]+)$/.exec(args);
       if (!match) return 'Use /routine task <name> -- <new task>.';
       await this.routines.configure(match[1]!, { prompt: match[2]! }); return `${match[1]}: task updated.`;
+    }
+    if (action === 'notify') {
+      if (!['always', 'changes', 'failures'].includes(value)) return 'Use /routine notify <name> always, changes or failures.';
+      await this.routines.configure(target, { notify: value as Notify }); return `${target}: reports ${value === 'always' ? 'every run' : value === 'changes' ? 'only meaningful changes' : 'only failures'}.`;
+    }
+    if (action === 'catchup') {
+      if (!['once', 'skip'].includes(value)) return 'Use /routine catchup <name> once or skip.';
+      await this.routines.configure(target, { catchUp: value as CatchUp }); return `${target}: after downtime it ${value === 'once' ? 'runs once' : 'waits for the next slot'}.`;
+    }
+    if (action === 'deliver') {
+      const destinations = parseDestinations(value, owner, this.emails);
+      await this.routines.configure(target, { destinations }); return `${target}: reports go to ${destinations.map(destinationLabel).join(', ')}.`;
+    }
+    if (action === 'limit') {
+      const minutes = Number(value); await this.routines.configure(target, { timeoutMinutes: minutes }); return `${target}: each run may take up to ${minutes} minutes.`;
     }
     if (['pause', 'resume', 'run', 'stop', 'remove'].includes(action)) {
       await this.routines.change(target, action as 'pause' | 'resume' | 'run' | 'stop' | 'remove'); return `${target}: ${action === 'run' ? 'queued to run once' : action === 'remove' ? 'removed' : action === 'resume' ? 'resumed' : action === 'pause' ? 'future runs paused' : 'stopped and paused'}.`;
@@ -385,6 +549,107 @@ export class RemoteControl {
     }
     return 'Unknown routine action. Use /routine help.';
   }
+  /** A dry run of what this host will do next: scheduled jobs, open missions and reports waiting to be sent. */
+  agendaText(hours: number): string {
+    const owner = this.bridge.pairing; if (!owner) return 'Pair your phone first.';
+    const span = Math.min(Math.max(Math.round(hours), 1), 168); const now = Date.now(); const zone = this.jobSettings.zone(owner);
+    const items = this.routines.agenda(span);
+    const missions = this.missions.list().filter(item => !['done', 'failed', 'aborted'].includes(item.state));
+    const waiting = this.outbox.list(owner).filter(item => item.state === 'queued');
+    const quiet = this.jobSettings.quietText(owner);
+    return [`Agenda for the next ${span}h (${zone}${quiet ? `, quiet ${quiet}` : ''}):`,
+      ...(items.length ? items.map(item => `${at(item.at, zone, now)}  ${item.task.name} (${item.task.repository}, ${item.task.agent})`) : ['No scheduled runs.']),
+      ...(missions.length ? ['Missions:', ...missions.map(item => `- ${missionLine(item)}`)] : []),
+      ...(waiting.length ? [`Reports waiting to send: ${waiting.length}.`] : []),
+      ...(!this.connected ? ['Telegram is offline: jobs wait until it reconnects.'] : [])].join('\n');
+  }
+  private async emailCommand(args: string): Promise<string> {
+    const owner = this.bridge.pairing; if (!owner) return 'Pair your phone first.';
+    const [action = 'status', value = ''] = args.trim().split(/\s+/).filter(Boolean);
+    let config: SmtpConfig | undefined; let problem = '';
+    try { config = this.smtp(); } catch (error) { problem = error instanceof Error ? error.message : String(error); }
+    if (action === 'status' || action === 'list') {
+      const addresses = this.emails.list(owner);
+      return [config ? `Email: sending from ${config.from} via ${config.host}.` : problem || `Email is not set up on this host. Put ${SMTP_URL_ENV}=smtps://user:password@host:465 (and ${SMTP_FROM_ENV} when the user is not an address) in its private environment file, then restart.`,
+        ...(addresses.length ? addresses.map(item => `${item.address}: ${item.verified ? 'verified' : 'waiting for its code'}`) : ['No addresses yet.']),
+        '/email add <address> sends a code; /email verify <code>; /email test <address>; /email remove <address>. Then /routine deliver <name> telegram,email.'].join('\n');
+    }
+    if (action === 'remove') { await this.emails.remove(owner, value); return `Removed ${value.toLowerCase()}. Jobs that still name it will report a failed delivery.`; }
+    if (action === 'verify') return `Verified ${await this.emails.verify(owner, value)}. Use /routine deliver <name> telegram,email to send reports there.`;
+    if (!config) return problem || `Email is not set up on this host (${SMTP_URL_ENV}). /email explains how.`;
+    if (action === 'add') {
+      const { address, code } = await this.emails.start(owner, value);
+      try { await sendMail(config, address, 'Jarvis verification code', `Your Jarvis verification code is ${code}.\n\nSend /email verify ${code} in your paired Telegram chat within 15 minutes. If you did not ask for this, ignore this message; nothing will be sent to this address.`); }
+      catch (error) { return `Could not send the code: ${error instanceof Error ? error.message : String(error)}`; }
+      return `Sent a code to ${address}. Reply /email verify <code> within 15 minutes.`;
+    }
+    if (action === 'test') {
+      const address = value.toLowerCase();
+      if (!this.emails.verified(owner, address)) return 'Verify that address first with /email add.';
+      const receipt = await sendMail(config, address, 'Jarvis test report', `This is a test report from Jarvis on this host.\nSchedules, missions and digests will look like this.\n\n${this.agendaText(24)}`);
+      return `Test email accepted by the mail server${receipt ? ` (${clipText(receipt, 120)})` : ''}. Check the inbox and spam folder.`;
+    }
+    return 'Use /email, /email add <address>, /email verify <code>, /email test <address> or /email remove <address>.';
+  }
+  private async missionCommand(args: string): Promise<string> {
+    const owner = this.bridge.pairing; if (!owner) return 'Pair your phone first.';
+    const [action = 'list', target = '', value = ''] = args.trim().split(/\s+/).filter(Boolean);
+    if (action === 'list') return this.missions.list().map(missionLine).join('\n') || 'No missions. /mission help explains how to start one.';
+    if (action === 'help') return ['Start: /mission new <name> <repository> -- <objective>',
+      'Add acceptance criteria on following lines that start with "- ".',
+      'Jarvis plans read-only, sends the plan with its verification commands for approval, then runs one step at a time. It runs each check itself, repairs a failed step once, pauses at checkpoints and asks you before anything uncertain.',
+      '/mission show <name> | plan <name> | approve <name> | replan <name> -- <notes> | abort <name> | remove <name>',
+      '/mission agent <name> claude|codex|gemini (keeps the objective and results) | mode <name> ask|auto',
+      '/mission verify <name> <step> -- <command|none> | deliver <name> telegram,email',
+      '/decisions lists everything waiting for you; /decide <id> <option>.'].join('\n');
+    if (action === 'new') {
+      const match = /^new\s+(\S+)\s+(\S+)\s+--\s+([\s\S]+)$/.exec(args.trim());
+      if (!match) return 'Use /mission new <name> <repository> -- <objective>.';
+      const lines = match[3]!.split('\n'); const acceptance = lines.filter(line => /^\s*[-*]\s+/.test(line)).map(line => line.replace(/^\s*[-*]\s+/, ''));
+      const mission = await this.createMission({ name: match[1]!, repository: match[2]!, objective: lines.filter(line => !/^\s*[-*]\s+/.test(line)).join('\n').trim(), acceptance });
+      return `Mission ${mission.name} created (${mission.agent}, ${mission.mode}). Jarvis plans it read-only next and sends the plan for approval.`;
+    }
+    const mission = this.missions.find(target);
+    if (action === 'show') return [this.missions.summary(mission), ...(mission.decision ? [`Waiting: ${mission.decision.text}`, `Answer: /decide ${mission.decision.id} ${mission.decision.options.join('|')}`] : []),
+      'Recent:', ...mission.log.slice(-6).map(item => `- ${new Date(item.at).toISOString().slice(11, 16)} ${item.text}`)].join('\n');
+    if (action === 'plan') return mission.steps.length ? this.missions.planText(mission) : 'No plan yet.';
+    if (action === 'approve') return this.missions.decide(mission.name, undefined, 'approve');
+    if (action === 'replan') return this.missions.decide(mission.name, undefined, 'replan', /--\s+([\s\S]+)$/.exec(args)?.[1]);
+    if (action === 'abort') { await this.missions.abort(mission.name); return `${mission.name}: aborted. Changes already made stay in the repository.`; }
+    if (action === 'remove') { await this.missions.remove(mission.name); return `${mission.name}: removed.`; }
+    if (action === 'agent') {
+      if (!AGENT_IDS.includes(value as AgentId)) return 'Choose claude, codex or gemini.';
+      await this.missions.configure(mission.name, { agent: value as AgentId }); return `${mission.name}: later steps use ${value}, briefed from the mission capsule.`;
+    }
+    if (action === 'mode') {
+      if (value !== 'ask' && value !== 'auto') return 'Use /mission mode <name> ask or auto.';
+      if (value === 'auto' && !this.autoAllowed) return 'Auto exceeds the desktop phone permission ceiling.';
+      await this.missions.configure(mission.name, { mode: value }); return `${mission.name}: mode ${value}.`;
+    }
+    if (action === 'verify') {
+      const match = /^verify\s+\S+\s+(\d+)\s+--\s+(.+)$/.exec(args.trim());
+      if (!match) return 'Use /mission verify <name> <step> -- <command>, or -- none.';
+      await this.missions.configure(mission.name, { verify: { step: Number(match[1]), command: /^none$/i.test(match[2]!.trim()) ? undefined : match[2]!.trim() } });
+      return `${mission.name}: step ${match[1]} verification updated.`;
+    }
+    if (action === 'deliver') { mission.destinations = parseDestinations(value, owner, this.emails); await this.options.state.save(); return `${mission.name}: the outcome report goes to ${mission.destinations.map(destinationLabel).join(', ')}.`; }
+    return 'Unknown mission action. Use /mission help.';
+  }
+  private async decisionsCommand(): Promise<string> {
+    const owner = this.bridge.pairing; if (!owner) return 'Pair your phone first.';
+    const missions = this.missions.decisions();
+    const deliveries = this.outbox.list(owner).filter(item => item.state === 'failed' || item.state === 'uncertain');
+    if (!missions.length && !deliveries.length) return 'Nothing is waiting for you.';
+    for (const { mission } of missions) await this.announce(mission).catch(() => {});
+    for (const item of deliveries) { const decision = deliveryDecision(item); await this.ask(decision.text, `delivery:${item.id}`, decision.options.map(option => ({ delivery: item.id, option: option.value })), owner).catch(() => {}); }
+    return `${missions.length + deliveries.length} decision(s) waiting; each has its buttons above. Text answers: /decide <id> <option>.`;
+  }
+  private async createMission(input: { name: string; repository: string; objective: string; acceptance: string[]; agent?: AgentId; mode?: 'ask' | 'auto' }) {
+    const repo = this.repositories.resolve(input.repository); const defaults = this.routineDefaults();
+    const mode = input.mode ?? (defaults.mode === 'auto' ? 'auto' : 'ask');
+    if (mode === 'auto' && !this.autoAllowed) throw new Error('Auto exceeds the phone permission ceiling.');
+    return this.missions.create({ name: input.name, repository: repo.name, repositoryPath: repo.path, objective: input.objective, acceptance: input.acceptance, agent: input.agent ?? defaults.agent, mode });
+  }
 
   private get autoAllowed() { return this.options.settings.get<string>('remoteModeCeiling', 'ask') === 'auto'; }
   /** New routines inherit the agent and mode of the chat connected to Telegram, within the phone permission ceiling. */
@@ -393,37 +658,70 @@ export class RemoteControl {
     return { agent: chat?.agent ?? 'codex', mode: chat?.mode === 'plan' ? 'plan' : chat?.mode === 'auto' && this.autoAllowed ? 'auto' : 'ask' };
   }
   /** One creation path for /routine create and the Routines dialog: approved repositories only, auto only within the ceiling. */
-  private createRoutine(input: { name: string; every: string; repository: string; prompt: string; agent: AgentId; mode: RoutineMode }) {
-    const ms = interval(input.every); if (!ms) throw new Error('Use an interval such as 30m, 1h or 1d (1m to 30d).');
+  private createRoutine(input: { name: string; every: string; repository: string; prompt: string; agent: AgentId; mode: RoutineMode; notify?: Notify; catchUp?: CatchUp; destinations?: string[]; timeoutMinutes?: number }) {
+    const owner = this.bridge.pairing;
+    const schedule = parseSchedule(input.every, owner ? this.jobSettings.zone(owner) : hostZone(), Date.now());
     if (input.mode === 'auto' && !this.autoAllowed) throw new Error('Auto exceeds the phone permission ceiling. Raise "Phone requests may" in settings first.');
     const repo = this.repositories.resolve(input.repository);
-    return this.routines.create({ name: input.name, intervalMs: ms, repository: repo.name, repositoryPath: repo.path, prompt: input.prompt, agent: input.agent, mode: input.mode });
+    if (!owner) throw new Error('Pair your phone first.');
+    return this.routines.create({ name: input.name, schedule, repository: repo.name, repositoryPath: repo.path, prompt: input.prompt, agent: input.agent, mode: input.mode,
+      ...(input.notify ? { notify: input.notify } : {}), ...(input.catchUp ? { catchUp: input.catchUp } : {}), ...(input.timeoutMinutes ? { timeoutMinutes: input.timeoutMinutes } : {}),
+      ...(input.destinations ? { destinations: parseDestinations(input.destinations.join(','), owner, this.emails) } : {}) });
   }
   routinesSnapshot(): RoutinesSnapshot {
     const repositories = this.repositories.list();
     const current = repositories.find(repo => repo.path === this.folder)?.name;
-    return { paired: !!this.bridge.pairing, connected: this.connected, repositories: repositories.map(repo => repo.name), ...(current ? { currentRepository: current } : {}),
+    const owner = this.bridge.pairing; const now = Date.now();
+    let configured = false; try { configured = !!this.smtp(); } catch { configured = false; }
+    const missions = this.missions.list().sort((a, b) => b.updatedAt - a.updatedAt);
+    const deliveries = owner ? this.outbox.list(owner).filter(item => item.state === 'failed' || item.state === 'uncertain') : [];
+    const quiet = owner ? this.jobSettings.quietText(owner) : undefined;
+    return { paired: !!owner, connected: this.connected, repositories: repositories.map(repo => repo.name), ...(current ? { currentRepository: current } : {}),
       defaults: this.routineDefaults(), autoAllowed: this.autoAllowed,
-      routines: this.routines.list().map(task => ({ name: task.name, repository: task.repository, prompt: task.prompt, every: duration(task.intervalMs), agent: task.agent, mode: task.mode,
-        enabled: task.enabled, status: task.status ?? 'not run', nextAt: task.nextAt, ...(task.lastAt !== undefined ? { lastAt: task.lastAt } : {}), reportPending: !!task.pendingReport })) };
+      routines: this.routines.list().map(task => routineItem(task, this.outbox, now)),
+      ...(owner ? { timezone: this.jobSettings.zone(owner), ...(quiet ? { quiet } : {}), email: { configured, addresses: this.emails.list(owner) } } : {}),
+      missions: missions.map(missionItem),
+      decisions: [...missions.flatMap(mission => { const item = missionDecision(mission); return item ? [item] : []; }), ...deliveries.map(deliveryDecision)].sort((a, b) => a.createdAt - b.createdAt) };
   }
   /** Local Routines dialog actions. They use the same store, owner and limits as the /routine Telegram commands. */
   async routineAction(request: Omit<RoutineRequest, 'type'>): Promise<RoutinesSnapshot> {
     const { action, name } = request;
     if (action !== 'status') {
       if (!name) throw new Error('Choose a routine first.');
+      const extra = { ...(request.notify ? { notify: request.notify } : {}), ...(request.catchUp ? { catchUp: request.catchUp } : {}),
+        ...(request.timeoutMinutes ? { timeoutMinutes: request.timeoutMinutes } : {}) };
       if (action === 'create') {
-        if (!request.every || !request.repository || !request.prompt) throw new Error('Fill in the name, repository, interval and task.');
+        if (!request.every || !request.repository || !request.prompt) throw new Error('Fill in the name, repository, schedule and task.');
         const defaults = this.routineDefaults();
-        await this.createRoutine({ name, every: request.every, repository: request.repository, prompt: request.prompt, agent: request.agent ?? defaults.agent, mode: request.mode ?? defaults.mode });
+        await this.createRoutine({ name, every: request.every, repository: request.repository, prompt: request.prompt, agent: request.agent ?? defaults.agent, mode: request.mode ?? defaults.mode,
+          ...extra, ...(request.destinations ? { destinations: request.destinations } : {}) });
       } else if (action === 'edit') {
-        const intervalMs = request.every === undefined ? undefined : interval(request.every);
-        if (request.every !== undefined && !intervalMs) throw new Error('Use an interval such as 30m, 1h or 1d (1m to 30d).');
+        const owner = this.bridge.pairing; if (!owner) throw new Error('Pair your phone first.');
+        const schedule = request.every === undefined ? undefined : parseSchedule(request.every, this.jobSettings.zone(owner), Date.now());
         if (request.mode === 'auto' && !this.autoAllowed) throw new Error('Auto exceeds the phone permission ceiling. Raise "Phone requests may" in settings first.');
-        await this.routines.configure(name, { ...(intervalMs ? { intervalMs } : {}), ...(request.prompt !== undefined ? { prompt: request.prompt } : {}),
-          ...(request.agent ? { agent: request.agent } : {}), ...(request.mode ? { mode: request.mode } : {}) });
+        await this.routines.configure(name, { ...(schedule ? { schedule } : {}), ...(request.prompt !== undefined ? { prompt: request.prompt } : {}),
+          ...(request.agent ? { agent: request.agent } : {}), ...(request.mode ? { mode: request.mode } : {}), ...extra,
+          ...(request.destinations ? { destinations: parseDestinations(request.destinations.join(','), owner, this.emails) } : {}) });
       } else await this.routines.change(name, action);
     }
+    return this.routinesSnapshot();
+  }
+  /** Local mission and decision actions, with the same checks as /mission and /decide. */
+  async missionAction(request: Omit<MissionRequest, 'type'>): Promise<RoutinesSnapshot> {
+    if (request.action === 'decide') {
+      const id = request.decision ?? request.delivery;
+      if (!id || !request.option) throw new Error('Choose a decision and an answer.');
+      await this.decideItem(id, request.option, request.note);
+      return this.routinesSnapshot();
+    }
+    if (!request.name) throw new Error('Choose a mission first.');
+    if (request.action === 'create') {
+      if (!request.repository || !request.objective) throw new Error('Fill in the name, repository and objective.');
+      await this.createMission({ name: request.name, repository: request.repository, objective: request.objective, acceptance: request.acceptance ?? [],
+        ...(request.agent ? { agent: request.agent } : {}), ...(request.mode ? { mode: request.mode } : {}) });
+    } else if (request.action === 'abort') await this.missions.abort(request.name);
+    else if (request.action === 'remove') await this.missions.remove(request.name);
+    else if (request.action === 'agent') { if (!request.agent) throw new Error('Choose an agent.'); await this.missions.configure(request.name, { agent: request.agent }); }
     return this.routinesSnapshot();
   }
 

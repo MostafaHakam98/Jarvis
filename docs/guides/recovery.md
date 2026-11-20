@@ -1,6 +1,6 @@
 # Recover saved work after a restart
 
-Available in the source changes following 0.11.2. Build/install updated packages and restart/reload when idle to activate it; existing running applications do not acquire it automatically. Queues created by older builds cannot be reconstructed by this feature. The implementation does not restart normal windows or resume their work during development.
+Available from 0.12.0. Build/install updated packages and restart/reload when idle to activate it; existing running applications do not acquire it automatically. Queues created by older builds cannot be reconstructed by this feature. The implementation does not restart normal windows or resume their work during development.
 
 ## Desktop and VS Code
 
@@ -9,7 +9,7 @@ Queued requests now retain their prompt, attachment contents/images, ordering, m
 Use **Edit** to inspect text and attachment previews, then Save or Cancel. An editor open at shutdown returns to its last saved request. Composer drafts and attachments that were never queued are outside this journal's scope.
 
 - **Unsent request:** review and choose Resume or Send now. Quota-reset timers do not resume automatically after restart.
-- **Interrupted request:** it may already have changed files or performed external actions. Inspect the transcript, files and Code checkpoints. Choose **Review retry**, then **I checked the work — allow retry**; execution stays paused until Resume or Send now. Remove discards the queued intent while preserving the transcript and files.
+- **Interrupted request:** it may already have changed files or performed external actions. Inspect the transcript, files and Code checkpoints. Choose **Review retry**, then **I checked the work: allow retry**; execution stays paused until Resume or Send now. Remove discards the queued intent while preserving the transcript and files.
 - **Uncertain Send now:** an unacknowledged steering attempt also requires review before retry, even in the same running host.
 
 Restored retries continue in the recorded provider session when available. Session availability is still controlled by the installed CLI/account. Expired tool approvals are never restored or automatically answered. A retry decision cannot undo an email, commit or external operation the provider already completed.

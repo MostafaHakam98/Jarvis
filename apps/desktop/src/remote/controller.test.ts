@@ -75,7 +75,12 @@ test('a token from the environment wins, a rejected token is reported, and pairi
   assert.match((await f.control.sheet()).status, /rejected the bot token/);
   await f.control.unpair();
   assert.equal(f.state.data.global.remotePairing, undefined);
-  const log = (await readFile(join(f.userData, 'remote.log'), 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { event: string });
+  // Audit lines are appended without blocking the bridge, so wait briefly for the last one under a loaded test run.
+  let log: { event: string }[] = [];
+  for (let attempt = 0; attempt < 50 && log.length < 4; attempt++) {
+    log = (await readFile(join(f.userData, 'remote.log'), 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { event: string });
+    if (log.length < 4) await new Promise(resolve => setTimeout(resolve, 20));
+  }
   // Independent appendFile operations can finish in a different order; verify every event exactly once.
   assert.deepEqual(log.map(entry => entry.event).sort(), ['pairing', 'paired', 'request', 'unpaired'].sort());
   assert.equal((log.find(entry => entry.event === 'request') as { length?: number } | undefined)?.length, secret.length, 'requests are logged by length');
@@ -319,4 +324,55 @@ test('Away ends on project changes/disconnect and requires rechecking the new pr
   assert.equal(f.control.away.enabled, false); assert.equal(f.control.away.snapshot().recent.length, 0);
   await assert.rejects(f.control.awayAction('start', true), /blocked/);
   f.control.stop(); assert.equal(f.control.away.enabled, false);
+});
+
+test('calendar routines, the agenda and a full mission run through Telegram with one-tap decisions and verified evidence', async () => {
+  const replies = [
+    'Plan ready.\n```json\n{"steps":[{"title":"Write the fix","instructions":"Fix the bound.","verify":"node -e \\"process.exit(0)\\""}],"finalVerify":"node -e \\"0\\""}\n```',
+    'Fixed the bound.\nSTEP RESULT: done',
+  ];
+  const prompts: string[] = [];
+  const f = await fixture({}, { openRepository: () => {}, routineSession: task => ({
+    workspace: { chats: () => [], create: () => undefined, send: async () => {}, handle: async () => {} },
+    observe: () => ({ dispose() {} }), dispose() {},
+    run: async () => { prompts.push(task.prompt); const reply = replies.shift(); if (!reply) throw new Error('no reply'); return reply; },
+  }) });
+  const phone = { channel: 'telegram' as const, userId: '42', chatId: '42' };
+  f.state.data.global.remotePairing = { userId: '42', chatId: '42', pairedAt: 0 };
+  f.stored.set(TELEGRAM_TOKEN_KEY, 'saved-token');
+  f.control.attach(undefined, f.userData); await f.control.allowCurrentFolder();
+  const repository = f.control.repositories.list()[0]!.name;
+  await f.settings.update('remoteEnabled', true); await f.control.refresh(); await tick(); await tick();
+  assert.equal(f.control.connected, true);
+  const deliver = (name: string, args: string) => f.started.at(-1)!.deliver({ kind: 'command', from: phone, name, args });
+  const last = () => { const message = f.sent.filter(item => item.kind === 'text').at(-1); return message && 'text' in message ? message.text : ''; };
+
+  await deliver('routine', `create brief weekdays@08:00@UTC ${repository} -- Summarize yesterday's commits. Make no changes.`);
+  assert.match(last(), /Created brief: weekdays 08:00 UTC; first run/);
+  await deliver('routine', 'notify brief changes'); assert.match(last(), /only meaningful changes/);
+  await deliver('agenda', '168'); assert.match(last(), /Agenda for the next 168h[\s\S]*brief \(/);
+  await deliver('email', ''); assert.match(last(), /not set up/);
+  await deliver('routine', 'deliver brief telegram,email'); assert.match(last(), /No verified email address/);
+
+  await deliver('mission', `new fix ${repository} -- Fix the pagination bug.\n- Tests pass`);
+  assert.match(last(), /Mission fix created/);
+  await f.control.missions.tick(); await tick();
+  assert.match(prompts[0]!, /Planning is read-only/);
+  const ask = f.sent.filter(item => item.kind === 'ask').at(-1) as Extract<Outbound, { kind: 'ask' }>;
+  assert.match(ask.text, /Mission fix needs you \(plan[\s\S]*Verify: `node -e "process.exit\(0\)"`/);
+  assert.deepEqual(ask.choices.map(choice => choice.label), ['Approve plan', 'Re-plan', 'Abort']);
+  await f.started.at(-1)!.deliver({ kind: 'choice', from: { ...phone, userId: '7', chatId: '7' }, token: ask.choices[0]!.token, id: 'stranger' });
+  assert.equal(f.control.missions.find('fix').state, 'awaiting', 'a stranger cannot approve');
+  await f.started.at(-1)!.deliver({ kind: 'choice', from: phone, token: ask.choices[0]!.token, id: 'owner' });
+  const resolved = f.sent.filter(item => item.kind === 'resolve').at(-1) as Extract<Outbound, { kind: 'resolve' }>;
+  assert.match(resolved.text, /plan approved/);
+  await f.control.missions.tick(); await f.control.missions.tick(); await tick();
+  assert.match(prompts[1]!, /Current step 1: Write the fix/);
+  const mission = f.control.missions.find('fix');
+  assert.equal(mission.state, 'done'); assert.equal(mission.verdict, 'verified');
+  assert.ok(f.sent.some(item => item.kind === 'text' && /Mission fix: done \(verified\)[\s\S]*✓ 1\. Write the fix: verified/.test(item.text)), 'the outcome report reaches Telegram');
+  await deliver('decisions', ''); assert.match(last(), /Nothing is waiting/);
+  const snapshot = f.control.routinesSnapshot();
+  assert.equal(snapshot.missions![0]!.verdict, 'verified'); assert.equal(snapshot.routines[0]!.every, 'weekdays 08:00 UTC'); assert.equal(snapshot.routines[0]!.notify, 'changes');
+  f.control.stop();
 });

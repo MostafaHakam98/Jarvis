@@ -3,10 +3,10 @@ import type { Platform } from '../../../vscode/src/platform.js';
 import type { Agent, AgentId } from '../../../vscode/src/agents/types.js';
 import { TurnWatcher, type TurnEvent } from '../turns.js';
 import type { RoutineSession } from './controller.js';
-import type { Routine } from './routines.js';
+import type { SessionTask } from './routines.js';
 
 /** A separate chat and agent session, so hourly checks never change the project or agent in the visible window. */
-export function routineSession(task: Routine, platform: Platform, ceiling: () => 'ask' | 'auto', activity: (busy: boolean, waiting: boolean) => void,
+export function routineSession(task: SessionTask, platform: Platform, ceiling: () => 'ask' | 'auto', activity: (busy: boolean, waiting: boolean) => void,
   agents?: Record<AgentId, Agent>): RoutineSession {
   const listeners = new Set<(event: TurnEvent) => void>();
   let finished: Extract<TurnEvent, { type: 'finished' }> | undefined;

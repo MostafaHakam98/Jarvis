@@ -1063,7 +1063,7 @@ function queueRow(item: QueueRow): HTMLElement {
     if (!item.interrupted) { post({ type: 'forceQueued', id: item.id }); return; }
     const explanation = element('p', '', 'This request was interrupted and may already have changed files or performed external actions. Check the transcript, files and Code checkpoints before retrying. Allowing a retry keeps the queue paused until you choose Resume or Send now.');
     const prompt = element('pre', 'attachmentText', escapeHtml(item.text || item.attachments.join(', ')));
-    const allow = element('button', 'secondary', 'I checked the work — allow retry') as HTMLButtonElement;
+    const allow = element('button', 'secondary', 'I checked the work: allow retry') as HTMLButtonElement;
     allow.addEventListener('click', () => { if (item.reviewKey) post({ type: 'allowRetry', id: item.id, confirmed: true, reviewKey: item.reviewKey }); closeSheet?.(); });
     openSheet('Review interrupted request', [explanation, prompt, allow], () => {});
   });

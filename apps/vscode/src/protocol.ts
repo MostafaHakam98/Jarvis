@@ -55,24 +55,59 @@ export interface SettingField {
 export interface RemoteSheet { token: 'saved' | 'environment' | 'none'; on: boolean; connected: boolean; paired?: string; code?: string; codeExpiresAt?: number; status: string;
   pairUrl?: string; sessionId?: string | undefined; repositories?: { name: string; path: string }[]; canAllowFolder?: boolean; currentRepository?: string }
 export type RoutineMode = 'ask' | 'auto' | 'plan';
-/** A saved routine as the Routines dialog shows it. every: the interval as typed on the phone, such as 30m, 1h or 1d. */
+/** One destination's delivery of a run's report: queued, sent (with the provider's receipt), failed or uncertain. */
+export interface DeliveryItem { id: string; destination: string; state: 'queued' | 'sent' | 'failed' | 'uncertain' | 'discarded'; attempts: number; receipt?: string; error?: string; nextAt?: number }
+export interface RoutineRun {
+  id: string; trigger: 'schedule' | 'manual' | 'catch-up'; status: 'running' | 'done' | 'failed' | 'stopped' | 'interrupted' | 'missed' | 'unchanged';
+  startedAt: number; durationMs?: number; summary?: string; missed?: number; reason?: string; deliveries: DeliveryItem[];
+}
+/**
+ * A saved job as the Routines dialog shows it. every: the schedule as typed, such as 1h, daily 08:00 Africa/Cairo or
+ * weekdays 09:00 UTC. upcoming: the next run times (the preview). runs: newest first.
+ */
 export interface RoutineItem {
   name: string; repository: string; prompt: string; every: string; agent: AgentId; mode: RoutineMode; enabled: boolean;
   status: 'not run' | 'running' | 'done' | 'failed' | 'stopped' | 'interrupted'; nextAt: number; lastAt?: number; reportPending: boolean;
+  upcoming?: number[]; notify?: 'always' | 'changes' | 'failures'; catchUp?: 'once' | 'skip'; destinations?: string[]; timeoutMinutes?: number; runs?: RoutineRun[];
+}
+export type DecisionOptionValue = 'approve' | 'replan' | 'continue' | 'retry' | 'skip' | 'abort' | 'extend' | 'discard';
+/** Something waiting for the owner: a mission decision or a failed/uncertain report delivery. */
+export interface DecisionItem { id: string; mission?: string; delivery?: string; kind: string; text: string; options: { value: DecisionOptionValue; label: string }[]; createdAt: number }
+export interface MissionStepItem { id: number; title: string; state: 'pending' | 'running' | 'claimed' | 'verified' | 'failed' | 'skipped' | 'interrupted'; verify?: string; checkpoint: boolean; evidence?: { command: string; passed: boolean; exitCode: number | null } }
+export interface MissionItem {
+  name: string; repository: string; objective: string; acceptance: string[]; agent: AgentId; mode: 'ask' | 'auto';
+  state: 'planning' | 'awaiting' | 'ready' | 'running' | 'done' | 'failed' | 'aborted'; verdict?: string;
+  steps: MissionStepItem[]; finalVerify?: string; usedMinutes: number; maxMinutes: number; decision?: DecisionItem; updatedAt: number;
 }
 /** Routines are owned by the paired Telegram account and report there, so the dialog explains when they cannot run. */
 export interface RoutinesSnapshot {
   paired: boolean; connected: boolean; repositories: string[]; currentRepository?: string;
   defaults: { agent: AgentId; mode: RoutineMode }; autoAllowed: boolean; routines: RoutineItem[];
+  /** The owner's default timezone for new calendar jobs, and quiet hours ("22:00-07:00") when set. */
+  timezone?: string; quiet?: string;
+  email?: { configured: boolean; addresses: { address: string; verified: boolean }[] };
+  missions?: MissionItem[]; decisions?: DecisionItem[];
 }
-/** The Routines dialog's requests; the host checks every field again. */
+/** The Routines dialog's requests; the host checks every field again. every: an interval or calendar schedule. */
 export const RoutineRequestSchema = z.object({
   type: z.literal('routines'),
   action: z.enum(['status', 'create', 'edit', 'run', 'pause', 'resume', 'stop', 'remove']),
-  name: z.string().min(1).max(40).optional(), every: z.string().min(2).max(6).optional(), repository: z.string().min(1).max(50).optional(),
+  name: z.string().min(1).max(40).optional(), every: z.string().min(2).max(80).optional(), repository: z.string().min(1).max(50).optional(),
   prompt: z.string().min(1).max(6000).optional(), agent: z.enum(['claude', 'codex', 'gemini']).optional(), mode: z.enum(['ask', 'auto', 'plan']).optional(),
+  notify: z.enum(['always', 'changes', 'failures']).optional(), catchUp: z.enum(['once', 'skip']).optional(),
+  destinations: z.array(z.string().min(1).max(260)).min(1).max(6).optional(), timeoutMinutes: z.number().int().min(1).max(240).optional(),
 });
 export type RoutineRequest = z.infer<typeof RoutineRequestSchema>;
+/** Mission control and the decision queue from the dialog. A delivery decision names the delivery instead of a mission. */
+export const MissionRequestSchema = z.object({
+  type: z.literal('missions'),
+  action: z.enum(['create', 'decide', 'abort', 'remove', 'agent']),
+  name: z.string().min(1).max(40).optional(), repository: z.string().min(1).max(50).optional(), objective: z.string().min(1).max(4000).optional(),
+  acceptance: z.array(z.string().min(1).max(500)).max(10).optional(), agent: z.enum(['claude', 'codex', 'gemini']).optional(), mode: z.enum(['ask', 'auto']).optional(),
+  decision: z.string().max(20).optional(), delivery: z.string().max(20).optional(), note: z.string().max(2000).optional(),
+  option: z.enum(['approve', 'replan', 'continue', 'retry', 'skip', 'abort', 'extend', 'discard']).optional(),
+});
+export type MissionRequest = z.infer<typeof MissionRequestSchema>;
 /** Only the desktop app sends these: VS Code provides a quick pick and a settings editor itself. */
 export type DesktopHostMessage =
   | { type: 'awayForm'; away: AwaySnapshot }
@@ -193,5 +228,6 @@ export const DesktopClientMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('remoteAllowFolder') }),
   z.object({ type: z.literal('remoteRevokeFolder'), name: z.string().min(1).max(50) }),
   RoutineRequestSchema,
+  MissionRequestSchema,
 ]);
 export type DesktopClientMessage = z.infer<typeof DesktopClientMessageSchema>;

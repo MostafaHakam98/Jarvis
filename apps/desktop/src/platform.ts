@@ -63,6 +63,7 @@ export interface DesktopContext {
   /** The phone remote's token and pairing, for the settings sheet. */
   remote?: { away?(action: 'status' | 'start' | 'stop' | 'summary', reviewed: boolean): Promise<import('../../vscode/src/away.js').AwaySnapshot>;
     routines?(request: Omit<import('../../vscode/src/protocol.js').RoutineRequest, 'type'>): Promise<import('../../vscode/src/protocol.js').RoutinesSnapshot>; routinesSnapshot?(): import('../../vscode/src/protocol.js').RoutinesSnapshot;
+    missions?(request: Omit<import('../../vscode/src/protocol.js').MissionRequest, 'type'>): Promise<import('../../vscode/src/protocol.js').RoutinesSnapshot>;
     sheet(): Promise<RemoteSheet>; saveToken(token: string): Promise<void>; pair(): Promise<void>; unpair(): Promise<void>; connect?(paneId?: string): Promise<void>; disconnect?(): Promise<void>; allowFolder?(): Promise<void>; revokeFolder?(name: string): Promise<void> };
 }
 
@@ -125,6 +126,13 @@ export function desktopPlatform(context: DesktopContext): Platform & { receive(r
           const { type: _type, ...request } = message;
           // A refused request still repaints the dialog, so its buttons leave their busy state.
           void remote.routines(request).then(routines => post({ type: 'routinesForm', routines }),
+            error => { failed(error); if (remote.routinesSnapshot) post({ type: 'routinesForm', routines: remote.routinesSnapshot() }); });
+          return;
+        }
+        case 'missions': {
+          const remote = context.remote; if (!remote?.missions) return;
+          const { type: _type, ...request } = message;
+          void remote.missions(request).then(routines => post({ type: 'routinesForm', routines }),
             error => { failed(error); if (remote.routinesSnapshot) post({ type: 'routinesForm', routines: remote.routinesSnapshot() }); });
           return;
         }

@@ -6,6 +6,8 @@ Start with the [product vision](product/vision.md) and [ordered roadmap](product
 | --- | --- |
 | Connect VS Code/desktop to your phone | [Telegram guide](guides/telegram.md) |
 | Work with the laptop off | [Self-hosted server executor](guides/server.md) |
+| Schedule daily/weekly jobs and email reports | [Scheduled jobs and reports](guides/jobs.md) |
+| Delegate a multi-step objective with verified steps | [Mission control](guides/missions.md) |
 | Recover queued or interrupted work | [Restart recovery](guides/recovery.md) |
 | Prepare a running host before leaving | [Away mode](guides/away-mode.md) |
 | Install optional Windows tools | [Windows setup](guides/windows.md) |

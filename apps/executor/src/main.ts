@@ -8,7 +8,7 @@ import { APP_VERSION } from '../../vscode/src/version.js';
 async function main() {
   const {values}=parseArgs({options:{folder:{type:'string'},data:{type:'string'},pair:{type:'boolean'},help:{type:'boolean'},version:{type:'boolean'},'print-service':{type:'boolean'},'environment-file':{type:'string'}},strict:true,allowPositionals:false});
   if(values.help){
-    console.log('Jarvis executor '+APP_VERSION+'\nUsage: node main.cjs --folder /absolute/repository [--data /private/state] [--pair]\nRequires Node 22+, Git, a signed-in provider CLI, and JARVIS_TELEGRAM_BOT_TOKEN in its private environment.\nNo public listener is opened. --print-service --environment-file /private/telegram.env prints a Linux user-service unit. --pair prints a one-time phone pairing code.');return;
+    console.log('Jarvis executor '+APP_VERSION+'\nUsage: node main.cjs --folder /absolute/repository [--data /private/state] [--pair]\nRequires Node 22+, Git, a signed-in provider CLI, and JARVIS_TELEGRAM_BOT_TOKEN in its private environment.\nNo public listener is opened. --print-service --environment-file /private/telegram.env prints a Linux user-service unit. --pair prints a one-time phone pairing code.\nOptional: JARVIS_SMTP_URL=smtps://user:password@host:465 (and JARVIS_SMTP_FROM) in the same private environment file enables email reports for jobs and missions.');return;
   }
   if(values.version){console.log(APP_VERSION);return;}
   const folder=values.folder;if(!folder)throw new Error('Specify --folder. Use --help for setup.');

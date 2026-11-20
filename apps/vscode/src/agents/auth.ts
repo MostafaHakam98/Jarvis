@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { childEnv } from './env.js';
 import { ActionFailure } from '@jarvis/audio/errors';
 import type { AccountAction } from './types.js';
 import type { Launch } from './locate.js';
@@ -18,7 +19,7 @@ export function loginLink(output: string): string | undefined {
 export async function authCommand(launch: Launch, args: string[], action?: AccountAction): Promise<void> {
   action?.signal.throwIfAborted();
   await new Promise<void>((resolve, reject) => {
-    const env = { ...process.env }; delete env.CLAUDECODE;
+    const env = { ...childEnv() }; delete env.CLAUDECODE;
     const child = spawn(launch.file, [...launch.args, ...args], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let output = ''; let lastLink = '';
     const abort = () => { child.kill(); reject(new ActionFailure('Sign-in cancelled.')); };

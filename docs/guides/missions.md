@@ -1,0 +1,69 @@
+# Mission control
+
+Available from 0.12.0. A mission turns an objective into an approved plan, then runs one step at a time on the selected host with the provider you chose. Jarvis runs each step's verification command itself, so the outcome report separates **verified** work (a command passed) from work the agent only **claimed** to finish. Missions run in the desktop app, the VS Code extension and the [server executor](server.md), and share the single work slot with [scheduled jobs](jobs.md).
+
+## Start a mission
+
+~~~text
+/mission new fix-paging saycraft -- Fix the off-by-one on the last page of search results.
+- Pagination tests pass
+- No API changes
+~~~
+
+Lines that start with `- ` become acceptance criteria. In the desktop app or VS Code, open **Routines** and choose **New mission** instead. New missions use the agent and mode of the chat connected to Telegram, within the phone permission ceiling.
+
+## Lifecycle
+
+1. **Plan (read-only).** The agent runs in Ask mode and is told not to modify anything. It returns 1 to 8 steps (up to 12 with a larger budget), each with optional dependencies, a deterministic verification command, a checkpoint flag, an optional final verification and risks.
+2. **Approve.** Jarvis sends the plan with every verification command. Approving allows Jarvis to run those commands in the repository. Choose **Re-plan** (`/mission replan <name> -- <notes>`) to ask for changes.
+3. **Execute one step at a time.** Each step starts a fresh agent session briefed with a compact capsule: objective, acceptance criteria, constraints (stay in the repository, do not push, merge, deploy or contact anyone) and the recorded results of earlier steps. Raw transcripts are not passed between steps.
+4. **Verify.** After the agent replies `STEP RESULT: done`, Jarvis runs the step's command with a 10-minute limit. The command's exit code decides **verified** or **failed**. A failed check gets one automatic repair attempt, briefed with the command's output; after that, Jarvis asks you.
+5. **Checkpoints.** Steps flagged as checkpoints pause afterwards for **Continue** or **Abort**.
+6. **Finish.** When all steps are done or skipped, the final verification runs. The outcome report lists each step as verified, claimed (not independently verified) or skipped, with commands and exit codes. Its verdict is `verified`, `partially verified` or `unverified`. The report goes through the same durable outbox as job reports. Missions never push or merge.
+
+An agent that replies `STEP RESULT: blocked - <reason>` stops the step and asks you, instead of guessing.
+
+## The decision queue
+
+Everything waiting for you appears together:
+
+- in Telegram as a message with one button per allowed answer (only the paired account can answer);
+- with `/decisions`, which resends every waiting decision;
+- in the dialog's **Waiting for you** list;
+- as text: `/decide <id> <option>`, for example `/decide 1a2b3c4d approve`.
+
+| Decision | Options |
+| --- | --- |
+| Plan ready | Approve plan, Re-plan, Abort |
+| Checkpoint | Continue, Abort |
+| Step failed or blocked | Retry, Skip, Abort |
+| Interrupted by a restart | Retry, Skip, Abort (planning: Retry, Abort) |
+| Budget or deadline reached | Extend budget (doubles the minutes), Abort |
+| Final verification failed | Retry, Skip (finish anyway), Abort |
+| Report delivery failed or uncertain | Retry, Discard |
+
+Each decision has an ID. Answering an older decision after a newer one replaced it is refused.
+
+## Control and budgets
+
+~~~text
+/mission list | show <name> | plan <name>
+/mission approve <name> | abort <name> | remove <name>
+/mission agent <name> codex        # later steps use Codex, briefed from the same capsule
+/mission mode <name> ask|auto      # auto only within the phone ceiling
+/mission verify <name> 2 -- npm test -- pagination   # or -- none
+/mission deliver <name> telegram,email
+~~~
+
+Default budget: 120 minutes of agent and verification time and 30 minutes per step. At most three missions are open at once and ten are kept. Changing the provider keeps the objective, constraints and recorded results, because each step is briefed from the durable mission record rather than a provider session.
+
+## Restarts and safety
+
+- Restarting Jarvis during a step marks it **interrupted** and asks you. Nothing reruns automatically, because the step may already have changed files. Inspect the repository (and `/checkpoints`) before retrying.
+- Revoking the repository's approval stops its missions.
+- Verification commands run with the repository as working directory, `CI=1`, a time limit, and without `JARVIS_*` variables, so the Telegram token and SMTP credentials are not visible to them. Other environment variables are inherited, so treat an approved command like one you run yourself.
+- Approvals requested by the agent during a step reach Telegram labelled with the mission and step.
+
+## Not yet included
+
+Parallel steps, specialist roles, isolated worktrees, measured token budgets and automatic plan rewrites are future work. See the [roadmap](../product/roadmap.md).

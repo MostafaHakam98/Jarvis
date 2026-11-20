@@ -1,4 +1,5 @@
 import { mcpElicitation } from '../mcp-elicitation.js';
+import { childEnv } from './env.js';
 import { APP_VERSION } from '../version.js';
 import type { AgentCatalog, Effort, SteerResult } from './types.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -121,7 +122,7 @@ export class CodexAgent implements Agent {
   constructor(private readonly executable: () => string, private readonly model: () => string,
     private readonly launch: (path: string) => Promise<ChildProcessWithoutNullStreams> | ChildProcessWithoutNullStreams = async path => {
       const { file, args } = await launcher(path);
-      return spawn(file, [...args, 'app-server'], { stdio: ['pipe', 'pipe', 'pipe'], env: process.env, windowsHide: true, ...(cwd ? { cwd } : {}) });
+      return spawn(file, [...args, 'app-server'], { stdio: ['pipe', 'pipe', 'pipe'], env: childEnv(), windowsHide: true, ...(cwd ? { cwd } : {}) });
     }, private readonly cwd?: string) {}
 
   private find() { return locate(this.executable(), 'Install Codex (https://developers.openai.com/codex/cli) and run "codex login", or set the Jarvis "codexPath" setting.'); }

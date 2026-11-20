@@ -96,6 +96,12 @@ export class ExtensionTelegram {
           this.post({ type: 'routinesForm', routines: await remote.routineAction(request) });
           return;
         }
+        case 'missions': {
+          if (!vscode.workspace.isTrusted) throw new Error('Trust this workspace before using missions.');
+          const { type: _type, ...request } = message;
+          this.post({ type: 'routinesForm', routines: await remote.missionAction(request) });
+          return;
+        }
         case 'saveRemoteToken': await remote.saveToken(message.key); if (message.key) await this.connect(this.workspace.activeChatId); break;
         case 'remotePair': await remote.pair(); break;
         case 'remoteUnpair': await this.connection.unpair(); break;
@@ -107,7 +113,7 @@ export class ExtensionTelegram {
       }
       await this.show(); this.publish();
     } catch (error) { this.failed(error); if (message.type === 'away') this.post({ type: 'awayForm', away: remote.away.snapshot() });
-      else if (message.type === 'routines') this.post({ type: 'routinesForm', routines: remote.routinesSnapshot() }); else await this.show(); }
+      else if (message.type === 'routines' || message.type === 'missions') this.post({ type: 'routinesForm', routines: remote.routinesSnapshot() }); else await this.show(); }
   }
   dispose() { for (const sub of this.subscriptions) sub.dispose(); this.connection.dispose(); this.speech.dispose(); this.replies.dispose(); }
 }

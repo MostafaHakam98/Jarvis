@@ -28,7 +28,8 @@ test('a routine uses a real isolated panel, exact saved prompt, selected agent, 
     async complete() { throw new Error('Routine prompts must not be enhanced'); }, dispose() {},
     async run(input, hooks) { inputs.push({ id, text: input.text, mode: input.mode, cwd: input.cwd }); hooks.emit({ type: 'textDone', id: 'answer', text: 'Two new commits, no edits made.' }); hooks.emit({ type: 'done', summary: '1s' }); } });
   const task: Routine = { id: 'fixture', name: 'hourly', repository: 'repo', repositoryPath: root, prompt: 'Check this repository and summarize the changes without editing any files.',
-    intervalMs: 3_600_000, agent: 'codex', mode: 'auto', owner: { userId: '42', chatId: '42' }, enabled: true, nextAt: 0 };
+    schedule: { kind: 'interval', everyMs: 3_600_000 }, catchUp: 'once', notify: 'always', destinations: ['telegram'], timeoutMinutes: 30,
+    agent: 'codex', mode: 'auto', owner: { userId: '42', chatId: '42' }, enabled: true, nextAt: 0 };
   const session = routineSession(task, platform, () => 'ask', () => {}, { claude: agent('claude'), codex: agent('codex'), gemini: agent('gemini') });
   try {
     assert.equal(await session.run(new AbortController().signal), 'Two new commits, no edits made.');

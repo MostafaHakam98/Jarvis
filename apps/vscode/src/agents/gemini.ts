@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { childEnv } from './env.js';
 import { createInterface } from 'node:readline';
 import { readFile, realpath, readdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -121,7 +122,7 @@ export class GeminiAgent implements Agent {
     this.starting ??= (async () => {
       const path = await this.find();
       const command = await launcher(path);
-      const child = this.launch ? await this.launch(path) : spawn(command.file, [...command.args, '--acp'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      const child = this.launch ? await this.launch(path) : spawn(command.file, [...command.args, '--acp'], { stdio: ['pipe', 'pipe', 'pipe'], env: childEnv(), windowsHide: true });
       const server = new AcpConnection(child); this.server = server;
       if (this.disposed) { server.dispose(); throw new ActionFailure('This chat is closed.'); }
       const hello = await server.request('initialize', { protocolVersion: 1, clientInfo: { name: 'jarvis', version: '0.8.0' }, clientCapabilities: {} });

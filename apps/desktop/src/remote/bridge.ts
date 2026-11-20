@@ -236,7 +236,9 @@ export class RemoteBridge {
       '/mode [ask|auto|plan]: inspect or change its mode within the desktop ceiling',
       '/folders and /open <name>: approved repositories',
       '/away: readiness/dashboard summary; /away on, on-reviewed, off, summary',
-      '/routine: create and control scheduled repository tasks',
+      '/routine: scheduled jobs (daily@08:00, weekdays@09:00, 1h…); /agenda: what runs next',
+      '/mission new <name> <repository> -- <objective>: plan, approve and run verified steps',
+      '/decisions: everything waiting for you; /email: email reports',
       '/checkpoints: list snapshots; /changes <id>: review changes; /restore <id> <file numbers>: prepare a restore',
     ].join('\n');
   }
@@ -259,7 +261,7 @@ export class RemoteBridge {
           const items = workspace.queue(current);
           if (!action || action === 'list') return this.say(items.length ? [
             'Queued work (recovered work stays paused):',
-            ...items.map(item => `${item.id}${item.interrupted ? ' — INTERRUPTED: may already have performed actions' : ''}: ${clip(item.text || item.attachments.join(', '), 140)}${item.attachments.length ? ` (${item.attachments.length} attachments)` : ''}`),
+            ...items.map(item => `${item.id}${item.interrupted ? ' (INTERRUPTED: may already have performed actions)' : ''}: ${clip(item.text || item.attachments.join(', '), 140)}${item.attachments.length ? ` (${item.attachments.length} attachments)` : ''}`),
             'Inspect the transcript/files/checkpoints before retrying interrupted work. /queue retry <id> prepares confirmation; /queue remove <id> discards; /queue resume starts allowed work within the current phone permission ceiling.',
           ].join('\n') : 'No queued work in this chat.');
           if (action === 'resume') {
@@ -298,7 +300,7 @@ export class RemoteBridge {
           }
           const items = await workspace.checkpoints(current);
           if (generation !== this.generation || workspace !== this.workspace || current !== this.currentPane()) return;
-          if (name === 'checkpoints') return this.say(items.length ? items.map(item => `${item.id}\n${item.label}${item.complete ? '' : ' (incomplete)'}${item.limited ? ' (limited coverage)' : ''}${item.overlap ? ' (overlapping — review only)' : ''}`).join('\n\n') : 'No checkpoints yet. Checkpoints cover Git repositories with snapshots enabled.');
+          if (name === 'checkpoints') return this.say(items.length ? items.map(item => `${item.id}\n${item.label}${item.complete ? '' : ' (incomplete)'}${item.limited ? ' (limited coverage)' : ''}${item.overlap ? ' (overlapping, review only)' : ''}`).join('\n\n') : 'No checkpoints yet. Checkpoints cover Git repositories with snapshots enabled.');
           const [id, selection] = args.split(/\s+/);
           const item = items.find(item => item.id === id);
           if (!item) return this.say('Use an exact checkpoint ID from /checkpoints.');

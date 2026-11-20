@@ -25,7 +25,7 @@ No exactly-once guarantee extends to provider tools or message delivery. A crash
 
 ## Local results
 
-- **Passed:** `npm run check` — typecheck, **394 unit tests**, all three builds (`.tmp/recovery-final-check.log`).
+- **Passed:** `npm run check`: typecheck, **394 unit tests**, all three builds (`.tmp/recovery-final-check.log`).
 - **Passed:** four workspace UI host/theme cases (`.tmp/recovery-workspace.log`).
 - **Passed:** source-guard self-tests and dependency compatibility checks. The fresh dependency audit reported no advisories (`.tmp/recovery-{guard,dependencies,audit}.log`).
 - **Passed:** documentation relative-link validation, 90 links with no missing targets (`.tmp/recovery-docs.log`), and `safe-git diff --check`.
@@ -33,4 +33,4 @@ No exactly-once guarantee extends to provider tools or message delivery. A crash
 - **Passed:** isolated native VS Code and desktop UI smoke tests (`.tmp/recovery-vscode.log`, `.tmp/recovery-desktop.log`). A desktop screenshot was skipped because the isolated window was not painting; functional native assertions passed and browser screenshots were available.
 - **Passed:** executor archive CLI/payload checks and VSIX packaging (`.tmp/recovery-executor.log`, `.tmp/recovery-vsix.log`). Desktop source builds passed; no desktop installer was repackaged in this change.
 
-No normal installation was upgraded or reloaded, and no real phone/provider/server/email acceptance is claimed. The package version remains 0.11.2 in this development checkout; the recovery source changes are newer than the previously installed 0.11.2 release.
+No normal installation was upgraded or reloaded, and no real phone/provider/server/email acceptance is claimed. The recovery change ships in 0.12.0, which was packaged and installed on 20 November 2026 (see the [0.12.0 record](jobs-missions.md)); running windows still need a restart or reload to load it.
