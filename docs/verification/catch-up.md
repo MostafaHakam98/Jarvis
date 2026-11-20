@@ -1,6 +1,15 @@
-# Catch-up and task receipts: verification record (0.13.0)
+# Catch-up and task receipts: verification record (0.13.0, 0.13.1)
 
 20 November 2026, Linux (Ubuntu), Node 24.16.0, VS Code 1.136.1. Behavior is documented in the [Catch-up guide](../guides/catch-up.md) and the [Catch-up design](../product/catch-up.md). 0.13.0 also contains the provider and speech memory fixes (Codex/Gemini session release, turn watcher cleanup, audio buffer release).
+
+## 0.13.1: handoff timeline, done actions, board and handoffs view
+
+20 November 2026. Adds one-line handoff history per project (expandable to the full receipt), Mark done for receipt actions, a Board with drag-and-drop lanes, a cross-project Handoffs view with a draggable open-actions checklist and standup copy, and fixes three ways a handoff was lost (only the last receipt per conversation kept; a newer conversation without a receipt hid it; receipts beyond the last 3 MB of a long transcript were not read).
+
+- `npm run verify:ci` passed: typecheck, **461 unit tests**, three builds, dependency audit, source guard, 8 browser UI cases, VSIX packaging. New tests cover full-transcript receipt scans past screenshots, prompts after a receipt, receipts surviving newer conversations, done and undo, action priority, board placement and the Done drop.
+- `scripts/catchup-ui-test.ts` passed in both themes, including real mouse drags between lanes, onto the Done bar and within a lane, keyboard moves, ticking and reordering actions, project filters and standup copy.
+- On this laptop's real Saycraft history the collector found all four receipts of a 17 MB conversation in about 360 ms (the old tail-only read found none), and Mark done cleared the outstanding decision.
+- Installed: `jarvis_0.13.1_amd64.deb` (`dpkg -l` 0.13.1) and `saycraft-vscode@0.13.1`; installed bundles match the build. The installed-desktop smoke and the VS Code smoke passed with live Claude and Codex answers. Executor 0.13.1 staged with `current` moved and the unit regenerated, still disabled. The desktop window that was already running was not restarted.
 
 ## Automated evidence
 

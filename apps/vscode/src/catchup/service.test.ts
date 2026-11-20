@@ -157,3 +157,39 @@ test('a followed repository cannot run its own fsmonitor command during collecti
   await f.service().follow([f.notes]);
   await assert.rejects(readFile(marker), /ENOENT/);
 });
+
+test('done, undo, priority, board placement and the Done drop all go through the ledger', async t => {
+  const f = await fixture(t);
+  const catchup = f.service();
+  const snapshot = await catchup.follow([f.shop, f.notes]);
+  const shop = snapshot.cards.find(card => card.path === f.shop)!;
+  assert.equal(shop.label, 'choice');
+  const keys = shop.timeline[0]!.actions.map(action => action.key);
+  assert.equal(keys.length, 2);
+  // Unknown keys never reach the ledger.
+  const ignored = await catchup.done(snapshot.id, [`${'f'.repeat(32)}:next`]);
+  assert.equal(ignored.cards.find(card => card.id === shop.id)!.label, 'choice');
+  const done = await catchup.done(snapshot.id, keys);
+  const after = done.cards.find(card => card.id === shop.id)!;
+  assert.notEqual(after.label, 'choice');
+  assert.equal(after.next, undefined);
+  // It survives a refresh, and Undo brings the decision back.
+  assert.notEqual((await catchup.refresh()).cards.find(card => card.id === shop.id)!.label, 'choice');
+  const fresh = await catchup.refresh();
+  const undone = await catchup.done(fresh.id, keys, true);
+  assert.equal(undone.cards.find(card => card.id === shop.id)!.label, 'choice');
+  // Priority and placement.
+  const ordered = await catchup.orderActions(undone.id, [keys[1]!, keys[0]!]);
+  assert.deepEqual(ordered.actions.map(action => action.key), [keys[1], keys[0]]);
+  const notes = ordered.cards.find(card => card.path === f.notes)!;
+  const placed = await catchup.place(ordered.id, notes.id, shop.id);
+  assert.deepEqual(placed.order, [notes.id, shop.id]);
+  // Dropping on Done ticks its actions and marks it seen.
+  const cleared = await catchup.clear(placed.id, shop.id);
+  const card = cleared.snapshot.cards.find(item => item.id === shop.id)!;
+  assert.deepEqual(cleared.acknowledged, [shop.id]);
+  assert.equal(card.changed, false);
+  assert.equal(card.doneCount, 2);
+  const ledger = JSON.parse(await readFile(join(f.storage, 'catchup', 'ledger.json'), 'utf8'));
+  assert.equal(Object.keys(ledger.done).length, 2);
+});

@@ -95,7 +95,8 @@ export class CatchupService {
     return snapshot;
   }
   private build(id: string, now: number, observations: ProjectObservation[], ledger: Ledger, owners: string[], folder: string | undefined): CatchupSnapshot {
-    return reduce(observations, ledger, { id, now, owners, days: this.days, host: hostname(), home: this.home, canOpenOther: this.deps.canOpenOther, today: localDay(this.now()),
+    const start = new Date(this.now()); start.setHours(0, 0, 0, 0);
+    return reduce(observations, ledger, { id, now, owners, days: this.days, host: hostname(), home: this.home, canOpenOther: this.deps.canOpenOther, today: localDay(this.now()), dayStart: start.getTime(),
       ...(folder ? { folder } : {}) });
   }
   /** The same captured evidence, re-read against the changed ledger: acknowledging never re-collects. */
@@ -121,7 +122,7 @@ export class CatchupService {
     } catch { /* No skill selection to offer. */ }
     const skip = new Set([...followed, ...(current ? [current.path] : []), ...imported.map(item => item.path)]);
     const offered = await suggestions({ now: this.now(), days: this.days, home: this.home, ...this.roots() }, skip);
-    return { id: 'onboarding', capturedAt: this.now(), host: hostname(), days: this.days, cards: [], also: [], order: [], coverage: [],
+    return { id: 'onboarding', capturedAt: this.now(), host: hostname(), days: this.days, cards: [], also: [], actions: [], order: [], coverage: [],
       counts: { followed: ledger.projects.length, changed: 0, choices: 0, parked: 0, unknown: 0 },
       onboarding: { ...(current ? { current } : {}), suggestions: offered, imported }, ...(folder ? { folder } : {}) };
   }
@@ -231,8 +232,63 @@ export class CatchupService {
     return this.rebuild(snapshotId, ledger);
   }
 
+  /**
+   * Tick a receipt's Next or Open item done (or undo it). Only keys that exist in this snapshot's evidence are accepted,
+   * so a stale or invented key cannot write to the ledger.
+   */
+  async done(snapshotId: string, keys: string[], undo = false): Promise<CatchupSnapshot> {
+    const held = this.snapshots.get(snapshotId);
+    if (!held) throw new ActionFailure('This review is out of date. Refresh first.');
+    const known = new Map(held.snapshot.cards.flatMap(card => card.timeline.flatMap(item => item.actions.map(action => [action.key, action.project] as const))));
+    const now = this.now();
+    const { ledger } = await this.store.update(ledger => {
+      const done = (ledger.done ??= {});
+      for (const key of keys) {
+        const project = known.get(key);
+        if (!project) continue;
+        if (undo) delete done[key]; else done[key] ??= { at: now, project };
+      }
+    });
+    return this.rebuild(snapshotId, ledger);
+  }
+  /** Your priority for open actions; unknown keys are dropped. */
+  async orderActions(snapshotId: string, keys: string[]): Promise<CatchupSnapshot> {
+    const held = this.snapshots.get(snapshotId);
+    if (!held) throw new ActionFailure('This review is out of date. Refresh first.');
+    const known = new Set(held.snapshot.actions.map(action => action.key));
+    const { ledger } = await this.store.update(ledger => {
+      const chosen = [...new Set(keys)].filter(key => known.has(key));
+      ledger.actionOrder = [...chosen, ...(ledger.actionOrder ?? []).filter(key => !chosen.includes(key))];
+    });
+    return this.rebuild(snapshotId, ledger);
+  }
+  /** Board drag within a lane: put a project just before another (or last). */
+  async place(snapshotId: string, project: string, before?: string): Promise<CatchupSnapshot> {
+    const { ledger } = await this.store.update(ledger => {
+      const moving = ledger.projects.find(item => item.id === project);
+      if (!moving || project === before) return;
+      const rest = ledger.projects.filter(item => item.id !== project);
+      const index = before ? rest.findIndex(item => item.id === before) : -1;
+      rest.splice(index < 0 ? rest.length : index, 0, moving);
+      ledger.projects = rest;
+    });
+    return this.rebuild(snapshotId, ledger);
+  }
+  /**
+   * Board "Done" drop: tick the project's current actions and mark its card seen, in one step. Each part follows its
+   * own rules (known keys only; captured state, never a newer one).
+   */
+  async clear(snapshotId: string, project: string) {
+    const held = this.snapshots.get(snapshotId);
+    const card = held?.snapshot.cards.find(item => item.id === project);
+    if (!held || !card) throw new ActionFailure('This review is out of date. Refresh first.');
+    const keys = (card.timeline[0]?.actions ?? []).map(action => action.key);
+    if (keys.length) await this.done(snapshotId, keys);
+    return this.acknowledge(snapshotId, [project]);
+  }
+
   /** The draft a resumed chat starts with. HEAD is re-read so a stale snapshot is called out. */
-  async packet(snapshotId: string, project: string): Promise<Packet> {
+  async packet(snapshotId: string, project: string, receipt?: string): Promise<Packet> {
     const held = this.snapshots.get(snapshotId);
     const observation = held?.observations.find(item => item.id === project);
     const ledger = await this.store.read();
@@ -240,7 +296,7 @@ export class CatchupService {
     if (!held || !observation || !followed) throw new ActionFailure('This review is out of date. Refresh first.');
     const head = observation.git ? await currentHead(followed.path) : undefined;
     const archiveId = [...observation.sessions].sort((a, b) => b.modifiedAt - a.modifiedAt).find(item => item.archiveId)?.archiveId;
-    return { project, name: followed.name, text: contextPacket(followed, observation, held.snapshot.capturedAt, head), current: await this.folder() === followed.path,
+    return { project, name: followed.name, text: contextPacket(followed, observation, held.snapshot.capturedAt, head, receipt), current: await this.folder() === followed.path,
       ...(archiveId ? { archiveId } : {}), ...(head && observation.git?.head && head !== observation.git.head ? { headChanged: head.slice(0, 7) } : {}) };
   }
   async projectPath(project: string) { return (await this.store.read()).projects.find(item => item.id === project)?.path; }

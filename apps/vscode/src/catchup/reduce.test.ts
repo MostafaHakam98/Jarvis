@@ -9,7 +9,11 @@ const ids = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-22
 const NOW = Date.UTC(2026, 10, 20, 9, 0);
 const options = { now: NOW, owners: ['Mostafa'], days: 14, host: 'laptop', id: '55555555-5555-4555-8555-555555555555', canOpenOther: true, today: '2026-11-20' };
 const handoff = (fields: Partial<Handoff>): Handoff => ({ version: 2, project: 'x', outcome: 'completed', changed: 'Did the thing', checks: 'tests passed', state: 'main', open: 'none', next: 'none', evidence: 'none', ...fields });
-const session = (fields: Partial<SessionEvidence> = {}): SessionEvidence => ({ source: 'codex', provider: 'codex', id: 's1', path: '/s1.jsonl', modifiedAt: NOW - 3_600_000, aliases: [], fingerprint: 'a'.repeat(64), ...fields });
+let keys = 0;
+const nextKey = () => (++keys).toString(16).padStart(32, '0');
+/** A session whose handoff is also its only receipt, unless receipts are given. */
+const session = (fields: Partial<SessionEvidence> = {}): SessionEvidence => ({ source: 'codex', provider: 'codex', id: 's1', path: '/s1.jsonl', modifiedAt: NOW - 3_600_000, aliases: [], fingerprint: 'a'.repeat(64),
+  receipts: fields.handoff ? [{ handoff: fields.handoff, key: nextKey() }] : [], promptsAfter: 0, ...fields });
 const observation = (id: string, fields: Partial<ProjectObservation> = {}): ProjectObservation => ({ id, path: `/p/${id.slice(0, 1)}`, problems: [], sessions: [],
   git: { branch: 'main', head: 'abcdef1234', dirty: [], commits: [] }, ...fields });
 function ledger(count: number, change: (value: Ledger) => void = () => {}): Ledger {
@@ -109,4 +113,46 @@ test('the context packet labels reported results, notes a moved HEAD and asks fo
   assert.match(text, /Next: Wire payments/);
   assert.match(text, /HEAD has since moved to fffffff/);
   assert.match(text, /check the current git status/);
+});
+
+test('a newer conversation without a receipt keeps the previous handoff, labelled with its age', () => {
+  const decision = handoff({ open: 'You choose whether to push', next: 'Push after you confirm' });
+  const older = session({ id: 'old', modifiedAt: NOW - 7_200_000, handoff: decision, promptsAfter: 1 });
+  const newer = session({ id: 'new', path: '/new.jsonl', modifiedAt: NOW - 60_000, ask: 'Quick question', fingerprint: 'b'.repeat(64) });
+  const card = reduce([observation(ids[0]!, { sessions: [older, newer] })], ledger(1), options).cards[0]!;
+  assert.equal(card.label, 'choice', 'the decision is not lost to a newer chat');
+  assert.equal(card.next?.text, 'Push after you confirm');
+  assert.equal(card.next?.stale, '1 prompt since, 1 newer conversation since');
+  assert.equal(card.timeline.length, 1);
+  assert.equal(card.timeline[0]!.status, 'current');
+});
+
+test('marking actions done clears the decision and the next step, keeps history, and can be undone', () => {
+  const receiptSession = session({ handoff: handoff({ open: 'You restart VS Code', next: 'Toggle Catch-up on' }) });
+  const key = receiptSession.receipts[0]!.key;
+  const base = observation(ids[0]!, { sessions: [receiptSession] });
+  const seen = ledger(1, value => { value.seen[ids[0]!] = seenRecord(base, NOW - 5); });
+  const before = reduce([base], seen, options).cards[0]!;
+  assert.equal(before.label, 'choice');
+  assert.equal(before.open?.key, `${key}:open`);
+  const done = { ...seen, done: { [`${key}:open`]: { at: NOW - 10, project: ids[0]! }, [`${key}:next`]: { at: NOW - 10, project: ids[0]! } } };
+  const snapshot = reduce([base], done, { ...options, dayStart: NOW - 3_600_000 });
+  const after = snapshot.cards[0]!;
+  assert.equal(after.label, 'quiet', 'a done decision no longer asks for you');
+  assert.equal(after.next, undefined);
+  assert.equal(after.doneCount, 2);
+  assert.deepEqual(after.timeline[0]!.actions.map(action => [action.kind, !!action.doneAt]), [['decision', true], ['next', true]]);
+  assert.deepEqual(snapshot.actions.map(action => action.doneAt !== undefined), [true, true], 'done today stays listed for undo');
+});
+
+test('history is newest first with superseded receipts; open actions follow your order, then attention order', () => {
+  const two = session({ receipts: [{ handoff: handoff({ changed: 'Old', next: 'Old next' }), key: 'a'.repeat(32), at: NOW - 9_000 }, { handoff: handoff({ changed: 'New', next: 'New next' }), key: 'b'.repeat(32), at: NOW - 1_000 }],
+    handoff: handoff({ changed: 'New', next: 'New next' }) });
+  const other = session({ id: 's2', receipts: [{ handoff: handoff({ open: 'You pick a name', next: 'none' }), key: 'c'.repeat(32), at: NOW - 5_000 }], handoff: handoff({ open: 'You pick a name' }) });
+  const state = ledger(2, value => { value.actionOrder = [`${'b'.repeat(32)}:next`]; });
+  const snapshot = reduce([observation(ids[0]!, { sessions: [two] }), observation(ids[1]!, { sessions: [other] })], state, options);
+  const first = snapshot.cards.find(card => card.id === ids[0])!;
+  assert.deepEqual(first.timeline.map(item => [item.line, item.status]), [['New', 'current'], ['Old', 'superseded']]);
+  assert.deepEqual(snapshot.actions.map(action => action.text), ['New next', 'You pick a name'], 'your dragged order wins over the decision-first default');
+  assert.ok(snapshot.actions.every(action => !action.text.startsWith('Old')), 'superseded receipts do not create open actions');
 });

@@ -18,6 +18,18 @@ Each card shows what changed since you last marked it seen (or a first look), on
 - **When you left** gives the goal, the last result, what is verified and the open question, each with its source. **Write a note** sets the goal in your own words; Catch-up shows it and never rewrites it.
 - **Evidence** lists the Git facts and the conversations used, with a copy button for each source path.
 
+## Three views
+
+- **Review** is the calm, ordered read described above. Each card's **Updates** foldout lists its handoffs one line each, newest first; expand a line for the full receipt (Changed, Checks, State, Evidence and its actions), **Copy** it, or **Resume from here** to start a draft from that older handoff.
+- **Board** shows every project in lanes: **Focus** (pinned for today), **Up next** (decisions and changed work), **Waiting**, **Later** (parked) and **Quiet** (no change, or not checked). Drag a card to Focus to pin it, to Later to park it, or onto the **Done** bar at the bottom (always in reach while dragging) to tick its open actions and mark it seen. Dragging within a lane sets your order. Waiting and Quiet follow each project's state, so dropping there only releases a pin or a park. Every move also has a button, and Alt+Arrow keys reorder from the keyboard.
+- **Handoffs** gathers **Open actions** from every project's latest handoff: tick one when it is done, drag (or Alt+Arrow) to set your priority, and find today's ticks under **Done today** to undo them. Below, **All handoffs** is the timeline across projects, grouped by day and filterable by project. **Copy standup** copies yesterday's and today's handoffs, one line each, plus what is open.
+
+## When handoffs age
+
+A project's current handoff is its newest receipt in any conversation. A later prompt or a newer conversation without a receipt never hides it; the card says how old it is ("2 prompts since", "1 newer conversation since"). Long conversations are scanned completely for receipts (up to 64 MB each), so pasted screenshots cannot push a handoff out of view. Older receipts stay in the timeline as superseded history; only the newest one creates open actions.
+
+When you have handled a decision or a next step, **Mark done** (on the card, in the timeline or as a tick in Handoffs). Jarvis remembers it for that receipt: the card stops asking for your choice, and a new handoff brings new actions. **Undo** brings it back. Done is separate from **Mark seen**, which only says you read the snapshot.
+
 ## Acting on a card
 
 - **Resume** prepares a short context packet (goal, repository state, the last receipt labelled as a claim, the next step) and shows it as an editable draft. For the open folder, **Open in a new chat** or **Continue last chat** puts it in the composer of a chat that opens beside the panel; nothing is sent until you press Send, with that chat's own permission mode. For another project, **Open <project>** opens it (VS Code: a new window; desktop: switches folder only when no chat has running or queued work) and the draft waits in that project's composer for 15 minutes, and is also on your clipboard. If the repository moved after the check, the packet says so.
@@ -34,6 +46,6 @@ Agents end substantive work with a task receipt (installed by the [project-catch
 
 ## Privacy, storage and limits
 
-The ledger (followed projects, acknowledgements, pins, parking and the last 30 reviews) is a private file, `catchup/ledger.json`, in the Jarvis profile storage, written atomically under a lock so two windows merge rather than overwrite. A damaged ledger is reported and left untouched; move it aside to start fresh. No model is called, nothing leaves the computer, and no command from a transcript is ever run.
+The ledger (followed projects, acknowledgements, pins, parking, done actions, your action order and the last 30 reviews) is a private file, `catchup/ledger.json`, in the Jarvis profile storage, written atomically under a lock so two windows merge rather than overwrite. A damaged ledger is reported and left untouched; move it aside to start fresh. No model is called, nothing leaves the computer, and no command from a transcript is ever run.
 
-Collection is bounded: the newest six conversations per source and project from the last 14 days, the start and the last 3 MB of each transcript, 96 MB of reads in total, and 200 fingerprinted uncommitted files per repository. Hitting a bound is reported as partial coverage. Not covered yet: mission, job and recovery state, CI results, Gemini sessions outside Jarvis, other computers, and model-written summaries or digests (later slices of the plan).
+Collection is bounded: the newest six conversations per source and project from the last 14 days, the start and the last 3 MB of each transcript, 96 MB of reads in total, a streamed receipt scan of long transcripts (64 MB each, 384 MB in total), and 200 fingerprinted uncommitted files per repository. Hitting a bound is reported as partial coverage. Not covered yet: mission, job and recovery state, CI results, Gemini sessions outside Jarvis, other computers, and model-written summaries or digests (later slices of the plan).

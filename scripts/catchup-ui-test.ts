@@ -17,12 +17,17 @@ const light = { '--vscode-foreground': '#3b3b3b', '--vscode-descriptionForegroun
 const NOW = Date.now();
 const ID = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222', '33333333-3333-4333-8333-333333333333', '44444444-4444-4444-8444-444444444444', '55555555-5555-4555-8555-555555555555', '66666666-6666-4666-8666-666666666666'];
 const receipt = (fields: Record<string, string>) => ({ version: 2 as const, project: 'x', outcome: 'completed' as const, changed: '', checks: 'none', state: 'main', open: 'none', next: 'none', evidence: 'none', ...fields });
-const session = (id: string, minutes: number, fields: Record<string, unknown>) => ({ source: 'codex' as const, provider: 'codex', id, path: `/home/me/.codex/sessions/${id}.jsonl`, modifiedAt: NOW - minutes * 60_000, aliases: [], fingerprint: id.padEnd(64, '0').slice(0, 64).replace(/[^a-f0-9]/g, 'a'), ...fields });
+const key = (id: string, index = 0) => (id.replace(/[^a-f0-9]/g, 'a') + String(index)).padEnd(32, '0').slice(0, 32);
+const session = (id: string, minutes: number, fields: Record<string, any>) => ({ source: 'codex' as const, provider: 'codex', id, path: `/home/me/.codex/sessions/${id}.jsonl`, modifiedAt: NOW - minutes * 60_000, aliases: [],
+  fingerprint: id.padEnd(64, '0').slice(0, 64).replace(/[^a-f0-9]/g, 'a'), promptsAfter: 0,
+  receipts: [...(fields.earlier ?? []), ...(fields.handoff ? [fields.handoff] : [])].map((handoff: any, index: number, list: any[]) => ({ handoff, key: key(id, index), at: NOW - minutes * 60_000 - (list.length - 1 - index) * 3_600_000 })), ...fields });
 const observations: ProjectObservation[] = [
   { id: ID[0]!, path: '/home/me/Projects/Bespoke', problems: [], git: { branch: 'FT-checkout-HA', head: 'abc1234def', dirty: [{ path: 'src/pay.ts', status: ' M', content: '1' }], commits: [{ hash: 'abc1234', date: '2026-11-20', subject: 'Add checkout flow' }] },
     sessions: [session('b1', 95, { ask: 'Build the checkout flow end to end', handoff: receipt({ changed: 'Checkout works locally with a stub payment provider', checks: '`npm test` 42 passed (reported)', open: 'You choose sandbox or live payments before shipping', next: 'Choose the payment mode, then let the agent wire it' }) })] },
   { id: ID[1]!, path: '/home/me/Desktop/Personal/Saycraft', problems: [], git: { branch: 'FT-catch-up-HA', head: 'def5678abc', dirty: [{ path: 'apps/vscode/src/catchup/service.ts', status: '??', content: '1' }, { path: 'apps/vscode/media/style.css', status: ' M', content: '1' }], commits: [] },
-    sessions: [session('s1', 30, { source: 'claude', provider: 'claude', ask: 'Implement Jarvis Catch-up end to end', handoff: receipt({ changed: 'Catch-up review, ledger and receipt cards', checks: '451 tests passed (observed)', next: 'Try Catch-up on three real projects' }) })] },
+    sessions: [session('s1', 30, { source: 'claude', provider: 'claude', ask: 'Implement Jarvis Catch-up end to end', promptsAfter: 2,
+      earlier: [receipt({ changed: 'Installed the handoff convention and project-card skill', outcome: 'completed', next: 'Use project-catchup on your active projects' })],
+      handoff: receipt({ changed: 'Catch-up review, ledger and receipt cards', checks: '451 tests passed (observed)', next: 'Try Catch-up on three real projects' }) })] },
   { id: ID[2]!, path: '/home/me/Projects/OrderQ', problems: [], git: { branch: 'main', head: '0a0a0a0a0a', dirty: [], commits: [] },
     sessions: [session('o1', 600, { handoff: receipt({ changed: 'Queue retries implemented', open: 'Waiting for review from Sara', next: 'none' }) })] },
   { id: ID[3]!, path: '/home/me/Projects/MusicP2P', problems: [], git: { branch: 'main', head: '1b1b1b1b1b', dirty: [], commits: [] }, sessions: [] },
@@ -77,6 +82,16 @@ const send = (page: Page, message: WorkspaceHostMessage) => page.evaluate(`new P
 const posted = (page: Page) => page.evaluate('window.posted') as Promise<Record<string, any>[]>;
 const opens = async (page: Page) => (await posted(page)).filter(message => (message.type === 'pane' ? message.message : message).type === 'catchup' && (message.type === 'pane' ? message.message : message).action === 'open').length;
 const box = (page: Page, selector: string) => page.locator(selector).boundingBox();
+/** A person's drag: press on the card, nudge to start the drag, then move to the target without scrolling mid-drag. */
+async function drag(page: Page, source: ReturnType<Page['locator']>, target: ReturnType<Page['locator']>, at?: { x: number; y: number }) {
+  await source.scrollIntoViewIfNeeded();
+  const from = (await source.boundingBox())!; const to = (await target.boundingBox())!;
+  await page.mouse.move(from.x + from.width / 2, from.y + 12);
+  await page.mouse.down();
+  await page.mouse.move(from.x + from.width / 2 + 6, from.y + 18, { steps: 3 });
+  await page.mouse.move(to.x + (at?.x ?? to.width / 2), to.y + (at?.y ?? to.height / 2), { steps: 8 });
+  await page.mouse.up();
+}
 
 await mkdir('.tmp/ui', { recursive: true });
 const browser = await chromium.launch({ executablePath: process.env.JARVIS_CHROME_PATH ?? '/usr/bin/google-chrome', headless: true });
@@ -163,6 +178,76 @@ try {
       await page.locator('#catchupPane .cuCard.lead').waitFor();
       assert.equal(await page.locator('#catchupButton').getAttribute('aria-pressed'), 'true');
     }
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+
+  // Intermediate detail, done, board drag and drop, and the cross-project handoffs view.
+  for (const [name, theme, scheme] of [['dark', dark, 'dark'], ['light', light, 'light']] as const) {
+    const page = await browser.newPage({ viewport: { width: 1360, height: 1000 } });
+    const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
+    await open(page, theme, scheme);
+    await page.locator('#catchupButton').click();
+    const pane = page.locator('#catchupPane');
+    await pane.locator('.cuCard.lead').waitFor();
+    const last = async () => (await posted(page)).at(-1);
+    // The decision from a receipt can be marked done.
+    await pane.locator('.cuCard.lead .cuDecision .cuDone').click();
+    assert.deepEqual(await last(), { type: 'catchup', action: 'done', snapshot: snapshot.id, keys: [`${key('b1', 0)}:open`] });
+    // One-line updates, expandable; later prompts are visible on the next step; older receipts can be resumed.
+    const saycraft = pane.locator(`.cuCard[data-card="${ID[1]}"]`);
+    assert.equal(await saycraft.locator('.cuAgingTag').textContent(), '2 prompts since');
+    await saycraft.locator('summary', { hasText: 'Updates (2)' }).click();
+    assert.equal(await saycraft.locator('.cuUpdate').count(), 2);
+    assert.match((await saycraft.locator('.cuUpdate.current .cuUpdateMeta').textContent())!, /2 prompts since/);
+    await saycraft.locator('.cuUpdate.superseded summary').click();
+    assert.ok(await saycraft.locator('.cuUpdate.superseded .cuReceipt').isVisible());
+    if (name === 'dark') await saycraft.screenshot({ path: '.tmp/ui/catchup-updates.png' });
+    await saycraft.locator('.cuUpdate.superseded .cuReceipt button', { hasText: 'Resume from here' }).click();
+    assert.deepEqual(await last(), { type: 'catchup', action: 'packet', snapshot: snapshot.id, project: ID[1], receipt: key('s1', 0) });
+    await send(page, { type: 'catchupPacket', packet: { project: ID[1]!, name: 'Saycraft', text: 'An earlier handoff I want to pick up from', current: true } });
+    assert.equal(await pane.locator('[data-key="tab-review"]').getAttribute('aria-selected'), 'true', 'resuming from history shows the draft on its card');
+    assert.ok(await saycraft.locator('.cuPacket textarea').isVisible());
+
+    // Board: drag between lanes maps to pin, park and done; within a lane it reorders.
+    await pane.locator('[data-key="tab-board"]').click();
+    assert.equal(await pane.locator('.cuLane').count(), 5);
+    assert.equal(await pane.locator(`.cuLane.next [data-card="${ID[0]}"]`).count(), 1);
+    assert.equal(await pane.locator(`.cuLane.later [data-card="${ID[5]}"]`).count(), 1);
+    await page.screenshot({ path: `.tmp/ui/catchup-board-${name}.png` });
+    await drag(page, pane.locator(`.cuBoardCard[data-card="${ID[0]}"]`), pane.locator('.cuLane.focus'));
+    assert.deepEqual(await last(), { type: 'catchup', action: 'pin', snapshot: snapshot.id, project: ID[0] });
+    await drag(page, pane.locator(`.cuBoardCard[data-card="${ID[1]}"]`), pane.locator('.cuDoneZone'));
+    assert.deepEqual(await last(), { type: 'catchup', action: 'clear', snapshot: snapshot.id, project: ID[1] });
+    await drag(page, pane.locator(`.cuBoardCard[data-card="${ID[1]}"]`), pane.locator(`.cuBoardCard[data-card="${ID[0]}"]`), { x: 30, y: 6 });
+    assert.deepEqual(await last(), { type: 'catchup', action: 'place', snapshot: snapshot.id, project: ID[1], before: ID[0] });
+    await drag(page, pane.locator(`.cuBoardCard[data-card="${ID[3]}"]`), pane.locator('.cuLane.later'));
+    assert.deepEqual(await last(), { type: 'catchup', action: 'park', snapshot: snapshot.id, project: ID[3], until: 'manual' });
+    // Keyboard equivalents: the move buttons and Alt+Arrow.
+    await pane.locator(`.cuBoardCard[data-card="${ID[0]}"]`).focus();
+    await pane.locator(`[data-key="move-later-${ID[0]}"]`).click();
+    assert.deepEqual(await last(), { type: 'catchup', action: 'park', snapshot: snapshot.id, project: ID[0], until: 'manual' });
+
+    // Handoffs: open actions across projects, tick, reorder, filter, standup.
+    await pane.locator('[data-key="tab-handoffs"]').click();
+    const openActions = snapshot.actions.filter(action => !action.doneAt);
+    assert.equal(await pane.locator('.cuActionList .cuAction').count(), openActions.length);
+    assert.match((await pane.locator('[data-key="tab-handoffs"]').textContent())!, new RegExp(`${openActions.length} open`));
+    await pane.locator('.cuActionList .cuAction input').first().check();
+    assert.deepEqual(await last(), { type: 'catchup', action: 'done', snapshot: snapshot.id, keys: [openActions[0]!.key] });
+    await pane.locator('.cuActionList .cuAction input').first().focus();
+    await page.keyboard.press('Alt+ArrowDown');
+    assert.deepEqual(await last(), { type: 'catchup', action: 'orderActions', snapshot: snapshot.id, keys: [openActions[1]!.key, openActions[0]!.key, ...openActions.slice(2).map(action => action.key)] });
+    const feed = snapshot.cards.flatMap(card => card.timeline).length;
+    assert.equal(await pane.locator('.cuDayGroup .cuUpdate').count(), feed);
+    await page.screenshot({ path: `.tmp/ui/catchup-handoffs-${name}.png` });
+    await pane.locator(`[data-key="filter-${ID[1]}"]`).click();
+    assert.equal(await pane.locator('.cuDayGroup .cuUpdate').count(), 2);
+    await pane.locator('[data-key="standup"]').click();
+    const copied = (await last())!;
+    assert.equal(copied.message.type, 'copy');
+    assert.match(copied.message.text, /^Standup, [\s\S]*Saycraft\n- Done: Installed the handoff convention[\s\S]*- Done: Catch-up review[\s\S]*Open\n- \[/);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     assert.deepEqual(errors, []);
     await page.close();
   }

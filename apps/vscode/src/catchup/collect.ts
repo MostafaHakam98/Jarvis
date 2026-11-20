@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import { open, readdir, readFile, realpath, stat, lstat } from 'node:fs/promises';
+import { createInterface } from 'node:readline';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -13,7 +15,7 @@ import type { Commit, CoverageRow, DirtyFile, GitEvidence, ProjectObservation, S
  * transcript; Git is only read, with optional locks disabled. Native transcripts are read at their head (identity)
  * and tail (latest exchange) only, so a long session costs the same as a short one.
  */
-export const LIMITS = { sessionsPerSource: 6, headBytes: 64 * 1024, titleBytes: 2 * 1024 * 1024, tailBytes: 3 * 1024 * 1024, archiveBytes: 20 * 1024 * 1024,
+export const LIMITS = { receiptsPerSession: 12, receiptScanBytes: 64 * 1024 * 1024, totalScanBytes: 384 * 1024 * 1024, sessionsPerSource: 6, headBytes: 64 * 1024, titleBytes: 2 * 1024 * 1024, tailBytes: 3 * 1024 * 1024, archiveBytes: 20 * 1024 * 1024,
   totalBytes: 96 * 1024 * 1024, codexFiles: 500, claudeDirs: 60, dirtyFiles: 200, dirtyBytes: 32 * 1024 * 1024, excerpt: 1200 };
 const exec = promisify(execFile);
 const SMOKE = /^jarvis-(?:workspace|smoke|test)-/;
@@ -115,7 +117,24 @@ const prose = (content: unknown, allowed: string[]) => typeof content === 'strin
 /** Instruction scaffolding a CLI injects as a "user" message is not the user's request. */
 const scaffolding = (value: string) => /^\s*(?:<|#\s*AGENTS\.md|Caveat:|\[Request interrupted)/.test(value) || value.includes('<environment_context>');
 
-interface NativeRead { cwd?: string; id?: string; title?: string; ask?: string; reply?: string; handoff?: ReturnType<typeof lastHandoff> }
+type Handoff = NonNullable<ReturnType<typeof lastHandoff>>;
+interface NativeRead { cwd?: string; id?: string; title?: string; ask?: string; reply?: string; handoff?: Handoff; receipts?: { handoff: Handoff; at?: number }[]; promptsAfter?: number }
+const stamp = (value: unknown) => { const time = typeof value === 'string' ? Date.parse(value) : NaN; return Number.isFinite(time) ? time : undefined; };
+/**
+ * Every receipt in order, and how many of your prompts followed the last one. A later prompt never erases an earlier
+ * receipt; it makes it older, and the card says so.
+ */
+class ReceiptTrail {
+  readonly receipts: { handoff: Handoff; at?: number }[] = [];
+  promptsAfter = 0;
+  reply(text: string, at?: number) {
+    const found = findHandoffs(text);
+    for (const match of found) this.receipts.push({ handoff: match.handoff, ...(at ? { at } : {}) });
+    if (found.length) this.promptsAfter = 0;
+    if (this.receipts.length > LIMITS.receiptsPerSession) this.receipts.splice(0, this.receipts.length - LIMITS.receiptsPerSession);
+  }
+  prompt() { if (this.receipts.length) this.promptsAfter++; }
+}
 export function parseNative(kind: 'claude' | 'codex', head: string, tail: string): NativeRead {
   const result: NativeRead = {};
   const firstAsk = (rows: Record<string, any>[]) => {
@@ -135,23 +154,23 @@ export function parseNative(kind: 'claude' | 'codex', head: string, tail: string
   if (title) result.title = redact(title.replace(/\s+/g, ' ').slice(0, 120));
   const tailRows = records(tail);
   const replies: string[] = [];
+  const trail = new ReceiptTrail();
   let ask: string | undefined;
   for (const row of tailRows) {
     if (kind === 'claude') {
       if (typeof row.sessionId === 'string') result.id ??= row.sessionId; if (typeof row.cwd === 'string') result.cwd ??= row.cwd;
       if (row.isSidechain || row.isMeta || row.parent_tool_use_id) continue;
-      if (row.type === 'assistant') { const value = prose(row.message?.content, ['text']); if (value.trim()) replies.push(value); }
-      if (row.type === 'user') { const value = prose(row.message?.content, ['text']); if (value.trim() && !scaffolding(value)) ask = value; }
+      if (row.type === 'assistant') { const value = prose(row.message?.content, ['text']); if (value.trim()) { replies.push(value); trail.reply(value, stamp(row.timestamp)); } }
+      if (row.type === 'user') { const value = prose(row.message?.content, ['text']); if (value.trim() && !scaffolding(value)) { ask = value; trail.prompt(); } }
     } else {
       const payload = row.payload ?? {};
       if (row.type === 'response_item' && payload.type === 'message' && payload.role === 'assistant' && payload.phase !== 'commentary' && !['analysis', 'commentary'].includes(payload.channel)) {
-        const value = prose(payload.content, ['output_text', 'text']); if (value.trim()) replies.push(value);
+        const value = prose(payload.content, ['output_text', 'text']); if (value.trim()) { replies.push(value); trail.reply(value, stamp(row.timestamp)); }
       }
-      if (row.type === 'event_msg' && payload.type === 'user_message' && typeof payload.message === 'string' && payload.message.trim() && !scaffolding(payload.message)) ask = payload.message;
+      if (row.type === 'event_msg' && payload.type === 'user_message' && typeof payload.message === 'string' && payload.message.trim() && !scaffolding(payload.message)) { ask = payload.message; trail.prompt(); }
     }
   }
-  const handoff = [...replies].reverse().map(lastHandoff).find(Boolean);
-  if (handoff) result.handoff = handoff;
+  if (trail.receipts.length) { result.handoff = trail.receipts.at(-1)!.handoff; result.receipts = trail.receipts; result.promptsAfter = trail.promptsAfter; }
   const reply = excerpt(replies.length ? withoutHandoff(replies.at(-1)!) : undefined);
   if (reply) result.reply = reply;
   const request = excerpt(ask);
@@ -160,9 +179,37 @@ export function parseNative(kind: 'claude' | 'codex', head: string, tail: string
 }
 
 const resolveSafe = async (path: string) => { try { return await realpath(path); } catch { return path; } };
-const fingerprintOf = (session: Omit<SessionEvidence, 'fingerprint' | 'aliases' | 'path' | 'modifiedAt' | 'source'>) => digest([session.provider, session.id, session.handoff ?? null, session.reply ?? null, session.ask ?? null]);
+const fingerprintOf = (session: Pick<SessionEvidence, 'provider' | 'id' | 'handoff' | 'reply' | 'ask'>) => digest([session.provider, session.id, session.handoff ?? null, session.reply ?? null, session.ask ?? null]);
+/** The same receipt has the same key in a Jarvis archive and in the provider's own transcript. */
+export const receiptKey = (provider: string, session: string, handoff: Handoff) => digest([provider, session, handoff.changed, handoff.next, handoff.open]).slice(0, 32);
+const keyed = (provider: string, session: string, receipts: { handoff: Handoff; at?: number }[] | undefined) =>
+  (receipts ?? []).map(item => ({ ...item, key: receiptKey(provider, session, item.handoff) }));
 
-interface Budget { bytes: number }
+interface Budget { bytes: number; scan?: number }
+/**
+ * Receipts can sit far from the end of a long conversation (pasted screenshots make transcripts large), so the tail
+ * alone loses them. Stream the whole file once, parsing only lines that can hold a receipt or a real prompt.
+ */
+export async function scanReceipts(kind: 'claude' | 'codex', path: string): Promise<{ receipts: { handoff: Handoff; at?: number }[]; promptsAfter: number }> {
+  const trail = new ReceiptTrail();
+  const lines = createInterface({ input: createReadStream(path, { encoding: 'utf8', end: LIMITS.receiptScanBytes }), crlfDelay: Infinity });
+  for await (const line of lines) {
+    const prompt = kind === 'claude' ? line.includes('"type":"user"') && !line.includes('"tool_result"') : line.includes('"user_message"');
+    if (!prompt && !line.includes('andoff')) continue;
+    let row: Record<string, any>;
+    try { row = JSON.parse(line); } catch { continue; }
+    if (kind === 'claude') {
+      if (row.isSidechain || row.isMeta || row.parent_tool_use_id) continue;
+      if (row.type === 'assistant') { const value = prose(row.message?.content, ['text']); if (value) trail.reply(value, stamp(row.timestamp)); }
+      else if (row.type === 'user') { const value = prose(row.message?.content, ['text']); if (value.trim() && !scaffolding(value)) trail.prompt(); }
+    } else {
+      const payload = row.payload ?? {};
+      if (row.type === 'response_item' && payload.type === 'message' && payload.role === 'assistant' && payload.phase !== 'commentary' && !['analysis', 'commentary'].includes(payload.channel)) trail.reply(prose(payload.content, ['output_text', 'text']), stamp(row.timestamp));
+      else if (row.type === 'event_msg' && payload.type === 'user_message' && typeof payload.message === 'string' && payload.message.trim() && !scaffolding(payload.message)) trail.prompt();
+    }
+  }
+  return { receipts: trail.receipts, promptsAfter: trail.promptsAfter };
+}
 async function newestFiles(folder: string, suffix: string, since: number, limit: number) {
   let names: string[];
   try { names = await readdir(folder); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
@@ -186,11 +233,20 @@ export async function jarvisSessions(root: string, project: string, since: numbe
       const user = data.entries.filter((item: any) => item?.kind === 'user' && !item.history && typeof item.text === 'string').map((item: any) => item.text as string);
       // An empty chat ("New conversation" with no messages) is not evidence of anything.
       if (!assistant.length && !user.length) continue;
-      const handoff = [...assistant].reverse().map(lastHandoff).find(Boolean);
+      // Archive entries carry no times; order is what matters, and the last reply is as new as the archive.
+      const trail = new ReceiptTrail();
+      for (const item of data.entries) {
+        if (item?.history || typeof item?.text !== 'string') continue;
+        if (item.kind === 'assistant' && !item.workerId) trail.reply(item.text);
+        if (item.kind === 'user') trail.prompt();
+      }
+      const handoff = trail.receipts.at(-1)?.handoff;
       const reply = assistant.length ? withoutHandoff(assistant.at(-1)!) : undefined;
-      const base = { provider: String(data.agent ?? 'unknown'), id: String(data.conversation?.id ?? data.id), title: redact(String(data.title ?? '').slice(0, 120)),
+      const provider = String(data.agent ?? 'unknown'); const id = String(data.conversation?.id ?? data.id);
+      const base = { provider, id, title: redact(String(data.title ?? '').slice(0, 120)),
         ...(excerpt(user.at(-1)) ? { ask: excerpt(user.at(-1))! } : {}), ...(excerpt(reply) ? { reply: excerpt(reply)! } : {}), ...(handoff ? { handoff } : {}) };
-      sessions.push({ ...base, source: 'jarvis', path: file.path, modifiedAt: Math.min(file.mtime, Number(data.updatedAt) || file.mtime), aliases: [], archiveId: String(data.id), fingerprint: fingerprintOf(base) });
+      sessions.push({ ...base, source: 'jarvis', path: file.path, modifiedAt: Math.min(file.mtime, Number(data.updatedAt) || file.mtime), aliases: [], archiveId: String(data.id), fingerprint: fingerprintOf(base),
+        receipts: keyed(provider, id, trail.receipts), promptsAfter: trail.promptsAfter });
     } catch { problems.push('A Jarvis chat archive could not be read.'); }
   }
   return sessions;
@@ -211,8 +267,19 @@ async function nativeSession(kind: 'claude' | 'codex', file: { path: string; mti
       if (title) parsed.title = title;
     }
     if (!parsed.id) return undefined;
+    // The tail covers short files completely. Longer ones get a full, streamed receipt scan within its own budget.
+    if (file.size > LIMITS.tailBytes) {
+      const cost = Math.min(file.size, LIMITS.receiptScanBytes);
+      if ((budget.scan ?? 0) + cost <= LIMITS.totalScanBytes) {
+        budget.scan = (budget.scan ?? 0) + cost;
+        const scanned = await scanReceipts(kind, file.path);
+        if (scanned.receipts.length) { parsed.receipts = scanned.receipts; parsed.handoff = scanned.receipts.at(-1)!.handoff; parsed.promptsAfter = scanned.promptsAfter; }
+        if (file.size > LIMITS.receiptScanBytes) problems.push(`A ${kind === 'claude' ? 'Claude' : 'Codex'} conversation is longer than ${LIMITS.receiptScanBytes / 1048576} MB; receipts after that point were not read.`);
+      } else problems.push('Receipt scan budget reached; older long conversations show only their latest exchange.');
+    }
     const base = { provider: kind, id: parsed.id, ...(parsed.title ? { title: parsed.title } : {}), ...(parsed.ask ? { ask: parsed.ask } : {}), ...(parsed.reply ? { reply: parsed.reply } : {}), ...(parsed.handoff ? { handoff: parsed.handoff } : {}) };
-    return { ...base, source: kind, path: file.path, modifiedAt: file.mtime, aliases: [], fingerprint: fingerprintOf(base), ...(parsed.cwd ? { cwd: parsed.cwd } : {}) };
+    return { ...base, source: kind, path: file.path, modifiedAt: file.mtime, aliases: [], fingerprint: fingerprintOf(base), receipts: keyed(kind, parsed.id, parsed.receipts), promptsAfter: parsed.promptsAfter ?? 0,
+      ...(parsed.cwd ? { cwd: parsed.cwd } : {}) };
   } catch { problems.push(`A ${kind === 'claude' ? 'Claude' : 'Codex'} session could not be read.`); return undefined; }
 }
 

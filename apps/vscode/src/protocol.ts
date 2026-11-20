@@ -60,13 +60,15 @@ const catchupId = z.string().uuid();
 export const CatchupRequestSchema = z.object({
   type: z.literal('catchup'),
   action: z.enum(['open', 'refresh', 'follow', 'followCurrent', 'followPick', 'unfollow', 'move', 'edit', 'acknowledge', 'baseline', 'finish',
-    'park', 'unpark', 'pin', 'unpin', 'packet', 'resume']),
+    'park', 'unpark', 'pin', 'unpin', 'packet', 'resume', 'done', 'undone', 'orderActions', 'place', 'clear']),
   snapshot: z.union([catchupId, z.literal('onboarding')]).optional(), project: catchupId.optional(), projects: z.array(catchupId).max(100).optional(),
   paths: z.array(z.string().min(1).max(4000)).max(40).optional(),
   purpose: z.string().max(600).optional(), name: z.string().max(120).optional(), direction: z.enum(['up', 'down']).optional(),
   until: z.enum(['tomorrow', 'week', 'change', 'manual']).optional(),
   /** resume: where the reviewed packet goes. new: a new chat here. last: the project's last Jarvis chat. folder: open the project. */
   target: z.enum(['new', 'last', 'folder']).optional(), text: z.string().max(8000).optional(),
+  /** done/undone/orderActions: receipt action keys. place: drop before this project (last when absent). packet: an older receipt to resume from. */
+  keys: z.array(z.string().regex(/^[a-f0-9]{32}:(?:next|open)$/)).max(200).optional(), before: catchupId.optional(), receipt: z.string().regex(/^[a-f0-9]{32}$/).optional(),
 });
 export type CatchupRequest = z.infer<typeof CatchupRequestSchema>;
 

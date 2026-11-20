@@ -1,7 +1,7 @@
 {
   "name": "jarvis-desktop",
   "productName": "Jarvis",
-  "version": "0.13.0",
+  "version": "0.13.1",
   "description": "Talk to Claude Code, Codex or Gemini from a desktop window: speak or type, watch the work, approve changes.",
   "private": true,
   "type": "module",

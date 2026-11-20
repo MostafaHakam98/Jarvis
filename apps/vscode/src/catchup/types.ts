@@ -23,6 +23,25 @@ export interface SessionEvidence {
   /** The Jarvis chat archive id, when one exists, so Resume can reopen that chat. */
   archiveId?: string;
   fingerprint: string;
+  /** Every receipt in this conversation's readable window, oldest first; handoff is the last one. */
+  receipts: Receipt[];
+  /** Your prompts after the last receipt: the receipt is older than the conversation, not wrong. */
+  promptsAfter: number;
+}
+export interface Receipt { handoff: Handoff; at?: number; key: string }
+/** One line of a project's handoff history, expandable to the full receipt. */
+export interface TimelineItem {
+  key: string; project: string; projectName: string; at?: number; source: string;
+  outcome: Handoff['outcome']; line: string; handoff: Handoff;
+  /** current: what the card is built from. superseded: a newer receipt replaced it. */
+  status: 'current' | 'superseded';
+  promptsAfter: number;
+  actions: ActionItem[];
+}
+/** A Next step or Open item from a receipt that you can tick off. */
+export interface ActionItem {
+  key: string; project: string; projectName: string; kind: 'next' | 'decision' | 'open';
+  text: string; source: string; at?: number; doneAt?: number;
 }
 /** Everything collected for one followed project. problems: sources that could not be read fully. */
 export interface ProjectObservation {
@@ -42,12 +61,17 @@ export interface AttentionPreference {
   parked?: { until: ParkUntil; at: number; resumeAt?: number; fingerprint: string };
 }
 export interface ReviewRecord { at: number; snapshot: string; acknowledged: string[] }
+/** You marked a receipt's action done. Keyed by receipt and field, so a new receipt brings new actions. */
+export interface DoneRecord { at: number; project: string }
 export interface Ledger {
   version: 1; revision: number;
   projects: FollowedProject[];
   seen: Record<string, SeenRecord>;
   attention: Record<string, AttentionPreference>;
   reviews: ReviewRecord[];
+  done?: Record<string, DoneRecord>;
+  /** Your priority for open actions across projects (dragged in the Handoffs view). */
+  actionOrder?: string[];
   /** Set once the user has chosen projects, so an empty list afterwards is a choice, not a first run. */
   onboarded?: boolean;
 }
@@ -62,8 +86,12 @@ export interface CatchupCard {
   headline: string;
   /** What changed, one fact per line. */
   delta: string[];
-  next?: { text: string; confidence: Confidence; source: string };
-  open?: { text: string; confidence: Confidence; source: string };
+  next?: { text: string; confidence: Confidence; source: string; key?: string; stale?: string };
+  open?: { text: string; confidence: Confidence; source: string; key?: string; stale?: string };
+  /** Handoff history, newest first, one line each. */
+  timeline: TimelineItem[];
+  /** Actions you ticked off from the current receipt. */
+  doneCount: number;
   reason: string;
   recall: Recollection[];
   evidence: EvidenceItem[];
@@ -77,6 +105,8 @@ export interface CatchupSnapshot {
   id: string; capturedAt: number; host: string; days: number;
   /** Cards in attention order. primary/also are indexes into cards; everything else is accounted for compactly. */
   cards: CatchupCard[]; primary?: number; also: number[];
+  /** Open actions across projects in your priority order, then done-today items for undo. */
+  actions: ActionItem[];
   /** Project ids in the user's own order (the tie-breaker), for the Projects list. */
   order: string[];
   counts: { followed: number; changed: number; choices: number; parked: number; unknown: number };

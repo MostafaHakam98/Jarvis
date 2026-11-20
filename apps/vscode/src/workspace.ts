@@ -356,7 +356,12 @@ export class ChatWorkspace {
         case 'park': reply({ type: 'catchup', snapshot: await service.park(need(snapshot, 'a review'), need(request.project, 'a project'), request.until ?? 'manual') }); return;
         case 'unpark': reply({ type: 'catchup', snapshot: await service.unpark(need(snapshot, 'a review'), need(request.project, 'a project')) }); return;
         case 'pin': case 'unpin': reply({ type: 'catchup', snapshot: await service.pin(need(snapshot, 'a review'), need(request.project, 'a project'), request.action === 'pin') }); return;
-        case 'packet': reply({ type: 'catchupPacket', packet: await service.packet(need(snapshot, 'a review'), need(request.project, 'a project')) }); return;
+        case 'packet': reply({ type: 'catchupPacket', packet: await service.packet(need(snapshot, 'a review'), need(request.project, 'a project'), request.receipt) }); return;
+        case 'done': case 'undone': reply({ type: 'catchup', snapshot: await service.done(need(snapshot, 'a review'), need(request.keys, 'actions'), request.action === 'undone') }); return;
+        case 'orderActions': reply({ type: 'catchup', snapshot: await service.orderActions(need(snapshot, 'a review'), need(request.keys, 'actions')) }); return;
+        case 'place': reply({ type: 'catchup', snapshot: await service.place(need(snapshot, 'a review'), need(request.project, 'a project'), request.before) }); return;
+        case 'clear': { const result = await service.clear(need(snapshot, 'a review'), need(request.project, 'a project'));
+          reply({ type: 'catchup', snapshot: result.snapshot, acknowledged: result.acknowledged, kept: result.kept }); return; }
         case 'resume': return await this.resume(service, need(snapshot, 'a review'), need(request.project, 'a project'), request.target ?? 'new', need(request.text, 'the reviewed context'));
       }
     } catch (error) { reply({ type: 'catchupFailed', text: error instanceof Error ? error.message : String(error) }); }

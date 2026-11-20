@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { meaningful, type Handoff } from './handoff.js';
-import type { CardLabel, CatchupCard, CatchupSnapshot, Confidence, EvidenceItem, FollowedProject, Ledger, ProjectObservation, Recollection, SeenRecord, SessionEvidence } from './types.js';
+import type { ActionItem, CardLabel, CatchupCard, CatchupSnapshot, Confidence, EvidenceItem, FollowedProject, Ledger, ProjectObservation, Receipt, Recollection, SeenRecord, SessionEvidence, TimelineItem } from './types.js';
 
 /**
  * Pure rules that turn observations and the user's ledger into ordered cards. No I/O, no clock reads and no model:
@@ -37,24 +37,48 @@ export function ownerDecision(open: string, owners: string[]): boolean {
   return OWNER_VERBS.test(text) || names.includes(lead) || new RegExp(`\\b(?:${names.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\b`, 'i').test(text) && !WAITING.test(text);
 }
 
-interface Options { now: number; owners: string[]; folder?: string; home?: string; days: number; host: string; id: string; canOpenOther: boolean; today: string }
+interface Options { now: number; owners: string[]; folder?: string; home?: string; days: number; host: string; id: string; canOpenOther: boolean; today: string; dayStart?: number }
 
+interface Located { receipt: Receipt; session: SessionEvidence; order: number }
+/** Every receipt of a project across conversations, newest first. Copies of one conversation count once. */
+export function receiptsOf(observation: ProjectObservation): Located[] {
+  const found = new Map<string, Located>();
+  for (const session of observation.sessions) {
+    const list = session.receipts ?? [];
+    list.forEach((receipt, index) => {
+      // Archives have no per-reply time: earlier receipts sit just before the conversation's last change.
+      const order = receipt.at ?? session.modifiedAt - (list.length - 1 - index);
+      if (!found.has(receipt.key)) found.set(receipt.key, { receipt, session, order });
+    });
+  }
+  return [...found.values()].sort((a, b) => b.order - a.order);
+}
+/**
+ * The receipt that describes the present is the newest one in any conversation. Later prompts or newer conversations
+ * without a receipt do not erase it; they make it older, and the card says how much.
+ */
 function latest(observation: ProjectObservation) {
   const sessions = [...observation.sessions].sort((a, b) => b.modifiedAt - a.modifiedAt);
   const newest = sessions[0];
-  // Only the newest conversation's receipt describes the present. An older receipt is history.
-  return { sessions, newest, handoff: newest?.handoff, earlier: sessions.find(item => item.handoff && item !== newest) };
+  const all = receiptsOf(observation);
+  const current = all[0];
+  const from = current?.session;
+  const isLast = !!current && from?.receipts.at(-1)?.key === current.receipt.key;
+  const newer = from ? sessions.filter(item => item !== from && item.modifiedAt > from.modifiedAt && !item.aliases.includes(from.path) && item.id !== from.id).length : 0;
+  const stale = [isLast && from!.promptsAfter ? `${plural(from!.promptsAfter, 'prompt')} since` : '', newer ? `${plural(newer, 'newer conversation')} since` : ''].filter(Boolean).join(', ');
+  return { sessions, newest, all, current, from, handoff: current?.receipt.handoff, stale };
 }
+const actionKey = (receipt: string, field: 'next' | 'open') => `${receipt}:${field}`;
 const sessionLabel = (session: SessionEvidence) => `${providerName(session.provider)}${session.source === 'jarvis' ? ' in Jarvis' : ''}`;
 const handoffSource = (session: SessionEvidence) => `${sessionLabel(session)} handoff`;
 
 function describeDelta(observation: ProjectObservation, seen: SeenRecord | undefined): string[] {
   const git = observation.git;
   const lines: string[] = [];
-  const { newest, sessions } = latest(observation);
+  const { newest, sessions, handoff, from } = latest(observation);
   if (!seen) {
     if (git) lines.push(`On ${git.branch} at ${short(git.head)}${git.dirty.length ? `, ${plural(git.dirty.length, 'uncommitted file')}` : ', clean'}.`);
-    if (newest?.handoff) lines.push(`${sessionLabel(newest)} reported: ${clip(newest.handoff.changed, 160)}`);
+    if (handoff && from) lines.push(`${sessionLabel(from)} reported: ${clip(handoff.changed, 160)}`);
     else if (newest?.ask) lines.push(`Last request in ${sessionLabel(newest)}: “${clip(newest.ask, 140)}”`);
     return lines;
   }
@@ -84,29 +108,31 @@ function describeDelta(observation: ProjectObservation, seen: SeenRecord | undef
   return lines;
 }
 
-function label(observation: ProjectObservation, changed: boolean, owners: string[]): { label: CardLabel; why: string; open?: CatchupCard['open'] } {
-  const { newest, handoff } = latest(observation);
-  const open = handoff && newest && meaningful(handoff.open) ? { text: handoff.open, confidence: 'reported' as Confidence, source: handoffSource(newest) } : undefined;
+function label(observation: ProjectObservation, changed: boolean, owners: string[], done: Ledger['done'] = {}): { label: CardLabel; why: string; open?: CatchupCard['open'] } {
+  const { from: newest, current, stale } = latest(observation);
+  // An open item you marked done no longer decides anything.
+  const handoff = current && !done[actionKey(current.receipt.key, 'open')] ? current.receipt.handoff : undefined;
+  const open = handoff && newest && meaningful(handoff.open) ? { text: handoff.open, confidence: 'reported' as Confidence, source: handoffSource(newest),
+    key: actionKey(current!.receipt.key, 'open'), ...(stale ? { stale } : {}) } : undefined;
   if (!observation.git && !observation.sessions.length) return { label: 'unknown', why: `Its sources could not be read${observation.problems[0] ? `: ${observation.problems[0]}` : ''}.` };
   if (observation.live?.waiting) return { label: 'choice', why: 'A chat in this folder is waiting for your answer (observed in this window). Decisions come first.',
     open: { text: observation.live.waiting === 1 ? 'A Jarvis chat is waiting for your approval or answer.' : `${observation.live.waiting} Jarvis chats are waiting for your answers.`, confidence: 'observed', source: 'Open chats in this window' } };
   if (handoff && newest && ownerDecision(handoff.open, owners)) return { label: 'choice', why: `The latest ${handoffSource(newest)} leaves a decision with you (reported). Decisions come first.`, open };
-  if (handoff && (handoff.outcome === 'blocked' || WAITING.test(handoff.open))) return { label: 'waiting', why: 'Its latest handoff says it is blocked or waiting on someone else (reported).', open };
+  if (current && (current.receipt.handoff.outcome === 'blocked' && !done[actionKey(current.receipt.key, 'next')] || handoff && WAITING.test(handoff.open))) return { label: 'waiting', why: 'Its latest handoff says it is blocked or waiting on someone else (reported).', open };
   if (!observation.git) return { label: 'unknown', why: `Git could not be read, so the code state is unknown${observation.problems[0] ? `: ${observation.problems[0]}` : ''}.`, open };
   if (changed) return { label: 'ready', why: '', open };
   return { label: 'quiet', why: 'Nothing material changed in the checked sources since you marked it seen.', open };
 }
 
 function recall(project: FollowedProject, observation: ProjectObservation, capturedAt: number): Recollection[] {
-  const { newest, handoff, earlier } = latest(observation);
+  const { newest, handoff: receipt, from, stale } = latest(observation);
   const rows: Recollection[] = [];
   if (project.purpose) rows.push({ label: 'Goal', text: project.purpose, confidence: 'observed', source: 'Your note', editable: true });
   else if (newest?.ask || newest?.title) rows.push({ label: 'Goal', text: `You asked: “${clip((newest.ask ?? newest.title)!, 220)}”`, confidence: 'observed',
     source: newest.ask ? `Your last request in ${sessionLabel(newest)}` : `The opening request of the latest ${sessionLabel(newest)} conversation`, editable: true });
   else rows.push({ label: 'Goal', text: 'No goal recorded yet.', confidence: 'unknown', source: 'Add a note so future you knows why this matters', editable: true });
-  const receipt = handoff ?? earlier?.handoff; const from = handoff ? newest : earlier;
   if (receipt && from) rows.push({ label: 'Last result', text: `${receipt.outcome === 'unknown' ? '' : `${receipt.outcome[0]!.toUpperCase()}${receipt.outcome.slice(1)}: `}${clip(receipt.changed, 240)}`,
-    confidence: 'reported', source: `${handoffSource(from)}${handoff ? '' : ' (an earlier conversation)'}` });
+    confidence: 'reported', source: `${handoffSource(from)}${stale ? ` (${stale})` : ''}` });
   else if (newest?.reply) rows.push({ label: 'Last result', text: clip(newest.reply, 240), confidence: 'reported', source: `${sessionLabel(newest)} reply, no handoff block` });
   const git = observation.git;
   if (git) rows.push({ label: 'Verified', text: `${git.branch} at ${short(git.head)}, ${git.dirty.length ? plural(git.dirty.length, 'uncommitted file') : 'clean working tree'}.`,
@@ -156,15 +182,17 @@ export function reduce(observations: ProjectObservation[], ledger: Ledger, optio
     const seen = ledger.seen[project.id];
     const print = fingerprint(observation);
     const changed = !seen || seen.fingerprint !== print;
-    const { handoff, newest } = latest(observation);
-    const state = label(observation, changed, options.owners);
+    const { handoff, newest, from, current: located, stale, all } = latest(observation);
+    const done = ledger.done ?? {};
+    const state = label(observation, changed, options.owners, done);
     const preference = ledger.attention[project.id] ?? {};
     const pinned = preference.pinnedOn === options.today;
     // "Until something changes" ends by itself; dates end at their time. Parking never hides a decision from the count.
     const park = preference.parked;
     const parked = park && !(park.until === 'change' && park.fingerprint !== print) && !(park.resumeAt && park.resumeAt <= options.now) ? park : undefined;
     const delta = changed ? describeDelta(observation, seen) : [];
-    const next = handoff && newest && meaningful(handoff.next) ? { text: handoff.next, confidence: 'reported' as Confidence, source: handoffSource(newest) }
+    const nextKey = located ? actionKey(located.receipt.key, 'next') : '';
+    const next = handoff && from && meaningful(handoff.next) && !done[nextKey] ? { text: handoff.next, confidence: 'reported' as Confidence, source: handoffSource(from), key: nextKey, ...(stale ? { stale } : {}) }
       : state.label === 'choice' && observation.live?.waiting ? { text: 'Open the waiting chat and answer it.', confidence: 'observed' as Confidence, source: 'Open chats in this window' } : undefined;
     const current = !!options.folder && options.folder === project.path;
     const card: CatchupCard & { rank: number } = {
@@ -175,19 +203,22 @@ export function reduce(observations: ProjectObservation[], ledger: Ledger, optio
       recall: recall(project, observation, options.now), evidence: evidence(observation, options.now),
       where: [tilde(project.path, options.home), observation.git ? `${observation.git.branch} @ ${short(observation.git.head)}` : '', observation.git?.dirty.length ? plural(observation.git.dirty.length, 'uncommitted file') : ''].filter(Boolean).join(' · '),
       pinned, ...(parked ? { parked: { until: parked.until, ...(parked.resumeAt ? { resumeAt: parked.resumeAt } : {}) } } : {}),
-      current, resumable: current || options.canOpenOther, ...(newest ? { latestAt: newest.modifiedAt } : {}), problems: observation.problems,
+      current, resumable: current || options.canOpenOther, ...(newest ? { latestAt: located?.receipt.at ?? newest.modifiedAt } : {}), problems: observation.problems,
+      timeline: timeline(project, all, done, options.owners),
+      doneCount: located ? (['next', 'open'] as const).filter(field => done[actionKey(located.receipt.key, field)]).length : 0,
       rank: pinned ? 0 : parked ? 6 : RANK[state.label],
     };
     card.headline = headline(card, handoff);
     cards.push(card);
   }
   cards.sort((a, b) => a.rank - b.rank || (order.get(a.id)! - order.get(b.id)!));
+  const actions = openActions(cards, ledger, options.dayStart ?? options.now - 86_400_000);
   const leading = cards.map((card, index) => ({ card, index })).filter(({ card }) => card.rank <= 2 && (card.rank === 0 || card.changed || card.label === 'choice'));
   const primary = leading[0]?.index;
   const also = leading.slice(1, 3).map(item => item.index);
   return {
     id: options.id, capturedAt: options.now, host: options.host, days: options.days,
-    cards: cards.map(({ rank: _rank, ...card }) => card), ...(primary !== undefined ? { primary } : {}), also, order: ledger.projects.map(project => project.id),
+    cards: cards.map(({ rank: _rank, ...card }) => card), ...(primary !== undefined ? { primary } : {}), also, actions, order: ledger.projects.map(project => project.id),
     counts: { followed: cards.length, changed: cards.filter(card => card.changed && card.label !== 'unknown').length, choices: cards.filter(card => card.label === 'choice').length,
       parked: cards.filter(card => card.parked).length, unknown: cards.filter(card => card.label === 'unknown').length },
     coverage: [], ...(ledger.reviews.at(-1) ? { lastReviewAt: ledger.reviews.at(-1)!.at } : {}), ...(options.folder ? { folder: options.folder } : {}),
@@ -198,10 +229,12 @@ export function reduce(observations: ProjectObservation[], ledger: Ledger, optio
  * The small context packet a resumed chat starts from. It is a draft the user reviews and sends; reported facts are
  * labelled as claims, and the agent is told to re-check the tree before acting.
  */
-export function contextPacket(project: FollowedProject, observation: ProjectObservation, capturedAt: number, headNow?: string): string {
-  const { newest, handoff, earlier } = latest(observation);
+export function contextPacket(project: FollowedProject, observation: ProjectObservation, capturedAt: number, headNow?: string, receiptKey?: string): string {
+  const { newest, all, current } = latest(observation);
   const git = observation.git;
-  const receipt = handoff ?? earlier?.handoff; const from = handoff ? newest : earlier;
+  // Resuming from an older handoff in the timeline uses that receipt instead of the newest.
+  const chosen = (receiptKey && all.find(item => item.receipt.key === receiptKey)) || current;
+  const receipt = chosen?.receipt.handoff; const from = chosen?.session;
   const lines = [`I'm resuming work on ${project.name} (${project.path}).`, ''];
   if (project.purpose) lines.push(`Goal (my note): ${project.purpose}`);
   else if (newest?.ask) lines.push(`My last request was: “${clip(newest.ask, 300)}”`);
@@ -214,7 +247,7 @@ export function contextPacket(project: FollowedProject, observation: ProjectObse
     if (commits.length) lines.push(`Recent commits: ${commits.map(commit => `${commit.hash} ${clip(commit.subject, 60)}`).join('; ')}.`);
   }
   if (receipt && from) {
-    lines.push('', `The last handoff (reported by ${sessionLabel(from)}, not verified):`,
+    lines.push('', `${chosen === current ? 'The last handoff' : 'An earlier handoff I want to pick up from'} (reported by ${sessionLabel(from)}, not verified):`,
       `- Outcome: ${receipt.outcome}; ${clip(receipt.changed, 220)}`,
       ...(meaningful(receipt.checks) ? [`- Checks: ${clip(receipt.checks, 200)}`] : []),
       ...(meaningful(receipt.open) ? [`- Open: ${clip(receipt.open, 200)}`] : []),
@@ -222,4 +255,34 @@ export function contextPacket(project: FollowedProject, observation: ProjectObse
   }
   lines.push('', `Before changing anything, check the current git status${receipt ? ', treat the handoff as a claim to verify,' : ''} and confirm the next step with me.`);
   return lines.join('\n');
+}
+
+/** One line per handoff, newest first; the newest is current and the rest are superseded history. */
+function timeline(project: FollowedProject, all: Located[], done: NonNullable<Ledger['done']>, owners: string[]): TimelineItem[] {
+  return all.slice(0, 12).map((item, index) => {
+    const { handoff } = item.receipt;
+    const source = sessionLabel(item.session);
+    const actions: ActionItem[] = [];
+    for (const field of ['open', 'next'] as const) {
+      if (!meaningful(handoff[field])) continue;
+      const key = actionKey(item.receipt.key, field);
+      actions.push({ key, project: project.id, projectName: project.name, kind: field === 'next' ? 'next' : ownerDecision(handoff.open, owners) ? 'decision' : 'open',
+        text: handoff[field], source: `${source} handoff`, ...(item.receipt.at ? { at: item.receipt.at } : {}), ...(done[key] ? { doneAt: done[key]!.at } : {}) });
+    }
+    return { key: item.receipt.key, project: project.id, projectName: project.name, ...(item.receipt.at ? { at: item.receipt.at } : { at: item.session.modifiedAt }),
+      source, outcome: handoff.outcome, line: clip(handoff.changed, 140), handoff, status: index === 0 ? 'current' : 'superseded',
+      promptsAfter: index === 0 && item.session.receipts.at(-1)?.key === item.receipt.key ? item.session.promptsAfter : 0, actions };
+  });
+}
+/**
+ * Open actions across projects, from each project's current receipt: your dragged order first, then the review's
+ * attention order with decisions before next steps. Items done today follow, so a tick can be undone.
+ */
+function openActions(cards: CatchupCard[], ledger: Ledger, dayStart: number): ActionItem[] {
+  const priority = new Map((ledger.actionOrder ?? []).map((key, index) => [key, index]));
+  const items = cards.flatMap((card, rank) => (card.timeline[0]?.actions ?? []).map(action => ({ action, rank })));
+  const open = items.filter(item => !item.action.doneAt).sort((a, b) =>
+    (priority.get(a.action.key) ?? Infinity) - (priority.get(b.action.key) ?? Infinity) || a.rank - b.rank || (a.action.kind === 'next' ? 1 : 0) - (b.action.kind === 'next' ? 1 : 0));
+  const doneToday = items.filter(item => item.action.doneAt && item.action.doneAt >= dayStart).sort((a, b) => b.action.doneAt! - a.action.doneAt!);
+  return [...open, ...doneToday].map(item => item.action);
 }

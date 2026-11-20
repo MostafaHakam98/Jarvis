@@ -11,6 +11,10 @@ import type { Ledger } from './types.js';
  * its own file (never in provider files, archives or recovery journals), is written atomically under a cross-process
  * lock, and is never reset silently: a corrupt ledger is an error the user can see.
  */
+export const MAX_REVIEWS = 30;
+/** Done ticks beyond this many are forgotten oldest first; their receipts have long been superseded. */
+export const MAX_DONE = 400;
+const MAX_ORDER = 200;
 const id = z.string().uuid();
 const seen = z.object({ capturedAt: z.number().finite(), fingerprint: z.string().regex(/^[a-f0-9]{64}$/), head: z.string().max(80).optional(), branch: z.string().max(300).optional(),
   dirty: z.array(z.string().max(5000)).max(1000), sessions: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(200) });
@@ -21,9 +25,10 @@ const schema = z.object({
   attention: z.record(id, z.object({ pinnedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
     parked: z.object({ until: z.enum(['tomorrow', 'week', 'change', 'manual']), at: z.number().finite(), resumeAt: z.number().finite().optional(), fingerprint: z.string().max(64) }).optional() })),
   reviews: z.array(z.object({ at: z.number().finite(), snapshot: z.string().max(80), acknowledged: z.array(id).max(100) })).max(50),
+  done: z.record(z.string().regex(/^[a-f0-9]{32}:(?:next|open)$/), z.object({ at: z.number().finite(), project: id })).optional(),
+  actionOrder: z.array(z.string().regex(/^[a-f0-9]{32}:(?:next|open)$/)).max(MAX_ORDER).optional(),
   onboarded: z.boolean().optional(),
 });
-export const MAX_REVIEWS = 30;
 export const emptyLedger = (): Ledger => ({ version: 1, revision: 0, projects: [], seen: {}, attention: {}, reviews: [] });
 
 export class LedgerStore {
@@ -50,6 +55,9 @@ export class LedgerStore {
       const result = change(ledger);
       ledger.revision++;
       ledger.reviews = ledger.reviews.slice(-MAX_REVIEWS);
+      if (ledger.done && Object.keys(ledger.done).length > MAX_DONE)
+        ledger.done = Object.fromEntries(Object.entries(ledger.done).sort((a, b) => b[1].at - a[1].at).slice(0, MAX_DONE));
+      if (ledger.actionOrder) ledger.actionOrder = ledger.actionOrder.slice(0, MAX_ORDER);
       const checked = schema.parse(ledger);
       const temporary = `${this.file}.${randomUUID()}.tmp`;
       try { await writeFile(temporary, `${JSON.stringify(checked, null, 2)}\n`, { mode: 0o600 }); await rename(temporary, this.file); }

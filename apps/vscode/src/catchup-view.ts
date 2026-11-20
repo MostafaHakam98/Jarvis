@@ -1,4 +1,5 @@
-import type { CardLabel, CatchupCard, CatchupSnapshot, Confidence, Recollection } from './catchup/types.js';
+import type { ActionItem, CardLabel, CatchupCard, CatchupSnapshot, Confidence, Recollection, TimelineItem } from './catchup/types.js';
+import { handoffMarkdown, meaningful } from './catchup/handoff.js';
 import type { Packet } from './catchup/service.js';
 import type { CatchupRequest } from './protocol.js';
 import { escapeHtml, renderInline } from './markdown.js';
@@ -31,6 +32,24 @@ const GLYPH: Record<CardLabel | 'parked', string> = {
   quiet: '<rect x="2.5" y="7" width="11" height="2.2" rx="1.1" fill="currentColor"/>',
   unknown: '<path d="M8 2 14.5 13.5h-13Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M8 6.5v3.2M8 11.6v.1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>',
   parked: '<path d="M11.8 10.4A5 5 0 0 1 5.6 4.2a5 5 0 1 0 6.2 6.2Z" fill="currentColor"/>',
+};
+type Lane = 'focus' | 'next' | 'waiting' | 'later' | 'quiet';
+const LANES: { id: Lane; title: string; hint: string; empty: string }[] = [
+  { id: 'focus', title: 'Focus', hint: 'Pinned for today', empty: 'Drag one project here to make it today’s focus.' },
+  { id: 'next', title: 'Up next', hint: 'Decisions and changed work', empty: 'Nothing waiting on you.' },
+  { id: 'waiting', title: 'Waiting', hint: 'On someone else', empty: 'Nothing blocked on others.' },
+  { id: 'later', title: 'Later', hint: 'Parked on purpose', empty: 'Drag here to set a project aside without reminders.' },
+  { id: 'quiet', title: 'Quiet', hint: 'No change, or not checked', empty: 'No quiet projects.' },
+];
+const OUTCOME: Record<'completed' | 'partial' | 'blocked' | 'investigation' | 'unknown', { glyph: string; tone: string; word: string }> = {
+  completed: { glyph: '✓', tone: 'green', word: 'Done' }, partial: { glyph: '◐', tone: 'amber', word: 'Partly' },
+  blocked: { glyph: '■', tone: 'red', word: 'Blocked' }, investigation: { glyph: '?', tone: 'blue', word: 'Looked into' }, unknown: { glyph: '·', tone: 'gray', word: 'Noted' },
+};
+const dayLabel = (time?: number) => {
+  if (!time) return 'Earlier';
+  const date = new Date(time); const today = new Date(); today.setHours(0, 0, 0, 0);
+  const diff = Math.round((today.getTime() - new Date(date).setHours(0, 0, 0, 0)) / 86_400_000);
+  return diff <= 0 ? 'Today' : diff === 1 ? 'Yesterday' : date.toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' });
 };
 const glyph = (state: CardLabel | 'parked') => `<svg class="cuGlyph" viewBox="0 0 16 16" aria-hidden="true">${GLYPH[state]}</svg>`;
 const CONFIDENCE: Record<Confidence, string> = { observed: 'observed', reported: 'reported', unknown: 'unknown' };
@@ -77,6 +96,10 @@ export class CatchupView {
   private snapshot: CatchupSnapshot | undefined;
   private layout: Layout | undefined;
   private mode: 'review' | 'recap' | 'manage' = 'review';
+  /** Review: the calm, ordered read. Board: drag projects between Focus, Up next and Later. Handoffs: every receipt and open action. */
+  private tab: 'review' | 'board' | 'handoffs' = 'review';
+  private feedFilter = 'all';
+  private dragging: string | undefined;
   private readonly reviewed = new Set<string>();
   private readonly open = new Set<string>();
   private packetCard: string | undefined;
@@ -163,7 +186,7 @@ export class CatchupView {
     else if (snapshot.onboarding) children.push(this.onboarding(snapshot));
     else if (this.mode === 'recap') children.push(this.recap(snapshot));
     else if (this.mode === 'manage') children.push(this.manage(snapshot));
-    else children.push(...this.review(snapshot));
+    else children.push(...this.top(snapshot), ...(this.tab === 'board' ? [this.board(snapshot)] : this.tab === 'handoffs' ? [this.handoffs(snapshot)] : this.review(snapshot)));
     if (this.problem) { const problem = t('p', 'cuProblem', this.problem); problem.setAttribute('role', 'alert'); children.unshift(problem); }
     if (this.busy && snapshot) { const busy = h('p', 'cuBusy', `<span class="spinner" aria-hidden="true"></span><span>${escapeHtml(this.busy)}</span>`); busy.setAttribute('role', 'status'); children.unshift(busy); }
     this.body.replaceChildren(...children);
@@ -234,7 +257,8 @@ export class CatchupView {
   }
   private isExpanded(id: string) { return this.layout?.primary === id || !!this.layout?.also.includes(id) || this.open.has(id); }
 
-  private review(snapshot: CatchupSnapshot): HTMLElement[] {
+  /** Shared by every tab: the greeting, coverage, a refresh banner when out of date, and the tab strip. */
+  private top(snapshot: CatchupSnapshot): HTMLElement[] {
     const nodes: HTMLElement[] = [this.hero(snapshot), this.coverage(snapshot)];
     if (this.stale) {
       const banner = h('div', 'cuStale', `${icon('sparkle')}<span>${escapeHtml(this.stale)}</span>`);
@@ -242,6 +266,26 @@ export class CatchupView {
       banner.append(button('Refresh', 'secondary', () => this.send({ action: 'refresh' }, 'Checking again…')));
       nodes.push(banner);
     }
+    const tabs = h('div', 'cuTabs'); tabs.setAttribute('role', 'tablist'); tabs.setAttribute('aria-label', 'Catch-up views');
+    const open = snapshot.actions.filter(action => !action.doneAt).length;
+    for (const [id, label, hint] of [['review', 'Review', 'One next move, then everything else'], ['board', 'Board', 'Drag projects between Focus, Up next and Later'],
+      ['handoffs', `Handoffs${open ? ` · ${open} open` : ''}`, 'Every receipt across projects, and the actions you can tick off']] as const) {
+      const tab = h('button', 'cuTab', escapeHtml(label)); tab.type = 'button'; tab.title = hint; tab.dataset.key = `tab-${id}`;
+      tab.setAttribute('role', 'tab'); tab.setAttribute('aria-selected', String(this.tab === id)); tab.tabIndex = this.tab === id ? 0 : -1;
+      tab.addEventListener('click', () => { this.tab = id; this.paint(); });
+      tab.addEventListener('keydown', event => {
+        if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+        const order = ['review', 'board', 'handoffs'] as const; const index = order.indexOf(this.tab);
+        this.tab = order[(index + (event.key === 'ArrowRight' ? 1 : 2)) % 3]!; this.paint();
+        this.body.querySelector<HTMLElement>(`[data-key="tab-${this.tab}"]`)?.focus();
+      });
+      tabs.append(tab);
+    }
+    nodes.push(tabs);
+    return nodes;
+  }
+  private review(snapshot: CatchupSnapshot): HTMLElement[] {
+    const nodes: HTMLElement[] = [];
     if (snapshot.cards.length) nodes.push(this.horizon(snapshot));
     const layout = this.layout!;
     const primary = layout.primary ? this.card(layout.primary) : undefined;
@@ -316,25 +360,43 @@ export class CatchupView {
       head.append(fold);
     }
     article.append(head);
-    article.append(md('p', 'cuHeadline', card.parked ? this.parkText(card) : card.headline));
+    const headline = md('p', 'cuHeadline', card.parked ? this.parkText(card) : card.headline);
+    if (card.label === 'choice' && card.open?.key) {
+      // The decision in the headline came from a receipt: say how old it is, and let you close it.
+      const decision = h('div', 'cuDecision'); decision.append(headline, this.doneButton(card.open.key, 'Mark done', `Mark this decision done: ${card.open.text}`));
+      article.append(decision);
+      if (card.open.stale) article.append(t('p', 'cuAging', `From a handoff with ${card.open.stale}. Mark it done if you already handled it.`));
+    } else article.append(headline);
     const extra = card.delta.filter(line => line !== card.headline);
     if (extra.length) { const list = h('ul', 'cuDelta'); for (const line of extra) list.append(md('li', '', line)); article.append(list); }
     if (card.open && card.label !== 'choice') {
-      const open = h('p', 'cuOpenLine'); open.append(t('strong', '', 'Open '), md('span', '', card.open.text), confidence(card.open.confidence, card.open.source)); article.append(open);
+      const open = h('p', 'cuOpenLine'); open.append(t('strong', '', 'Open '), md('span', '', card.open.text), confidence(card.open.confidence, card.open.source));
+      if (card.open.key) open.append(this.doneButton(card.open.key, 'Done', `Mark this open item done: ${card.open.text}`));
+      article.append(open);
     }
     if (card.next) {
       const next = h('div', 'cuNext');
       next.append(h('span', 'cuNextMark', `${icon('arrow')}<span>Next</span>`));
       const words = h('div', 'cuNextText'); words.append(md('p', '', card.next.text));
       const source = h('small', ''); source.append(confidence(card.next.confidence, card.next.source), document.createTextNode(` ${card.next.source}${card.latestAt ? ` · ${ago(card.latestAt)}` : ''}`));
-      words.append(source); next.append(words); article.append(next);
-    } else if (card.label !== 'quiet' && !card.parked) article.append(t('p', 'cuNoNext', 'No next action is recorded. Resume to decide one, or leave it for now.'));
+      if (card.next.stale) source.append(t('span', 'cuAgingTag', card.next.stale));
+      words.append(source); next.append(words);
+      if (card.next.key) next.append(this.doneButton(card.next.key, 'Done', `Mark this next step done: ${card.next.text}`));
+      article.append(next);
+    } else if (card.label !== 'quiet' && !card.parked && !card.doneCount) article.append(t('p', 'cuNoNext', 'No next action is recorded. Resume to decide one, or leave it for now.'));
+    const ticked = (card.timeline[0]?.actions ?? []).filter(action => action.doneAt);
+    if (ticked.length) {
+      const note = h('p', 'cuDoneNote', `${icon('check')}<span>${escapeHtml(ticked.length === 1 ? `You marked “${ticked[0]!.text.slice(0, 80)}${ticked[0]!.text.length > 80 ? '…' : ''}” done` : `You marked ${ticked.length} actions from this handoff done`)} ${escapeHtml(ago(ticked[0]!.doneAt!))}.</span>`);
+      const undo = button('Undo', 'ghost cuUndo', () => this.send({ action: 'undone', snapshot: this.snapshot!.id, keys: ticked.map(action => action.key) }));
+      undo.dataset.key = `undo-${card.id}`; note.append(undo); article.append(note);
+    }
     article.append(this.actions(card, seen));
     if (this.packetCard === card.id && this.packet) article.append(this.packetPanel(card, this.packet));
     const more = h('div', 'cuMore');
     if (lead) more.append(this.fold('Why this first?', `why-${card.id}`, [t('p', '', card.reason),
       t('p', 'cuMuted', 'Order: your pin for today, then decisions, then changed work, then coverage gaps, waiting and quiet. Activity volume, age and file counts never raise priority.')]));
     else if (card.label !== 'quiet') more.append(this.fold('Why here?', `why-${card.id}`, [t('p', '', card.reason)]));
+    if (card.timeline.length) more.append(this.fold(`Updates (${card.timeline.length})`, `updates-${card.id}`, [this.timelineList(card.timeline, false)]));
     more.append(this.fold('When you left', `recall-${card.id}`, [this.recall(card)]));
     more.append(this.fold(`Evidence (${card.evidence.length})`, `evidence-${card.id}`, [this.evidence(card)]));
     article.append(more);
@@ -432,6 +494,255 @@ export class CatchupView {
       button('Cancel', 'ghost', () => { this.packetCard = undefined; this.packet = undefined; this.paint(); }));
     panel.append(actions);
     return panel;
+  }
+
+  /** A receipt action can be ticked off; the ledger remembers it per receipt, and Undo brings it back. */
+  private doneButton(key: string, label: string, title: string) {
+    const done = button(label, 'ghost cuDone', () => this.send({ action: 'done', snapshot: this.snapshot!.id, keys: [key] }), 'check');
+    done.title = title; done.dataset.key = `done-${key}`; done.disabled = !!this.busy;
+    return done;
+  }
+
+  // ---- Handoff history: one line each, expandable to the full receipt ----
+  private timelineList(items: TimelineItem[], showProject: boolean) {
+    const list = h('ol', 'cuTimeline');
+    for (const item of items) {
+      const entry = h('li', `cuUpdate ${item.status} tone-${OUTCOME[item.outcome].tone}`);
+      const details = h('details', ''); details.dataset.fold = `receipt-${item.key}`;
+      if (this.open.has(`receipt-${item.key}`)) details.open = true;
+      details.addEventListener('toggle', () => { if (details.open) this.open.add(`receipt-${item.key}`); else this.open.delete(`receipt-${item.key}`); });
+      const summary = h('summary', 'cuUpdateLine'); summary.dataset.key = `receipt-${item.key}`;
+      summary.append(h('span', 'cuOutcome', OUTCOME[item.outcome].glyph), ...(showProject ? [t('span', 'cuProjectTag', item.projectName)] : []), md('span', 'cuUpdateText', item.line));
+      const meta = [item.source, item.at ? ago(item.at) : '', item.status === 'superseded' ? 'superseded' : '', item.promptsAfter ? plural(item.promptsAfter, 'prompt') + ' since' : ''].filter(Boolean).join(' · ');
+      summary.append(t('small', 'cuUpdateMeta', meta));
+      const open = item.actions.filter(action => !action.doneAt).length;
+      if (open && item.status === 'current') summary.append(t('span', 'cuNew', `${open} open`));
+      details.append(summary, this.receiptBody(item));
+      entry.append(details); list.append(entry);
+    }
+    if (!items.length) list.append(t('li', 'cuMuted', 'No handoffs in the checked conversations yet.'));
+    return list;
+  }
+  private receiptBody(item: TimelineItem) {
+    const body = h('div', 'cuReceipt');
+    const rows = h('dl', 'cuReceiptRows');
+    for (const [label, value] of [['Changed', item.handoff.changed], ['Checks', item.handoff.checks], ['State', item.handoff.state], ['Evidence', item.handoff.evidence]] as const) {
+      if (!meaningful(value)) continue;
+      const row = h('div', ''); row.append(t('dt', '', label), md('dd', '', value)); rows.append(row);
+    }
+    body.append(rows);
+    for (const action of item.actions) body.append(this.actionRow(action, false));
+    const tools = h('div', 'cuActions');
+    tools.append(button('Copy', 'ghost', () => this.copy(handoffMarkdown(item.handoff)), 'copy'));
+    const card = this.card(item.project);
+    if (card?.resumable) {
+      const resume = button(item.status === 'current' ? 'Resume from this' : 'Resume from here', 'ghost', () => {
+        this.tab = 'review'; this.open.add(item.project); this.send({ action: 'packet', snapshot: this.snapshot!.id, project: item.project, receipt: item.key }, 'Preparing context…');
+      }, 'play');
+      resume.title = 'Prepare a resume draft from this handoff. Nothing is sent until you press Send.';
+      tools.append(resume);
+    }
+    body.append(tools);
+    return body;
+  }
+  /** One action: a checkbox you can tick (and untick), what it is, and where it came from. */
+  private actionRow(action: ActionItem, showProject: boolean, draggable = false) {
+    const row = h(draggable ? 'li' : 'div', `cuAction${action.doneAt ? ' done' : ''}`);
+    row.dataset.action = action.key;
+    if (draggable) {
+      row.draggable = true;
+      row.append(h('span', 'cuGrip', '<svg viewBox="0 0 10 16" aria-hidden="true"><circle cx="3" cy="3" r="1.3"/><circle cx="7" cy="3" r="1.3"/><circle cx="3" cy="8" r="1.3"/><circle cx="7" cy="8" r="1.3"/><circle cx="3" cy="13" r="1.3"/><circle cx="7" cy="13" r="1.3"/></svg>'));
+    }
+    const box = h('input'); box.type = 'checkbox'; box.checked = !!action.doneAt; box.dataset.key = `check-${action.key}`; box.disabled = !!this.busy;
+    box.setAttribute('aria-label', `${action.doneAt ? 'Mark not done' : 'Mark done'}: ${action.text}`);
+    box.addEventListener('change', () => this.send({ action: box.checked ? 'done' : 'undone', snapshot: this.snapshot!.id, keys: [action.key] }));
+    const words = h('span', 'cuActionText');
+    words.append(t('span', `cuKind ${action.kind}`, action.kind === 'decision' ? 'Decision' : action.kind === 'next' ? 'Next' : 'Open'), md('span', '', action.text));
+    const meta = h('small', 'cuActionMeta');
+    if (showProject) meta.append(t('span', 'cuProjectTag', action.projectName));
+    meta.append(document.createTextNode(`${action.source}${action.at ? ` · ${ago(action.at)}` : ''}${action.doneAt ? ` · done ${ago(action.doneAt)}` : ''}`));
+    words.append(meta);
+    row.append(box, words);
+    return row;
+  }
+
+  // ---- Board: drag projects between lanes; each move is an explicit, reversible action ----
+  private laneOf(card: CatchupCard): Lane {
+    if (card.pinned) return 'focus';
+    if (card.parked) return 'later';
+    if (card.label === 'waiting') return 'waiting';
+    if (card.label === 'choice' || card.changed && card.label !== 'unknown') return 'next';
+    return 'quiet';
+  }
+  private board(snapshot: CatchupSnapshot) {
+    const wrap = h('section', 'cuBoard'); wrap.setAttribute('aria-label', 'Project board');
+    wrap.append(t('p', 'cuLead', 'Drag a project to Focus (pinned for today), Later (parked) or Done (its actions ticked and the card marked seen). Waiting and Quiet follow each project’s state. Alt+Arrow keys reorder within a lane.'));
+    const ordered = snapshot.order.map(id => this.card(id)).filter((card): card is CatchupCard => !!card);
+    for (const lane of LANES) {
+      const cards = ordered.filter(card => this.laneOf(card) === lane.id);
+      const section = h('section', `cuLane ${lane.id}`); section.dataset.lane = lane.id;
+      const head = h('div', 'cuLaneHead'); head.append(t('h4', '', lane.title), t('span', 'cuCount', String(cards.length)), t('small', '', lane.hint));
+      const list = h('div', 'cuLaneList'); list.setAttribute('role', 'list'); list.setAttribute('aria-label', lane.title);
+      for (const card of cards) list.append(this.boardCard(card, lane.id, cards));
+      if (!cards.length) list.append(t('p', 'cuLaneEmpty', lane.empty));
+      this.dropTarget(section, lane.id, list);
+      section.append(head, list); wrap.append(section);
+    }
+    const done = h('div', 'cuDoneZone', `${icon('check')}<span>Done: drop a project here to tick its open actions and mark it seen</span>`);
+    done.dataset.lane = 'done'; this.dropTarget(done, 'done');
+    wrap.append(done);
+    return wrap;
+  }
+  private boardCard(card: CatchupCard, lane: Lane, siblings: CatchupCard[]) {
+    const tone = card.parked ? 'teal' : LABEL[card.label].tone;
+    const item = h('article', `cuBoardCard tone-${tone}`); item.setAttribute('role', 'listitem');
+    item.draggable = true; item.tabIndex = 0; item.dataset.card = card.id; item.dataset.key = `board-${card.id}`;
+    item.setAttribute('aria-label', `${card.name}, ${LANES.find(value => value.id === lane)!.title}. ${card.headline}`);
+    const head = h('div', 'cuBoardHead');
+    head.append(h('span', 'cuGrip', '<svg viewBox="0 0 10 16" aria-hidden="true"><circle cx="3" cy="3" r="1.3"/><circle cx="7" cy="3" r="1.3"/><circle cx="3" cy="8" r="1.3"/><circle cx="7" cy="8" r="1.3"/><circle cx="3" cy="13" r="1.3"/><circle cx="7" cy="13" r="1.3"/></svg>'),
+      h('span', 'cuMarker', glyph(card.parked ? 'parked' : card.label)), t('strong', '', card.name));
+    const open = (card.timeline[0]?.actions ?? []).filter(action => !action.doneAt).length;
+    if (open) head.append(t('span', 'cuNew', `${open} open`));
+    else if (card.changed && card.label !== 'unknown' && !this.reviewed.has(card.id)) head.append(t('span', 'cuNew', 'new'));
+    item.append(head, md('p', 'cuBoardLine', card.parked ? this.parkText(card) : card.headline));
+    if (card.next) { const next = h('p', 'cuBoardNext'); next.append(h('span', '', icon('arrow')), md('span', '', card.next.text)); item.append(next); }
+    const moves = h('div', 'cuBoardMoves'); moves.setAttribute('role', 'group'); moves.setAttribute('aria-label', `Move ${card.name}`);
+    for (const target of ['focus', 'next', 'later', 'done'] as const) {
+      if (target === lane || (target === 'next' && (lane === 'waiting' || lane === 'quiet'))) continue;
+      const label = target === 'focus' ? 'Focus' : target === 'next' ? 'Release' : target === 'later' ? 'Later' : 'Done';
+      const move = button(label, 'ghost', () => this.moveTo(card.id, target), target === 'focus' ? 'pin' : target === 'later' ? 'moon' : target === 'done' ? 'check' : 'arrow');
+      move.title = target === 'next' ? 'Unpin or unpark: back to its natural place' : `Move ${card.name} to ${label}`; move.dataset.key = `move-${target}-${card.id}`;
+      moves.append(move);
+    }
+    const details = button('Details', 'ghost', () => { this.tab = 'review'; this.open.add(card.id); this.paint(); this.body.querySelector<HTMLElement>(`[data-card="${CSS.escape(card.id)}"] h4`)?.focus(); });
+    moves.append(details);
+    item.append(moves);
+    // While dragging, the Done bar (always pinned to the bottom of the panel) grows into a clear target.
+    item.addEventListener('dragstart', event => { this.dragging = card.id; event.dataTransfer?.setData('text/plain', card.id); if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'; item.classList.add('dragging'); this.body.classList.add('cuDragActive'); });
+    item.addEventListener('dragend', () => { this.dragging = undefined; item.classList.remove('dragging'); this.body.classList.remove('cuDragActive'); this.body.querySelectorAll('.dropping').forEach(node => node.classList.remove('dropping')); });
+    item.addEventListener('keydown', event => {
+      if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
+      event.preventDefault();
+      const index = siblings.findIndex(value => value.id === card.id);
+      const target = event.key === 'ArrowUp' ? siblings[index - 1]?.id : siblings[index + 2]?.id;
+      if (event.key === 'ArrowUp' && index === 0 || event.key === 'ArrowDown' && index === siblings.length - 1) return;
+      this.send({ action: 'place', snapshot: this.snapshot!.id, project: card.id, ...(target ? { before: target } : {}) });
+    });
+    return item;
+  }
+  private dropTarget(node: HTMLElement, lane: Lane | 'done', list?: HTMLElement) {
+    node.addEventListener('dragover', event => {
+      if (!this.dragging) return;
+      event.preventDefault(); if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+      node.classList.add('dropping');
+    });
+    node.addEventListener('dragleave', event => { if (!node.contains(event.relatedTarget as Node)) node.classList.remove('dropping'); });
+    node.addEventListener('drop', event => {
+      event.preventDefault(); event.stopPropagation(); node.classList.remove('dropping'); this.body.classList.remove('cuDragActive');
+      const id = this.dragging ?? event.dataTransfer?.getData('text/plain'); this.dragging = undefined;
+      if (!id) return;
+      // Within a lane, the card lands before the card under the pointer.
+      const under = list ? [...list.querySelectorAll<HTMLElement>('.cuBoardCard')].find(card => card.dataset.card !== id && event.clientY < card.getBoundingClientRect().top + card.offsetHeight / 2) : undefined;
+      this.moveTo(id, lane, under?.dataset.card);
+    });
+  }
+  private moveTo(id: string, lane: Lane | 'done', before?: string) {
+    const card = this.card(id); if (!card || !this.snapshot) return;
+    const snapshot = this.snapshot.id;
+    const from = this.laneOf(card);
+    if (lane === 'done') { this.send({ action: 'clear', snapshot, project: id }); return; }
+    if (lane === from) { this.send({ action: 'place', snapshot, project: id, ...(before ? { before } : {}) }); return; }
+    if (lane === 'focus') { this.send({ action: 'pin', snapshot, project: id }); return; }
+    if (lane === 'later') { this.send({ action: 'park', snapshot, project: id, until: 'manual' }); return; }
+    // Waiting, Up next and Quiet follow the project's state: releasing a pin or a park returns it there.
+    if (card.pinned) this.send({ action: 'unpin', snapshot, project: id });
+    else if (card.parked) this.send({ action: 'unpark', snapshot, project: id });
+    else { this.problem = `${card.name} is in ${LANES.find(value => value.id === from)!.title} because of its state. Drag it to Focus, Later or Done instead.`; this.paint(); }
+  }
+
+  // ---- Handoffs: open actions across projects, then every receipt ----
+  private handoffs(snapshot: CatchupSnapshot) {
+    const wrap = h('section', 'cuHandoffs');
+    const open = snapshot.actions.filter(action => !action.doneAt);
+    const doneToday = snapshot.actions.filter(action => action.doneAt);
+    const head = h('div', 'cuGroupHead');
+    head.append(t('h4', '', `Open actions (${open.length})`), t('small', '', 'From each project’s latest handoff. Tick when done; drag to set your order.'));
+    const tools = h('div', 'cuHeadTools');
+    const standup = button('Copy standup', 'ghost', () => this.copy(this.standup(snapshot)), 'copy'); standup.dataset.key = 'standup';
+    standup.title = 'Yesterday and today, one line per handoff, grouped by project, plus your open actions';
+    tools.append(standup); head.append(tools);
+    wrap.append(head);
+    const list = h('ol', 'cuActionList');
+    for (const action of open) list.append(this.actionRow(action, true, true));
+    if (!open.length) list.append(t('li', 'cuLaneEmpty', 'Nothing open. Every action from the latest handoffs is done or none was recorded.'));
+    this.sortable(list, snapshot);
+    wrap.append(list);
+    if (doneToday.length) {
+      const done = this.fold(`Done today (${doneToday.length})`, 'done-today', [h('div', 'cuDoneList')]);
+      done.querySelector('.cuDoneList')!.append(...doneToday.map(action => this.actionRow(action, true)));
+      wrap.append(done);
+    }
+    const feed = snapshot.cards.flatMap(card => card.timeline).sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+    const projects = [...new Map(feed.map(item => [item.project, item.projectName])).entries()];
+    const feedHead = h('div', 'cuGroupHead'); feedHead.append(t('h4', '', 'All handoffs'), t('small', '', `${feed.length} across ${plural(projects.length, 'project')}`));
+    wrap.append(feedHead);
+    if (projects.length > 1) {
+      const chips = h('div', 'cuFilters'); chips.setAttribute('role', 'group'); chips.setAttribute('aria-label', 'Filter handoffs by project');
+      for (const [id, name] of [['all', 'All'] as const, ...projects]) {
+        const chip = button(name, `cuFilter${this.feedFilter === id ? ' on' : ''}`, () => { this.feedFilter = id; this.paint(); });
+        chip.setAttribute('aria-pressed', String(this.feedFilter === id)); chip.dataset.key = `filter-${id}`; chips.append(chip);
+      }
+      wrap.append(chips);
+    }
+    const shown = feed.filter(item => this.feedFilter === 'all' || item.project === this.feedFilter);
+    let day = '';
+    let group: HTMLElement | undefined;
+    for (const item of shown) {
+      const label = dayLabel(item.at);
+      if (label !== day) { day = label; wrap.append(t('h5', 'cuDay', label)); group = h('div', 'cuDayGroup'); wrap.append(group); }
+      group!.append(this.timelineList([item], this.feedFilter === 'all'));
+    }
+    if (!shown.length) wrap.append(t('p', 'cuMuted', 'No handoffs found in the checked conversations. Agents add one at the end of substantive work.'));
+    return wrap;
+  }
+  /** Drag to reorder open actions; Alt+Arrow keys do the same from the keyboard. The order is saved in your ledger. */
+  private sortable(list: HTMLElement, snapshot: CatchupSnapshot) {
+    const keys = () => [...list.querySelectorAll<HTMLElement>('[data-action]')].map(node => node.dataset.action!);
+    const save = (order: string[]) => this.send({ action: 'orderActions', snapshot: snapshot.id, keys: order });
+    let moving: HTMLElement | undefined;
+    list.addEventListener('dragstart', event => { moving = (event.target as HTMLElement).closest<HTMLElement>('[data-action]') ?? undefined; moving?.classList.add('dragging'); event.dataTransfer?.setData('text/plain', moving?.dataset.action ?? ''); });
+    list.addEventListener('dragover', event => {
+      if (!moving) return;
+      event.preventDefault();
+      const after = [...list.querySelectorAll<HTMLElement>('[data-action]')].find(node => node !== moving && event.clientY < node.getBoundingClientRect().top + node.offsetHeight / 2);
+      list.insertBefore(moving, after ?? null);
+    });
+    list.addEventListener('drop', event => { event.preventDefault(); });
+    list.addEventListener('dragend', () => { if (!moving) return; moving.classList.remove('dragging'); moving = undefined; save(keys()); });
+    list.addEventListener('keydown', event => {
+      const row = (event.target as HTMLElement).closest<HTMLElement>('[data-action]');
+      if (!row || !event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
+      event.preventDefault();
+      const order = keys(); const index = order.indexOf(row.dataset.action!); const target = index + (event.key === 'ArrowUp' ? -1 : 1);
+      if (target < 0 || target >= order.length) return;
+      [order[index], order[target]] = [order[target]!, order[index]!];
+      save(order);
+    });
+  }
+  /** A pasteable standup: one line per handoff since yesterday, grouped by project, then what is open. */
+  private standup(snapshot: CatchupSnapshot): string {
+    const start = new Date(); start.setHours(0, 0, 0, 0); start.setDate(start.getDate() - 1);
+    const lines = [`Standup, ${new Date().toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' })}`];
+    for (const card of snapshot.cards) {
+      const recent = card.timeline.filter(item => (item.at ?? 0) >= start.getTime());
+      if (!recent.length) continue;
+      lines.push('', card.name);
+      for (const item of recent.slice().reverse()) lines.push(`- ${OUTCOME[item.outcome].word}: ${item.line}`);
+    }
+    const open = snapshot.actions.filter(action => !action.doneAt);
+    if (open.length) { lines.push('', 'Open'); for (const action of open) lines.push(`- [${action.projectName}] ${action.text}`); }
+    if (lines.length === 1) lines.push('', 'No handoffs since yesterday.');
+    return lines.join('\n');
   }
 
   private footer(snapshot: CatchupSnapshot) {
