@@ -1201,7 +1201,7 @@ document.addEventListener('keydown', event => {
   else if (view.chat.busy) post({ type: 'stop' });
 });
 document.addEventListener('visibilitychange', () => { if (document.hidden && live) endLive(); });
-window.addEventListener('pagehide', () => { speech.stop(); post({ type: 'cancelVoice' }); });
+window.addEventListener('pagehide', () => { speech.dispose(); recorder.cancel(); post({ type: 'cancelVoice' }); });
 
 // ---- Browser microphone (used when system capture is not available) ----------------------
 

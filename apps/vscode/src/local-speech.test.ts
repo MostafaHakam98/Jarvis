@@ -6,6 +6,28 @@ import { join } from 'node:path';
 import { LocalSpeech } from './local-speech.js';
 import { pythonIn } from './python-env.js';
 
+test('failed worker launches release startup deadlines instead of retaining ten-minute timers', async context => {
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  const schedule = globalThis.setTimeout; const cancel = globalThis.clearTimeout;
+  context.mock.method(globalThis, 'setTimeout', (callback: () => void, ms: number) => {
+    const timer = schedule(callback, ms); if (ms === 600_000) timers.add(timer); return timer;
+  });
+  context.mock.method(globalThis, 'clearTimeout', (timer: ReturnType<typeof setTimeout>) => { timers.delete(timer); cancel(timer); });
+  const speech = new LocalSpeech('/unused', '/unused/worker.py', () => 'small', async () => '/nonexistent/jarvis-python');
+  try {
+    for (let i = 0; i < 10; i++) await assert.rejects(speech.prepare(new AbortController().signal), /ENOENT/);
+    assert.equal(timers.size, 0, 'spawn errors do not emit exit, so error cleanup must cancel deadlines');
+  } finally { speech.dispose(); for (const timer of timers) cancel(timer); }
+});
+
+test('closing a pane while warm-up checks installation cannot start a late speech worker', async () => {
+  let finish!: (installed: boolean) => void; let launches = 0;
+  const speech = new LocalSpeech('/unused', '/unused/worker.py', () => 'small', async () => { launches++; throw new Error('obsolete warm-up'); });
+  speech.installed = () => new Promise(resolve => { finish = resolve; });
+  const work = speech.warm(); speech.dispose(); finish(true); await work;
+  assert.equal(launches, 0);
+});
+
 test('an incomplete Whisper download is not installed, even when its model cache folder exists', async context => {
   const storage = await mkdtemp(join(tmpdir(), 'jarvis-speech-ready-'));
   context.after(() => rm(storage, { recursive: true, force: true }));

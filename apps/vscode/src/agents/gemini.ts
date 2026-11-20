@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { childEnv } from './env.js';
 import { createInterface } from 'node:readline';
+import type { Interface } from 'node:readline';
 import { readFile, realpath, readdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -41,11 +42,13 @@ export class AcpConnection {
   private next = 0;
   private pending = new Map<number, { resolve(value: Json): void; reject(error: Error): void; timer?: ReturnType<typeof setTimeout> }>();
   private listeners = new Set<(params: Json) => void>();
+  private readonly lines: Interface;
   alive = true;
   permission: ((params: Json) => Promise<unknown>) | undefined;
   link: ((url: string) => void) | undefined;
   constructor(private readonly child: ChildProcessWithoutNullStreams) {
-    createInterface({ input: child.stdout }).on('line', line => this.receive(line));
+    this.lines = createInterface({ input: child.stdout });
+    this.lines.on('line', line => this.receive(line));
     let stderr = '';
     child.stderr.on('data', (chunk: Buffer) => { stderr = (stderr + chunk.toString()).slice(-16_000); const url = loginLink(stderr); if (url) this.link?.(url); });
     child.stdin.on('error', () => {});
@@ -56,7 +59,7 @@ export class AcpConnection {
     if (!this.alive) return;
     this.alive = false;
     for (const request of this.pending.values()) { clearTimeout(request.timer); request.reject(new ActionFailure(message)); }
-    this.pending.clear(); this.listeners.clear();
+    this.pending.clear(); this.listeners.clear(); this.permission = undefined; this.link = undefined; this.lines.close();
   }
   request(method: string, params: unknown, timeout = 30_000): Promise<Json> {
     if (!this.alive) return Promise.reject(new ActionFailure('Gemini is not running.'));
@@ -71,6 +74,7 @@ export class AcpConnection {
   on(listener: (params: Json) => void) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   private write(value: unknown) { if (this.alive) this.child.stdin.write(`${JSON.stringify(value)}\n`); }
   private receive(line: string) {
+    if (!this.alive) return;
     let message: Json;
     try { message = JSON.parse(line); } catch { return; }
     if (!message || typeof message !== 'object') return;
@@ -103,6 +107,7 @@ export class GeminiAgent implements Agent {
   /** Mode IDs this CLI offered in its last session/new or session/load reply. Resumed in-memory sessions reuse them. */
   private offeredModes: string[] | undefined;
   private disposed = false;
+  private readonly discovery = new Set<GeminiAgent>();
   constructor(private readonly executable: () => string, private readonly model: () => string,
     private readonly launch?: (path: string) => ChildProcessWithoutNullStreams | Promise<ChildProcessWithoutNullStreams>) {}
   private find() { return locate(this.executable(), 'Install Gemini CLI (https://geminicli.com/docs/get-started/installation/) or set jarvis.geminiPath.'); }
@@ -120,6 +125,7 @@ export class GeminiAgent implements Agent {
     if (this.disposed) return Promise.reject(new ActionFailure('This chat is closed.'));
     if (this.server?.alive) return Promise.resolve(this.server);
     this.starting ??= (async () => {
+      this.sessions.clear(); this.offeredModes = undefined;
       const path = await this.find();
       const command = await launcher(path);
       const child = this.launch ? await this.launch(path) : spawn(command.file, [...command.args, '--acp'], { stdio: ['pipe', 'pipe', 'pipe'], env: childEnv(), windowsHide: true });
@@ -165,13 +171,21 @@ export class GeminiAgent implements Agent {
   }
   async catalog(cwd: string): Promise<AgentCatalog> {
     await this.connection();
-    const server = await this.connect();
-    const session = await server.request('session/new', { cwd, mcpServers: [] }); this.sessions.add(session.sessionId);
-    return { models: (session.models?.availableModels ?? []).map((item: Json) => ({ id: item.modelId, label: item.name || item.modelId, efforts: [] })),
-      skills: [], providers: [], ...(session.models?.currentModelId ? { defaultModel: session.models.currentModelId } : {}) };
+    if (this.disposed) throw new ActionFailure('This chat is closed.');
+    // ACP has no required unload method. Discovery must not accumulate sessions
+    // inside the conversation worker every time the catalog is refreshed.
+    const temporary = new GeminiAgent(this.executable, this.model, this.launch);
+    this.discovery.add(temporary);
+    try {
+      const server = await temporary.connect();
+      const session = await server.request('session/new', { cwd, mcpServers: [] });
+      return { models: (session.models?.availableModels ?? []).map((item: Json) => ({ id: item.modelId, label: item.name || item.modelId, efforts: [] })),
+        skills: [], providers: [], ...(session.models?.currentModelId ? { defaultModel: session.models.currentModelId } : {}) };
+    } finally { this.discovery.delete(temporary); temporary.dispose(); }
   }
   async list(_cwd: string) { return []; } // Jarvis archives persist Gemini conversations; ACP has no required list method.
   async history(cwd: string, conversationId: string): Promise<HistoryMessage[]> {
+    if (this.sessions.size && !this.sessions.has(conversationId)) this.resetConnection();
     const server = await this.connect(); const messages: HistoryMessage[] = [];
     const off = server.on(params => {
       if (params.sessionId !== conversationId) return;
@@ -187,6 +201,7 @@ export class GeminiAgent implements Agent {
   }
   async run(input: TurnInput, hooks: TurnHooks, signal: AbortSignal) {
     signal.throwIfAborted();
+    if (this.sessions.size && (!input.conversationId || !this.sessions.has(input.conversationId))) this.resetConnection();
     const server = await this.connect();
     signal.throwIfAborted();
     let sessionId = input.conversationId;
@@ -273,5 +288,5 @@ export class GeminiAgent implements Agent {
       if (!signal.aborted) hooks.emit({ type: 'done' });
     } finally { off(); server.permission = undefined; signal.removeEventListener('abort', abort); clearTimeout(cancelTimer); }
   }
-  dispose() { this.disposed = true; this.resetConnection(); }
+  dispose() { this.disposed = true; for (const temporary of this.discovery) temporary.dispose(); this.discovery.clear(); this.resetConnection(); }
 }

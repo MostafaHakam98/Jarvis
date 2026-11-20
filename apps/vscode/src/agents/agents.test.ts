@@ -293,6 +293,63 @@ function fakeCodex(respond: (method: string, params: Record<string, unknown>, se
   return { child, received, server, acknowledged };
 }
 
+for (const outcome of ['success', 'failure', 'cancel'] as const) test(`repeated Codex enhancement releases every ephemeral server after ${outcome}`, async () => {
+  let live = 0; let maximum = 0;
+  let controller = new AbortController();
+  const agent = new CodexAgent(() => process.execPath, () => '', () => {
+    live++; maximum = Math.max(maximum, live);
+    const fake = fakeCodex((method, _params, server) => {
+      if (method === 'thread/start') return { thread: { id: 'E' }, model: 'm' };
+      if (method === 'turn/start') {
+        setImmediate(() => {
+          if (outcome === 'cancel') { controller.abort(); return; }
+          server.send({ method: 'item/completed', params: { threadId: 'E', item: { type: 'agentMessage', text: 'Better prompt' } } });
+          server.send({ method: 'turn/completed', params: { threadId: 'E', turn: { status: outcome === 'failure' ? 'failed' : 'completed', error: { message: 'fixture failure' } } } });
+        });
+        return { turn: { id: 'U' } };
+      }
+      return {};
+    });
+    fake.child.kill = () => { live--; return true; };
+    return fake.child;
+  });
+  try {
+    for (let i = 0; i < 30; i++) {
+      controller = new AbortController();
+      const work = agent.complete({ cwd: '/fixture', instructions: 'Rewrite', prompt: 'hello', model: 'm' }, controller.signal);
+      if (outcome === 'success') assert.equal(await work, 'Better prompt');
+      else await assert.rejects(work, outcome === 'failure' ? /fixture failure/ : /cancel|abort/i);
+      assert.equal(live, 0, 'finished enhancement must release its process');
+    }
+    assert.equal(maximum, 1);
+  } finally { agent.dispose(); }
+});
+
+test('Codex retains only the selected chat session across repeated conversations in every permission mode', async () => {
+  let live = 0; let sequence = 0;
+  const agent = new CodexAgent(() => process.execPath, () => '', () => {
+    live++; const id = `S${++sequence}`;
+    const fake = fakeCodex((method, _params, server) => {
+      if (method === 'thread/start' || method === 'thread/resume') return { thread: { id }, model: 'm' };
+      if (method === 'turn/start') {
+        setImmediate(() => server.send({ method: 'turn/completed', params: { threadId: id, turn: { status: 'completed' } } }));
+        return { turn: { id: 'U' } };
+      }
+      return {};
+    });
+    fake.child.kill = () => { live--; return true; };
+    return fake.child;
+  });
+  try {
+    for (const mode of ['ask', 'auto', 'full', 'plan'] as const) for (let i = 0; i < 10; i++) {
+      await agent.run({ text: 'fixture', cwd: '/fixture', mode, model: 'm' }, hooks().hooks, new AbortController().signal);
+      assert.equal(live, 1);
+    }
+    assert.equal(sequence, 40);
+  } finally { agent.dispose(); }
+  assert.equal(live, 0);
+});
+
 test('Codex sign-in opens the provider link and waits for the matching completion', async () => {
   const fake = fakeCodex(method => method === 'account/login/start' ? { loginId: 'L1', authUrl: 'https://auth.openai.com/oauth/authorize?state=fixture' } : {});
   const agent = new CodexAgent(() => process.execPath, () => '', () => fake.child);
@@ -539,7 +596,7 @@ test('Codex forwards explicit provider, custom model, effort and native skill in
   assert.ok(Array.isArray(turn.params.input));
   assert.ok(turn.params.input.some(item => item.type === 'skill' && item.path === '/fixture/SKILL.md'));
   await agent.run({ text: 'continue', model: 'other-model', provider: 'proxy', cwd: '/fixture', mode: 'ask', conversationId: 'CHOICE' }, hooks().hooks, new AbortController().signal);
-  assert.ok(fake.received.some(message => message.method === 'thread/unload'));
+  assert.equal(fake.received.filter(message => message.method === 'initialize').length, 2, 'changing model replaces the old session worker');
   assert.equal(fake.received.find(message => message.method === 'thread/resume')?.params.model, 'other-model');
   agent.dispose();
 });
