@@ -12,7 +12,8 @@ export type Entry = (
   | { kind: 'worker'; id: string; label: string; parentId?: string; status: import('./agents/types.js').WorkerStatus; prompt?: string; result?: string }
   /** refined: the enhanced prompt actually sent, and which model wrote it. */
   /** via: the channel a remote request came from ("telegram"); absent for requests typed or spoken here. */
-  | { kind: 'user'; id: string; text: string; attachments: string[]; history?: boolean; refined?: string; refinedBy?: string; via?: string; voice?: boolean }
+  /** promptId: the provider's id for this prompt, which lets the agent branch its conversation when the prompt is edited. */
+  | { kind: 'user'; id: string; text: string; attachments: string[]; history?: boolean; refined?: string; refinedBy?: string; via?: string; voice?: boolean; promptId?: string }
   | { kind: 'assistant'; id: string; text: string; history?: boolean }
   | { kind: 'thinking'; id: string; text: string }
   | { kind: 'tool'; id: string; title: string; detail?: string; status: ToolStatus; output?: string }
@@ -29,6 +30,8 @@ export interface ChatState {
   queueSending?: string;
   /** Epoch ms when a paused queue resumes by itself after a usage limit resets. */
   queueResumesAt?: number;
+  /** The reply is complete, but the agent continues by itself when this background work finishes. */
+  background?: string[];
   earlierMessages?: number;
   agent: AgentId; mode: Mode; busy: boolean; status?: string; enhancing?: boolean;
   /** editing: open in the queue editor, which then also gets each attachment's preview (images) or content (text). */
@@ -46,6 +49,8 @@ export interface ChatMemory {
 }
 
 const MAX_ENTRIES = 400;
+/** A thinking block that never received text: shown instead of a placeholder that would wait forever. */
+const NO_REASONING = 'No reasoning was shared for this step.';
 const HISTORY = 30;
 const RECENT = 6;
 const HANDOFF_MESSAGES = 16;
@@ -134,6 +139,9 @@ export class Chat {
   private queuePaused = false;
   private status: string | undefined;
   private enhancing = false;
+  /** The user entry of the running turn, which receives the provider's prompt id. */
+  private turnUser: string | undefined;
+  private background: string[] = [];
   /** Set when the other agent takes over a conversation: what was said so far, sent with the next request. */
   private handoff: { text: string; title: string } | undefined;
   private abort: AbortController | undefined;
@@ -155,6 +163,7 @@ export class Chat {
         ...(editing ? { editing: true, files: attachments.map(file => ({ id: file.id, label: file.label, ...(file.image ? { preview: imageUrl(file.image) } : { detail: clip(file.content, 4000) }) })) } : {}) }; }),
       queuePaused: this.queuePaused,
       ...(this.steering ? { queueSending: this.steering.id } : {}), ...(this.limitWait ? { queueResumesAt: this.limitWait.at } : {}),
+      ...(this.background.length ? { background: this.background } : {}),
       attachments: this.attachments.map(({ id, label, image }) => ({ id, label, ...(image ? { preview: imageUrl(image) } : {}) })) };
   }
   get transcript(): Entry[] { return this.entries; }
@@ -215,7 +224,7 @@ export class Chat {
     this.idle();
     this.clearPromptCache();
     this.archiveId = saved.id; this.historySource = saved.source; this.agent = saved.agent;
-    const all = inactiveEntries(saved.entries as Entry[]);
+    const all = inactiveEntries(saved.entries as Entry[]).map(entry => entry.kind === 'thinking' && !entry.text ? { ...entry, text: NO_REASONING } : entry);
     this.visibleLimit = MAX_ENTRIES; this.earlier = all.slice(0, -MAX_ENTRIES); this.entries = all.slice(-MAX_ENTRIES);
     this.next = all.reduce((latest, item) => Math.max(latest, /^e\d+$/.test(item.id) ? Number(item.id.slice(1)) : 0), this.next);
     this.conversation = saved.workspace === this.cwd ? saved.conversation : undefined;
@@ -280,7 +289,7 @@ export class Chat {
       const messages = await this.agents[this.agent].history(this.cwd, conversation.id);
       if (this.conversation !== conversation) return;
       const mapped = messages.map((message): Entry => message.role === 'user'
-        ? { kind: 'user', id: this.id(), text: message.text, attachments: [], history: true }
+        ? { kind: 'user', id: this.id(), text: message.text, attachments: [], history: true, ...(message.id ? { promptId: message.id } : {}) }
         : { kind: 'assistant', id: this.id(), text: message.text, history: true });
       this.earlier = mapped.slice(0, -HISTORY); this.entries = mapped.slice(-HISTORY);
       this.publish({ type: 'entries', entries: this.entries });
@@ -312,6 +321,57 @@ export class Chat {
       options: structuredClone({ ...this.execution?.(), ...options }), ...(remote ? { via: remote.via, modeCeiling: remote.modeCeiling } : {}) });
     try { this.saveWork(); } catch (error) { this.queue.pop(); this.queuePaused = true; throw error; }
     if (!remote) this.attachments = [];
+    this.changed();
+    await this.drain();
+  }
+
+  /**
+   * Edits a sent prompt, as in ChatGPT: the transcript is cut back to just before that prompt and the new text is sent
+   * in its place. When the agent can, it branches its conversation at that point, so the original conversation stays
+   * as it was; otherwise the new conversation starts with the earlier messages as text. This chat's previous version
+   * stays in History. Files changed after that prompt are not touched. Attachments are not sent again.
+   */
+  async editSent(id: string, text: string, options?: RunOptions): Promise<void> {
+    if (this.disposed) throw new ActionFailure('This chat is closed.');
+    this.idle();
+    const entry = this.entries.find(item => item.id === id);
+    if (entry?.kind !== 'user' || entry.workerId) throw new ActionFailure('That message can no longer be edited.');
+    const trimmed = text.trim();
+    if (!trimmed) throw new ActionFailure('Write the new prompt, or cancel the edit.');
+    const agent = this.agents[this.agent];
+    const name = this.conversation?.title ?? this.handoff?.title ?? title(trimmed);
+    /** Set when the agent branched: the new conversation, or undefined when nothing came before the prompt. */
+    let branched: { conversation: ConversationRef | undefined } | undefined;
+    if (this.conversation && entry.promptId && agent.branch) {
+      this.status = 'Branching the conversation…'; this.changed();
+      try {
+        const forked = await agent.branch(this.cwd, this.conversation.id, entry.promptId);
+        branched = { conversation: forked ? { id: forked, title: name } : undefined };
+      } catch (error) {
+        this.notice(`${agent.label} could not branch its conversation at that prompt, so the edited prompt starts a new conversation that carries the earlier messages as text. ${error instanceof Error ? error.message : ''}`.trim(), 'info');
+      } finally { this.status = undefined; this.changed(); }
+    }
+    // Something may have been sent while the branch was made.
+    this.idle();
+    const index = this.entries.findIndex(item => item.id === id);
+    if (index < 0) throw new ActionFailure('That message can no longer be edited.');
+    const kept = [...this.earlier, ...this.entries.slice(0, index)];
+    this.clearPromptCache();
+    // A new archive id: the version before the edit stays in History under its own.
+    this.archiveId = randomUUID();
+    if (branched) { this.conversation = branched.conversation; this.handoff = undefined; }
+    else {
+      const said = kept.filter((item): item is Extract<Entry, { kind: 'user' | 'assistant' }> => item.kind === 'user' || item.kind === 'assistant' && !item.workerId);
+      this.conversation = undefined;
+      this.handoff = said.length ? { text: handoffText(agent.label, said), title: name } : undefined;
+    }
+    this.memory.remember(this.agent, this.conversation);
+    this.entries = this.entries.slice(0, index);
+    this.publish({ type: 'entries', entries: this.entries });
+    this.add({ kind: 'divider', id: this.id(), text: 'Prompt edited · the earlier version is in History' });
+    this.queuePaused = false;
+    this.queue.push({ id: this.id(), text: trimmed, attachments: [], voice: false, mode: this.mode, options: structuredClone({ ...this.execution?.(), ...options }) });
+    try { this.saveWork(); } catch (error) { this.queue.pop(); this.queuePaused = true; throw error; }
     this.changed();
     await this.drain();
   }
@@ -452,6 +512,7 @@ export class Chat {
     const user: Extract<Entry, { kind: 'user' }> = { kind: 'user', id: this.id(), text: text.trim(), attachments: attachments.map(item => item.label), ...(via ? { via } : {}), ...(voice ? { voice: true } : {}) };
     const recent = this.recent();
     this.add(user);
+    this.turnUser = user.id; this.background = [];
     const agent = this.agents[this.agent];
     const abort = new AbortController();
     this.abort = abort; this.busy = true; this.runCeiling = item.modeCeiling; this.allowRunPermissions = mode === 'full'; this.status = 'On it…'; this.changed();
@@ -517,11 +578,12 @@ export class Chat {
         } else await checkpoint?.finish();
       }
       catch (error) { this.notice(`Checkpoint could not be completed: ${error instanceof Error ? error.message : String(error)}. Restoration is unavailable for this task.`, 'error'); }
+      for (const entry of this.entries) if (entry.kind === 'thinking' && !entry.text) this.replace({ ...entry, text: NO_REASONING });
       for (const entry of this.entries) if (entry.kind === 'worker' && entry.status === 'running' && workers.has(entry.id)) {
         this.replace({ ...entry, status: 'unknown', result: entry.result || 'The provider did not report completion before this run ended. Live updates are no longer available.' });
       }
       if (this.activeRun?.abort === abort) this.activeRun = undefined;
-      if (this.abort === abort) { this.abort = undefined; this.busy = false; this.runCeiling = undefined; this.allowRunPermissions = false; this.status = undefined; this.enhancing = false; }
+      if (this.abort === abort) { this.abort = undefined; this.busy = false; this.runCeiling = undefined; this.allowRunPermissions = false; this.status = undefined; this.enhancing = false; this.turnUser = undefined; this.background = []; }
       this.expireAsks();
       this.changed();
     }
@@ -630,7 +692,7 @@ export class Chat {
         break;
       }
       case 'thinkingDone': {
-        const entry: Entry = { kind: 'thinking', id: event.id, text: event.text || 'No reasoning summary was provided.', ...(workerId ? { workerId } : {}) };
+        const entry: Entry = { kind: 'thinking', id: event.id, text: event.text || NO_REASONING, ...(workerId ? { workerId } : {}) };
         if (this.entries.some(item => item.id === event.id)) this.replace(entry); else if (event.text.trim()) this.add(entry);
         break;
       }
@@ -665,6 +727,24 @@ export class Chat {
       case 'done':
         this.add({ kind: 'done', id: this.id(), text: event.summary ? `Done in ${event.summary}` : 'Done' });
         break;
+      case 'prompt': {
+        const entry = this.entries.find(item => item.id === this.turnUser);
+        if (entry?.kind === 'user') this.replace({ ...entry, promptId: event.id });
+        break;
+      }
+      case 'background': {
+        const labels = event.tasks.map(task => task.label);
+        if (labels.length && !this.background.length) {
+          const agent = this.agents[this.agent].label;
+          this.notice(`${agent} replied, and left ${labels.length === 1 ? 'background work' : `${labels.length} background tasks`} running: ${labels.join('; ')}. `
+            + `${agent} continues by itself when ${labels.length === 1 ? 'it finishes' : 'they finish'}, so this chat stays busy and queued requests wait. `
+            + 'Send now or Stop ends the wait and stops that work.', 'info');
+        }
+        this.background = labels;
+        this.status = labels.length ? `Waiting for ${labels.length === 1 ? labels[0] : `${labels.length} background tasks`}…` : 'Working…';
+        this.changed();
+        break;
+      }
     }
   }
 

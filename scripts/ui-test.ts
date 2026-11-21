@@ -198,6 +198,19 @@ async function remoteChecks(page: Page, theme: string) {
   await send(page, { type: 'entries', entries: [{ kind: 'user', id: 'phone-user', text: 'Run the tests', attachments: [], via: 'telegram' }] });
   assert.equal(await page.locator('.msg.user .messageRole').textContent(), 'You · from Telegram');
   await page.screenshot({ path: `.tmp/ui/desktop-${theme}-telegram-badge.png` });
+  // A sent prompt can be edited in place and sent again from that point.
+  await page.locator('.turn').first().hover();
+  await page.getByRole('button', { name: 'Edit this prompt and continue from here' }).click();
+  assert.equal(await page.locator('.sentEditor textarea').inputValue(), 'Run the tests');
+  assert.match(await page.locator('.sentEditHint').innerText(), /earlier version stays in History/);
+  await page.locator('.sentEditor textarea').press('Escape');
+  assert.equal(await page.locator('.sentEditor').count(), 0, 'Esc cancels the edit');
+  assert.equal(await page.locator('.msg.user .text').textContent(), 'Run the tests');
+  await page.getByRole('button', { name: 'Edit this prompt and continue from here' }).click();
+  await page.fill('.sentEditor textarea', 'Run only the unit tests');
+  await page.screenshot({ path: `.tmp/ui/desktop-${theme}-edit-sent.png` });
+  await page.locator('.sentEditor').getByRole('button', { name: 'Send', exact: true }).click();
+  assert.deepEqual((await posted(page)).at(-1), { type: 'editSent', id: 'phone-user', text: 'Run only the unit tests' });
   const fields = new DesktopSettings(new JsonFile<Record<string, unknown>>('.tmp/ui/remote-settings.json', {})).fields();
   const form = { type: 'settingsForm' as const, fields, voiceKey: false };
   await send(page, { ...form, remote: { token: 'none', on: false, connected: false, status: '' } });

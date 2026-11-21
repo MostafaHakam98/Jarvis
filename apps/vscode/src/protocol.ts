@@ -179,6 +179,8 @@ export const ClientMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('editQueued'), id: z.string().max(40) }),
   z.object({ type: z.literal('saveQueued'), id: z.string().max(40), text: z.string().max(100_000) }),
   z.object({ type: z.literal('cancelQueued'), id: z.string().max(40) }),
+  /** Edit a sent prompt: the chat goes back to just before it and sends the new text in its place. */
+  z.object({ type: z.literal('editSent'), id: z.string().max(40), text: z.string().max(100_000) }),
   z.object({ type: z.literal('resumeQueue') }),
   z.object({ type: z.literal('allowRetry'), id: z.string().max(40), confirmed: z.literal(true), reviewKey: z.string().regex(/^[a-f0-9]{64}$/) }),
   z.object({ type: z.literal('answer'), id: z.string().max(40), answer: AnswerSchema }),

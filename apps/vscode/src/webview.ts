@@ -472,6 +472,38 @@ function toggle(id: string, head: HTMLElement, body: HTMLElement) {
     head.setAttribute('aria-expanded', String(!body.hidden));
   }));
 }
+/** Sent prompts open for editing, with their unsaved text, by entry ID. */
+const sentEdits = new Map<string, string>();
+function sentEditor(entry: Extract<Entry, { kind: 'user' }>): HTMLElement {
+  const box = element('div', 'queueEditor sentEditor');
+  const area = document.createElement('textarea');
+  area.value = sentEdits.get(entry.id) ?? entry.text;
+  area.rows = Math.min(10, Math.max(2, area.value.split('\n').length));
+  area.setAttribute('aria-label', 'Edit your sent prompt');
+  const close = () => { sentEdits.delete(entry.id); upsert(entry); };
+  const save = () => {
+    const text = area.value.trim();
+    if (!text) { showToast('Write the new prompt, or cancel the edit.'); return; }
+    if (view?.chat.busy || view?.chat.queue?.length) { showToast('Stop the current request and clear the queue before editing a sent prompt.'); return; }
+    sentEdits.delete(entry.id);
+    post({ type: 'editSent', id: entry.id, text });
+  };
+  area.addEventListener('input', () => { sentEdits.set(entry.id, area.value); area.rows = Math.min(10, Math.max(2, area.value.split('\n').length)); });
+  area.addEventListener('keydown', event => {
+    // Keep Esc from reaching the global handler, which stops the running request.
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); }
+    else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); save(); }
+  });
+  const hint = element('div', 'sentEditHint', escapeHtml(`Sends this instead and continues from here. Later messages leave this chat; the earlier version stays in History. Files already changed stay as they are.${entry.attachments.length ? ' Attachments are not sent again.' : ''}`));
+  const actions = element('div', 'queueEditorActions');
+  const cancel = element('button', 'secondary', 'Cancel'); cancel.title = 'Keep the prompt as it was (Esc)';
+  cancel.addEventListener('click', close);
+  const send = element('button', 'primary', 'Send'); send.title = 'Send the edited prompt (Ctrl+Enter)';
+  send.addEventListener('click', save);
+  actions.append(element('span', 'grow'), cancel, send);
+  box.append(area, hint, actions);
+  return box;
+}
 function renderEntry(entry: Entry): HTMLElement {
   switch (entry.kind) {
     case 'worker': {
@@ -489,8 +521,19 @@ function renderEntry(entry: Entry): HTMLElement {
       node.dir = 'auto';
       // A request sent from the phone says so, so remote actions are visible at the desktop.
       node.append(element('div', 'messageRole', entry.via ? `You · from ${escapeHtml(entry.via === 'telegram' ? 'Telegram' : entry.via)}` : 'You'));
+      if (sentEdits.has(entry.id)) { wrap.append(sentEditor(entry)); return wrap; }
       if (entry.text) node.append(element('div', 'text', escapeHtml(entry.text)));
       if (entry.attachments.length) node.append(element('div', 'chips', entry.attachments.map(item => `<span class="chip">${escapeHtml(item)}</span>`).join('')));
+      if (!entry.workerId) {
+        const edit = element('button', 'msgAction editSent', icon('pencil'));
+        edit.title = 'Edit this prompt and continue from here'; edit.setAttribute('aria-label', 'Edit this prompt and continue from here');
+        edit.addEventListener('click', () => {
+          if (view?.chat.busy || view?.chat.queue?.length) { showToast('Stop the current request and clear the queue before editing a sent prompt.'); return; }
+          sentEdits.set(entry.id, entry.text); upsert(entry);
+          requestAnimationFrame(() => nodes.get(entry.id)?.querySelector('textarea')?.focus());
+        });
+        const actions = element('div', 'msgActions'); actions.append(edit); node.append(actions);
+      }
       wrap.append(node);
       if (entry.refined) {
         const head = element('button', 'enhanced', `${icon('sparkle')}<span>Enhanced${entry.refinedBy ? ` by ${escapeHtml(entry.refinedBy)}` : ''}</span>${icon('chevron')}`);
@@ -506,7 +549,7 @@ function renderEntry(entry: Entry): HTMLElement {
       const node = element('section', 'thinking');
       const open = thinkingChoice.get(entry.id) ?? display.thinking;
       const head = element('button', 'thinkingHead', `${icon('sparkle')}<span>Thinking${entry.text ? '' : '…'}</span>${icon('chevron')}`);
-      const body = element('div', 'thinkingText markdown', entry.text ? renderMarkdown(entry.text) : 'Waiting for a reasoning summary…');
+      const body = element('div', 'thinkingText markdown', entry.text ? renderMarkdown(entry.text) : 'Waiting for reasoning…');
       body.dir = 'auto'; body.hidden = !open;
       head.setAttribute('aria-expanded', String(open));
       head.addEventListener('click', () => keepBottom(() => { body.hidden = !body.hidden; if (!body.hidden) enter(body); thinkingChoice.set(entry.id, !body.hidden); head.setAttribute('aria-expanded', String(!body.hidden)); }));

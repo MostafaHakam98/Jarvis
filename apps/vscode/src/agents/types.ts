@@ -24,7 +24,8 @@ export interface RunOptions { model?: string; provider?: string; effort?: Effort
 export type Mode = 'ask' | 'auto' | 'full' | 'plan';
 
 export interface Conversation { id: string; title: string; updatedAt: number }
-export interface HistoryMessage { role: 'user' | 'assistant'; text: string }
+/** id: the provider's id for a user prompt, when it has one: what `branch` needs to edit that prompt later. */
+export interface HistoryMessage { role: 'user' | 'assistant'; text: string; id?: string }
 export interface ImageInput { mimeType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'; base64: string }
 export interface UsageWindow { label: string; usedPercent: number; resetsAt?: number }
 /** Counts from the same provider report; inputTokens includes reads and writes. */
@@ -61,6 +62,13 @@ export type AgentEvent = (
   | { type: 'status'; text: string }
   | { type: 'usage'; usage: Usage }
   | { type: 'done'; summary?: string }
+  /** The provider's id for the prompt that started this turn, so the prompt can be edited and branched later. */
+  | { type: 'prompt'; id: string }
+  /**
+   * Work the agent left running in the background, as a full set (replace, do not merge). While it is not empty after a
+   * reply, the turn stays open: the agent continues by itself when that work finishes.
+   */
+  | { type: 'background'; tasks: { id: string; label: string }[] }
 ) & { workerId?: string };
 
 export interface TurnInput extends RunOptions { text: string; mode: Mode; cwd: string; conversationId?: string; images?: ImageInput[]; voice?: boolean }
@@ -87,6 +95,11 @@ export interface Agent {
   run(input: TurnInput, hooks: TurnHooks, signal: AbortSignal): Promise<void>;
   /** Never starts a second, concurrent run. The caller owns queue fallback and same-session continuation. */
   steer?(input: TurnInput): Promise<SteerResult>;
+  /**
+   * Copies the conversation up to, not including, the prompt with this id into a new conversation and returns its id;
+   * undefined when nothing came before that prompt. The original conversation is left as it was.
+   */
+  branch?(cwd: string, conversationId: string, promptId: string): Promise<string | undefined>;
   /** One tool-less reply that is not saved as a conversation. Used to enhance prompts. */
   complete(request: Completion, signal: AbortSignal): Promise<string>;
   dispose(): void;
