@@ -4,14 +4,15 @@ Updated 20 November 2026. This register replaces the superseded 0.9.x component 
 
 ## Baseline and current change
 
-Version 0.12.0 is the latest packaged and installed desktop and extension release. It adds durable queue recovery, calendar jobs with a durable Telegram/email outbox, and single-executor mission control. Its [verification record](jobs-missions.md) lists the automated, native-smoke and installation evidence; queue recovery keeps its own [record](recovery.md). Running windows were not restarted. The executor is staged on this laptop with its service disabled; no always-on server is deployed.
+Version 0.13.1 is the latest packaged and installed desktop and extension release. It adds the Catch-up handoff timeline, Mark done, a drag-and-drop Board and a cross-project Handoffs view, and fixes handoffs being lost in long or continued conversations. 0.13.0 added Catch-up (a toolbar-toggled review across followed projects) and Markdown task receipts, plus provider and speech memory fixes; its [verification record](catch-up.md) lists the automated, native-smoke and installation evidence. 0.12.0 added durable queue recovery, calendar jobs with a durable Telegram/email outbox, and single-executor mission control ([record](jobs-missions.md), [queue recovery](recovery.md)). Running windows were not restarted. The executor is staged on this laptop with its service disabled; no always-on server is deployed.
 
-Automated tests do not imply a real Telegram bot, SMTP account, server deployment, normal app reload or remote pipeline. No authoritative Git remote is configured in this checkout.
+Automated tests do not imply a real Telegram bot, SMTP account, server deployment, normal app reload or remote pipeline. The only Git remote is a private GitHub mirror of the feature branches.
 
 ## Open acceptance gates
 
 | Area | Evidence still required / next action |
 | --- | --- |
+| Catch-up | Three to five real reviews of your active projects (time to next action, unsupported claims, missed changes, noise); in VS Code, confirm a resume draft reaches another project's new window. |
 | Telegram voice policy | Mixed Arabic/English, Send/Cancel, duration limits and text responsiveness during first-use speech preparation. Former plan items **2.4/2.5** remain open. |
 | Voice replies/approvals | Real phone playback, text/voice policy behavior and spoken descriptions of approvals (former **3.2/3.4**). Buttons remain the phone approval mechanism; voice “yes/no” recognition is not enabled. |
 | Local notifications/reminders/media | Run [phone checks 26–29](telegram.md#local-notifications-reminders-attachments-and-formatting): delivery, local approval routing, reminder timing, photos/text and long formatted reports. |
@@ -26,8 +27,8 @@ Automated tests do not imply a real Telegram bot, SMTP account, server deploymen
 | Browser context | Real local dev server, element/error/screenshot attachment and reviewed send to a selected provider. Preview is an external isolated Chrome window. |
 | MCP | Authenticate a trusted test server and exercise a supported form with installed provider versions. Fake-process tests do not establish OAuth acceptance. |
 | Inline suggestions | Actual Claude model quality/latency and Tab/Escape behavior. Other completion providers and predictive cross-file editing are not implemented. |
-| Providers | The 0.12.0 VS Code native smoke received live Claude and Codex answers; authenticated Gemini model requests remain untested. Native Gemini history/import/steering and tool-free enhancement remain unsupported. |
-| Executor deployment | Select an always-on Linux host, checkout, provider logins and a dedicated bot. Prove job/mission/approval/delivery across restart and laptop-off operation. 0.12.0 is staged on this laptop with its service disabled and no token; no external server is deployed. |
+| Providers | The 0.13.1 VS Code and installed-desktop native smokes received live Claude and Codex answers; authenticated Gemini model requests remain untested. Native Gemini history/import/steering and tool-free enhancement remain unsupported. |
+| Executor deployment | Select an always-on Linux host, checkout, provider logins and a dedicated bot. Prove job/mission/approval/delivery across restart and laptop-off operation. 0.13.1 is staged on this laptop with its service disabled and no token; no external server is deployed. |
 | Recovery | Physical host kill/restart, native installed desktop/extension and real paired Telegram `/queue` checks. Follow [recovery acceptance](recovery.md). |
 | Accessibility | Actual assistive technology, keyboard use and reduced-motion/device checks beyond automated browser assertions. |
 | Remote CI/publication | Obtain the authoritative repository URL, run configured workflows and retain artifacts. Push requires the user's confirmation; protected branches and no-merge rules remain in force. |

@@ -1,11 +1,17 @@
+import { realpath } from 'node:fs/promises';
+import { join } from 'node:path';
 import { JarvisPanel } from './panel.js';
-import { ClientMessageSchema, WorkspaceClientSchema, type ClientMessage, type HostMessage, type ViewState, type WorkspaceHostMessage } from './protocol.js';
+import { CatchupRequestSchema, ClientMessageSchema, WorkspaceClientSchema, type CatchupRequest, type ClientMessage, type HostMessage, type ViewState, type WorkspaceHostMessage } from './protocol.js';
+import { CatchupService } from './catchup/service.js';
 import type { AgentId } from './agents/types.js';
 import type { Disposable, Memento, Platform, Settings } from './platform.js';
 import type { RemoteRequest } from './chat.js';
 import { ActionFailure } from '@jarvis/audio/errors';
 
 const STATE = 'jarvis.openChats';
+/** A reviewed context packet waiting for the project window it was opened for. */
+const RESUME = 'jarvis.catchup.resume';
+const RESUME_MS = 15 * 60_000;
 const MAX_CHATS = 8;
 const localSettings: Record<string, string> = {
   claudeModel: '', codexModel: '', geminiModel: '', geminiEffort: '', claudeEffort: '', codexEffort: '', codexProvider: '',
@@ -68,6 +74,9 @@ export class ChatWorkspace {
   private nextTitle = 0;
   private readonly subscription;
   private readonly watchers = new Set<(paneId: string, message: HostMessage) => void>();
+  private catchupService: CatchupService | undefined;
+  /** Set once Catch-up was opened in this window, so finished turns can mark an open review as stale. */
+  private catchupSeen = false;
 
   constructor(private readonly base: Platform, private readonly send: (message: WorkspaceHostMessage) => void,
     private readonly changed: (busy: boolean, recording: boolean) => void = () => {},
@@ -99,7 +108,10 @@ export class ChatWorkspace {
       if (!other) return true;
       this.activate(other.id); this.toast('That session is already open in another chat.'); return false;
     });
-    pane.panel.observe(message => { for (const watcher of this.watchers) watcher(pane.id, message); });
+    pane.panel.observe(message => {
+      for (const watcher of this.watchers) watcher(pane.id, message);
+      if (this.catchupSeen && message.type === 'entry' && message.entry.kind === 'done' && !this.disposed) this.send({ type: 'catchupStale' });
+    });
     return id;
   }
 
@@ -223,8 +235,9 @@ export class ChatWorkspace {
     const message = parsed.data;
     switch (message.type) {
       case 'away': case 'routines': this.current.receive(message); return;
+      case 'catchup': await this.catchup(message); return;
       case 'connections': await this.base.connections?.show(); return;
-      case 'workspaceReady': this.ready = true; this.lastLayout = ''; this.emit(); return;
+      case 'workspaceReady': this.ready = true; this.lastLayout = ''; this.emit(); void this.deliverResume(); return;
       case 'createChat':
         if (this.panes.size >= MAX_CHATS) { this.toast(`Open up to ${MAX_CHATS} chats. Close an idle chat first.`); return; }
         this.activate(this.create()); return;
@@ -244,6 +257,8 @@ export class ChatWorkspace {
       case 'pane': {
         const pane = this.panes.get(message.id);
         if (!pane) return;
+        const catchup = CatchupRequestSchema.safeParse(message.message);
+        if (catchup.success) return this.catchup(catchup.data, true);
         const parsed = ClientMessageSchema.safeParse(message.message);
         if (parsed.success && parsed.data.type === 'account') return this.changeAccount(pane, parsed.data);
         if (parsed.success && parsed.data.type === 'mcp') return this.changeMcp(pane, parsed.data);
@@ -296,6 +311,94 @@ export class ChatWorkspace {
     } catch (error) { this.toast(error instanceof Error ? error.message : 'Could not refresh accounts.'); }
     finally { this.accountPane = undefined; }
   }
+  // ---- Catch-up: one review across followed projects, owned by the workspace rather than any chat ----
+  private catchupFor() {
+    this.catchupService ??= new CatchupService({
+      storage: this.base.workStorage ?? this.base.storage, archiveRoot: join(this.base.storage, 'chats'), folder: this.base.folder,
+      canOpenOther: !!this.base.openProject,
+      live: () => { const panes = [...this.panes.values()]; return { waiting: panes.filter(pane => this.waiting(pane)).length, busy: panes.filter(pane => pane.panel?.busy).length }; },
+    });
+    return this.catchupService;
+  }
+  /**
+   * Catch-up lives in the workspace's own panel, beside the chats, so it never covers a chat and keeps its place
+   * between visits. A request from inside a chat (a receipt's Catch-up button) opens that panel.
+   */
+  async catchup(request: CatchupRequest, fromChat = false) {
+    const reply = (message: WorkspaceHostMessage) => { if (!this.disposed) this.send(message); };
+    if (fromChat && request.action === 'open') reply({ type: 'catchupPanel', open: true });
+    const service = this.catchupFor();
+    const snapshot = request.snapshot && request.snapshot !== 'onboarding' ? request.snapshot : '';
+    const need = <T>(value: T | undefined, what: string): T => { if (value === undefined || value === '') throw new ActionFailure(`Catch-up needs ${what}.`); return value; };
+    this.catchupSeen = true;
+    try {
+      switch (request.action) {
+        case 'open': case 'refresh':
+          reply({ type: 'catchupBusy', text: 'Checking the projects you follow…' });
+          reply({ type: 'catchup', snapshot: await (request.action === 'open' ? service.open() : service.refresh()) }); return;
+        case 'follow': reply({ type: 'catchupBusy', text: 'Following and taking a first look…' }); reply({ type: 'catchup', snapshot: await service.follow(need(request.paths, 'folders')) }); return;
+        case 'followCurrent': reply({ type: 'catchup', snapshot: await service.follow([need(this.base.folder?.path, 'an open folder')]) }); return;
+        case 'followPick': {
+          const path = await this.base.chooseFolder?.();
+          if (!path) { if (!this.base.chooseFolder) this.toast('This host cannot pick folders. Open the folder, then follow it.'); return; }
+          reply({ type: 'catchupBusy', text: 'Taking a first look…' });
+          reply({ type: 'catchup', snapshot: await service.follow([path]) }); return;
+        }
+        case 'unfollow': reply({ type: 'catchup', snapshot: await service.unfollow(need(request.project, 'a project')) }); return;
+        case 'move': reply({ type: 'catchup', snapshot: await service.move(need(snapshot, 'a review'), need(request.project, 'a project'), request.direction ?? 'up') }); return;
+        case 'edit': reply({ type: 'catchup', snapshot: await service.edit(need(snapshot, 'a review'), need(request.project, 'a project'),
+          { ...(request.purpose !== undefined ? { purpose: request.purpose } : {}), ...(request.name !== undefined ? { name: request.name } : {}) }) }); return;
+        case 'acknowledge': case 'baseline': {
+          const result = request.action === 'baseline' ? await service.baseline(need(snapshot, 'a review')) : await service.acknowledge(need(snapshot, 'a review'), need(request.projects, 'projects'));
+          reply({ type: 'catchup', snapshot: result.snapshot, acknowledged: result.acknowledged, kept: result.kept }); return;
+        }
+        case 'finish': await service.finish(need(snapshot, 'a review'), request.projects ?? []); return;
+        case 'park': reply({ type: 'catchup', snapshot: await service.park(need(snapshot, 'a review'), need(request.project, 'a project'), request.until ?? 'manual') }); return;
+        case 'unpark': reply({ type: 'catchup', snapshot: await service.unpark(need(snapshot, 'a review'), need(request.project, 'a project')) }); return;
+        case 'pin': case 'unpin': reply({ type: 'catchup', snapshot: await service.pin(need(snapshot, 'a review'), need(request.project, 'a project'), request.action === 'pin') }); return;
+        case 'packet': reply({ type: 'catchupPacket', packet: await service.packet(need(snapshot, 'a review'), need(request.project, 'a project'), request.receipt) }); return;
+        case 'done': case 'undone': reply({ type: 'catchup', snapshot: await service.done(need(snapshot, 'a review'), need(request.keys, 'actions'), request.action === 'undone') }); return;
+        case 'orderActions': reply({ type: 'catchup', snapshot: await service.orderActions(need(snapshot, 'a review'), need(request.keys, 'actions')) }); return;
+        case 'place': reply({ type: 'catchup', snapshot: await service.place(need(snapshot, 'a review'), need(request.project, 'a project'), request.before) }); return;
+        case 'clear': { const result = await service.clear(need(snapshot, 'a review'), need(request.project, 'a project'));
+          reply({ type: 'catchup', snapshot: result.snapshot, acknowledged: result.acknowledged, kept: result.kept }); return; }
+        case 'resume': return await this.resume(service, need(snapshot, 'a review'), need(request.project, 'a project'), request.target ?? 'new', need(request.text, 'the reviewed context'));
+      }
+    } catch (error) { reply({ type: 'catchupFailed', text: error instanceof Error ? error.message : String(error) }); }
+  }
+  /**
+   * Resuming opens context and never starts work: the reviewed packet becomes a draft in the composer, and the
+   * user sends it (with the chat's own permission mode) when ready.
+   */
+  private async resume(service: CatchupService, snapshot: string, project: string, target: 'new' | 'last' | 'folder', text: string) {
+    const packet = await service.packet(snapshot, project);
+    if (target === 'folder' || !packet.current) {
+      const path = await service.projectPath(project);
+      if (!path || !this.base.openProject) throw new ActionFailure('This host cannot open another project. The context packet was copied instead.');
+      await this.base.globalState.update(RESUME, { path, text, at: Date.now() });
+      await this.base.copy(text).catch(() => {});
+      this.toast(`Opening ${packet.name}. The context packet waits in its Jarvis composer and is on your clipboard.`);
+      await this.base.openProject(path);
+      return;
+    }
+    if (this.panes.size >= MAX_CHATS) throw new ActionFailure(`Open up to ${MAX_CHATS} chats. Close an idle chat, then resume.`);
+    const id = this.create(undefined, `Resume ${packet.name}`);
+    const pane = this.panes.get(id)!;
+    if (target === 'last' && packet.archiveId) pane.receive({ type: 'openHistory', id: packet.archiveId });
+    this.activate(id);
+    this.publish(pane, { type: 'transcript', text, send: false });
+  }
+  /** A packet opened for this folder from another window waits here, once, for a short time. */
+  private async deliverResume() {
+    const pending = this.base.globalState.get<{ path?: string; text?: string; at?: number }>(RESUME);
+    if (!pending?.path || typeof pending.text !== 'string' || !this.base.folder) return;
+    if (!pending.at || Date.now() - pending.at > RESUME_MS) { await this.base.globalState.update(RESUME, undefined); return; }
+    const here = await realpath(this.base.folder.path).catch(() => this.base.folder!.path);
+    if (here !== pending.path) return;
+    await this.base.globalState.update(RESUME, undefined);
+    this.publish(this.current, { type: 'transcript', text: pending.text.slice(0, 8000), send: false });
+  }
+
   toggleVoice() { void this.handle({ type: 'mic' }); }
   attach(kind: 'selection' | 'file') { void this.handle({ type: 'attach', kind }); }
   newConversation() { void this.receive({ type: 'createChat' }); }

@@ -1,4 +1,5 @@
 import { createInterface } from 'node:readline';
+import type { Interface } from 'node:readline';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { ActionFailure } from '@jarvis/audio/errors';
 type Json = Record<string, any>;
@@ -13,10 +14,12 @@ export class CodexRpc {
   private stderr = '';
   private readonly pending = new Map<number, { resolve(value: Json): void; reject(error: Error): void; cleanup(): void }>();
   private readonly listeners = new Set<Listener>();
+  private readonly lines: Interface;
   handler: ((method: string, params: Json) => Promise<unknown>) | undefined;
   constructor(private readonly child: ChildProcessWithoutNullStreams, private readonly friendly: (message: string) => string,
     private readonly timeoutMs = 30_000) {
-    createInterface({ input: child.stdout }).on('line', line => this.receive(line));
+    this.lines = createInterface({ input: child.stdout });
+    this.lines.on('line', line => this.receive(line));
     child.stderr.on('data', (chunk: Buffer) => { this.stderr = (this.stderr + chunk.toString()).slice(-4000); });
     child.on('exit', code => this.close(new ActionFailure(this.friendly(`Codex stopped unexpectedly (exit ${code ?? 'signal'}).\n${this.stderr}`))));
     child.on('error', error => this.close(new ActionFailure(this.friendly(error.message))));
@@ -44,7 +47,7 @@ export class CodexRpc {
     for (const request of this.pending.values()) { request.cleanup(); request.reject(error); }
     this.pending.clear();
     for (const listener of this.listeners) listener('$exit', { message: error.message });
-    this.listeners.clear(); this.child.kill();
+    this.listeners.clear(); this.handler = undefined; this.lines.close(); this.child.kill();
   }
   dispose() { this.close(new ActionFailure('This chat is closed.')); }
   private write(message: unknown) {

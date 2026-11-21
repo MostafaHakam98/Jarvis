@@ -8,6 +8,41 @@ import { loginLink } from './auth.js';
 import { UsageLimitReached, type AgentEvent, type Ask, type TurnHooks } from './types.js';
 
 type Json = Record<string, any>;
+
+test('catalog refreshes release their discovery sessions without keeping a worker alive', async () => {
+  let live = 0;
+  const agent = new GeminiAgent(() => process.execPath, () => '', () => {
+    const f = fixture(); live++;
+    f.child.kill = () => { live--; f.child.emit('exit', 0); return true; };
+    return f.child;
+  });
+  // Discovery uses native account readiness; the fixture has no account file.
+  agent.connection = async () => ({ label: 'fixture' });
+  try {
+    for (let i = 0; i < 30; i++) {
+      await agent.catalog('/fixture');
+      assert.equal(live, 0, 'catalog session must be released after discovery');
+    }
+  } finally { agent.dispose(); }
+});
+
+test('Gemini releases previous conversations across all permission modes', async () => {
+  let live = 0; let launched = 0;
+  const agent = new GeminiAgent(() => process.execPath, () => '', () => {
+    const f = fixture({ plan: true }); live++; launched++;
+    f.child.kill = () => { live--; f.child.emit('exit', 0); return true; };
+    return f.child;
+  });
+  const hooks: TurnHooks = { emit() {}, ask: async () => ({ kind: 'permission', decision: 'deny' }) };
+  try {
+    for (const mode of ['ask', 'auto', 'full', 'plan'] as const) for (let i = 0; i < 10; i++) {
+      await agent.run({ text: 'fixture', cwd: '/fixture', mode }, hooks, new AbortController().signal);
+      assert.equal(live, 1);
+    }
+    assert.equal(launched, 40);
+  } finally { agent.dispose(); }
+  assert.equal(live, 0);
+});
 function fixture(options: { plan?: boolean; hang?: boolean; replay?: boolean; permission?: boolean; modes?: string[]; modeError?: Json; silent?: boolean } = {}) {
   const child = new EventEmitter() as ChildProcessWithoutNullStreams;
   const stdout = new PassThrough(); const stderr = new PassThrough(); const received: Json[] = [];

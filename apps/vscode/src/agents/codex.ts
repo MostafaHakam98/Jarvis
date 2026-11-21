@@ -73,9 +73,13 @@ export function codexItemEvent(phase: 'started' | 'completed', item: Json, cwd: 
   switch (item.type) {
     case 'agentMessage':
       return phase === 'completed' && String(item.text ?? '').trim() ? { type: 'textDone', id: item.id, text: item.text } : undefined;
-    case 'reasoning':
-      return phase === 'started' ? { type: 'thinking', id: `${item.id}:thinking`, delta: '' }
-        : { type: 'thinkingDone', id: `${item.id}:thinking`, text: (item.summary ?? []).filter((part: unknown) => typeof part === 'string').join('\n\n') };
+    case 'reasoning': {
+      if (phase === 'started') return { type: 'thinking', id: `${item.id}:thinking`, delta: '' };
+      // content: the model's own reasoning text, when it shares it (open-weight models); summary: the readable summary.
+      const parts = (value: unknown) => (Array.isArray(value) ? value : []).filter((part): part is string => typeof part === 'string' && !!part.trim()).join('\n\n');
+      const summary = parts(item.summary), raw = parts(item.content);
+      return { type: 'thinkingDone', id: `${item.id}:thinking`, text: summary && raw ? `${summary}\n\n**Full reasoning**\n\n${raw}` : raw || summary };
+    }
     case 'commandExecution': {
       const actions: Json[] = item.commandActions ?? [];
       const single = actions.length === 1 ? actions[0]! : undefined;
@@ -113,6 +117,7 @@ export class CodexAgent implements Agent {
   private server: CodexServer | undefined;
   private starting: Promise<CodexServer> | undefined;
   private disposed = false;
+  private readonly lifetime = new AbortController();
   private steerTurn: ((input: TurnInput) => Promise<SteerResult>) | undefined;
   async steer(input: TurnInput): Promise<SteerResult> { return this.steerTurn?.(input) ?? 'idle'; }
   private readonly selections = new Map<string, string>();
@@ -238,6 +243,16 @@ export class CodexAgent implements Agent {
 
   /** An ephemeral, read-only thread with low reasoning effort: fast, and never listed with your conversations. */
   async complete(request: Completion, signal: AbortSignal): Promise<string> {
+    if (this.disposed) throw new ActionFailure('This chat is closed.');
+    signal = AbortSignal.any([signal, this.lifetime.signal]);
+    signal.throwIfAborted();
+    // Ephemeral threads still live in app-server memory. Closing their own server also
+    // works with CLI versions that cannot unload them, without disturbing the chat.
+    const temporary = new CodexAgent(this.executable, this.model, this.launch, this.cwd);
+    try { return await temporary.completeRequest(request, signal); }
+    finally { temporary.dispose(); }
+  }
+  private async completeRequest(request: Completion, signal: AbortSignal): Promise<string> {
     const server = await this.connect(signal);
     signal.throwIfAborted();
     const opened = await server.request<Json>('thread/start', { cwd: request.cwd, approvalPolicy: 'never', sandbox: 'read-only', ephemeral: true, developerInstructions: request.instructions, ...(request.model ? { model: request.model } : {}), ...(request.provider ? { modelProvider: request.provider } : {}) }, { signal });
@@ -275,15 +290,15 @@ export class CodexAgent implements Agent {
   }
 
   async run(input: TurnInput, hooks: TurnHooks, signal: AbortSignal): Promise<void> {
-    const server = await this.connect(signal);
-    signal.throwIfAborted();
     const policy = policies[input.mode];
     let threadId = input.conversationId;
     const configured = input.model ?? this.model();
     const selection = JSON.stringify([configured, input.provider ?? '', input.subagents ?? 'auto']);
-    if (threadId && this.loaded.has(threadId) && this.selections.get(threadId) !== selection) {
-      await server.request('thread/unload', { threadId }, { signal }); this.loaded.delete(threadId);
-    }
+    // One live conversation per adapter. Other sessions are persisted by the CLI and
+    // resumed when selected again; keeping them loaded retains their entire context.
+    if (this.loaded.size && (!threadId || !this.loaded.has(threadId) || this.selections.get(threadId) !== selection)) this.resetConnection();
+    const server = await this.connect(signal);
+    signal.throwIfAborted();
     const options = { ...(configured ? { model: configured } : {}), ...(input.provider ? { modelProvider: input.provider } : {}),
       ...(input.subagents ? { config: { 'features.multi_agent': input.subagents !== 'off' } } : {}) };
     if (!threadId || !this.loaded.has(threadId)) {
@@ -347,6 +362,9 @@ export class CodexAgent implements Agent {
         }
         if (method === 'turn/started') { if (!workerId) turnId = params.turn?.id; }
         else if (method === 'item/agentMessage/delta') emit({ type: 'text', id: params.itemId, delta: params.delta });
+        // Reasoning as it is written; the completed item then replaces it with the full text.
+        else if ((method === 'item/reasoning/summaryTextDelta' || method === 'item/reasoning/textDelta') && params.delta) emit({ type: 'thinking', id: `${params.itemId}:thinking`, delta: String(params.delta) });
+        else if (method === 'item/reasoning/summaryPartAdded' && Number(params.summaryIndex) > 0) emit({ type: 'thinking', id: `${params.itemId}:thinking`, delta: '\n\n' });
         else if (method === 'item/started' || method === 'item/completed') {
           if (params.item?.type === 'fileChange') fileChanges.set(params.item.id, params.item);
           const event = codexItemEvent(method === 'item/started' ? 'started' : 'completed', params.item ?? {}, input.cwd);
@@ -404,6 +422,8 @@ export class CodexAgent implements Agent {
     try {
       const response = await server.request<Json>('turn/start', {
         threadId, cwd: input.cwd, ...(input.effort ? { effort: input.effort } : {}), approvalPolicy: policy.approvalPolicy, sandboxPolicy: policy.sandboxPolicy, ...(model ? { model } : {}),
+        // Without a requested summary, reasoning items arrive empty. auto: the most detailed summary the model supports.
+        summary: 'auto',
         input: userInput(input),
       }, { signal });
       turnId ??= response.turn?.id;
@@ -418,5 +438,5 @@ export class CodexAgent implements Agent {
       signal.removeEventListener('abort', interrupt);
     }
   }
-  dispose() { this.disposed = true; this.server?.dispose(); this.server = undefined; }
+  dispose() { this.disposed = true; this.lifetime.abort(); this.resetConnection(); }
 }

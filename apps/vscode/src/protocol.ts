@@ -42,6 +42,36 @@ export type HostMessage =
   | { type: 'history'; items: { id: string; title: string; agent: AgentId; updatedAt: number; source: string; messages: number }[] }
   | DesktopHostMessage;
 
+/** Catch-up results for the workspace's Catch-up panel. busy: collection started, so the panel can show progress at once. */
+export type CatchupHostMessage =
+  | { type: 'catchup'; snapshot: import('./catchup/types.js').CatchupSnapshot; acknowledged?: string[]; kept?: string[] }
+  | { type: 'catchupBusy'; text: string }
+  | { type: 'catchupPacket'; packet: import('./catchup/service.js').Packet }
+  | { type: 'catchupFailed'; text: string }
+  /** A chat finished while the review was open: offer a refresh, never reorder the cards being read. */
+  | { type: 'catchupStale' }
+  /** Show the panel: Catch-up was asked for from inside a chat (a task receipt's Catch-up button). */
+  | { type: 'catchupPanel'; open: boolean };
+/**
+ * Requests from the Catch-up sheet. The workspace (not a chat) owns Catch-up, because it spans projects. Every id is
+ * checked again against the ledger and the snapshot it names.
+ */
+const catchupId = z.string().uuid();
+export const CatchupRequestSchema = z.object({
+  type: z.literal('catchup'),
+  action: z.enum(['open', 'refresh', 'follow', 'followCurrent', 'followPick', 'unfollow', 'move', 'edit', 'acknowledge', 'baseline', 'finish',
+    'park', 'unpark', 'pin', 'unpin', 'packet', 'resume', 'done', 'undone', 'orderActions', 'place', 'clear']),
+  snapshot: z.union([catchupId, z.literal('onboarding')]).optional(), project: catchupId.optional(), projects: z.array(catchupId).max(100).optional(),
+  paths: z.array(z.string().min(1).max(4000)).max(40).optional(),
+  purpose: z.string().max(600).optional(), name: z.string().max(120).optional(), direction: z.enum(['up', 'down']).optional(),
+  until: z.enum(['tomorrow', 'week', 'change', 'manual']).optional(),
+  /** resume: where the reviewed packet goes. new: a new chat here. last: the project's last Jarvis chat. folder: open the project. */
+  target: z.enum(['new', 'last', 'folder']).optional(), text: z.string().max(8000).optional(),
+  /** done/undone/orderActions: receipt action keys. place: drop before this project (last when absent). packet: an older receipt to resume from. */
+  keys: z.array(z.string().regex(/^[a-f0-9]{32}:(?:next|open)$/)).max(200).optional(), before: catchupId.optional(), receipt: z.string().regex(/^[a-f0-9]{32}$/).optional(),
+});
+export type CatchupRequest = z.infer<typeof CatchupRequestSchema>;
+
 /** A setting as the desktop app's settings sheet shows it. VS Code has its own settings editor. */
 export interface SettingField {
   key: string; title: string; description: string; type: 'string' | 'number' | 'boolean';
@@ -149,6 +179,8 @@ export const ClientMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('editQueued'), id: z.string().max(40) }),
   z.object({ type: z.literal('saveQueued'), id: z.string().max(40), text: z.string().max(100_000) }),
   z.object({ type: z.literal('cancelQueued'), id: z.string().max(40) }),
+  /** Edit a sent prompt: the chat goes back to just before it and sends the new text in its place. */
+  z.object({ type: z.literal('editSent'), id: z.string().max(40), text: z.string().max(100_000) }),
   z.object({ type: z.literal('resumeQueue') }),
   z.object({ type: z.literal('allowRetry'), id: z.string().max(40), confirmed: z.literal(true), reviewKey: z.string().regex(/^[a-f0-9]{64}$/) }),
   z.object({ type: z.literal('answer'), id: z.string().max(40), answer: AnswerSchema }),
@@ -194,6 +226,7 @@ export type ClientMessage = z.infer<typeof ClientMessageSchema>;
 export const WorkspaceClientSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('away'), action: z.enum(['status', 'start', 'stop', 'summary']), reviewed: z.boolean().optional() }),
   z.object({ type: z.literal('routines'), action: z.literal('status') }),
+  CatchupRequestSchema,
   z.object({ type: z.literal('connections') }),
   z.object({ type: z.literal('workspaceReady') }),
   z.object({ type: z.literal('createChat') }),
@@ -209,6 +242,7 @@ export type WorkspaceHostMessage =
   | { type: 'workspace'; chats: OpenChat[]; active: string; split: boolean }
   | { type: 'pane'; id: string; message: HostMessage }
   | { type: 'workspaceToast'; text: string }
+  | CatchupHostMessage
   /** Desktop only: the phone remote's state, for the indicator in the workspace bar and any open settings sheet. */
   | { type: 'remoteStatus'; remote: RemoteSheet };
 

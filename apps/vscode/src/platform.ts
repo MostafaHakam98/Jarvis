@@ -63,6 +63,10 @@ export interface Platform {
   onHidden(listener: () => void): Disposable;
   copy(text: string): Promise<void>;
   openExternal?(url: string): Promise<void>;
+  /** Asks for one folder, for Catch-up to follow. Undefined when cancelled. */
+  chooseFolder?(): Promise<string | undefined>;
+  /** Opens another project folder (VS Code: a new window; desktop: switches folder after checking for work). */
+  openProject?(path: string): Promise<void>;
   /** Shows a local file or folder an agent linked to, in the way that suits the host. Never runs it. */
   openFile?(target: LocalTarget): Promise<void>;
   pick<T>(options: PickOptions<T>): Promise<PickItem<T> | undefined>;

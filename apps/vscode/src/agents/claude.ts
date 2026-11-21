@@ -6,6 +6,7 @@ import { relative, isAbsolute } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { homedir } from 'node:os';
+import { randomUUID } from 'node:crypto';
 import type { CanUseTool, Options, PermissionMode, ModelInfo, SlashCommand, SDKMessage, SessionMessage, SDKSessionInfo, SDKUserMessage, SDKControlGetUsageResponse } from '@anthropic-ai/claude-agent-sdk';
 import { ActionFailure } from '@jarvis/audio/errors';
 import { clip, LIMIT_TEXT, tidyCommand, UsageLimitReached, type Agent, type Completion, type Connection, type Conversation, type HistoryMessage, type Mode, type Question, type TurnHooks, type TurnInput } from './types.js';
@@ -26,7 +27,13 @@ export interface ClaudeSdk {
   };
   listSessions(options: { dir: string; limit?: number }): Promise<SDKSessionInfo[]>;
   getSessionMessages(id: string, options: { dir: string }): Promise<SessionMessage[]>;
+  forkSession?(id: string, options: { dir: string; upToMessageId?: string }): Promise<{ sessionId: string }>;
 }
+/**
+ * How long the turn stays open after the CLI's background work ends while the CLI stays idle. The CLI normally starts a
+ * turn about the finished work at once; without one, the turn ends after this.
+ */
+export const BACKGROUND_SETTLE_MS = 3000;
 // Full access approves everything else in canUseTool, so questions and plan reviews still reach the user.
 const modes: Record<Mode, PermissionMode> = { ask: 'default', auto: 'acceptEdits', full: 'acceptEdits', plan: 'plan' };
 
@@ -98,6 +105,11 @@ export class ClaudeAgent implements Agent {
   readonly id = 'claude' as const;
   readonly label = 'Claude';
   private forwardSubagentText = true;
+  /**
+   * Asks for Claude's summarized thinking. Headless Claude Code otherwise omits it: thinking blocks arrive with empty
+   * text, so nothing could be shown. The full chain of thought is not available from the API, only this summary.
+   */
+  private summarizedThinking = true;
   /**
    * answered: the turn's result arrived, but the CLI has not reported it idle, because background work is pending.
    * end: ends the turn without waiting for that work.
@@ -189,9 +201,20 @@ export class ClaudeAgent implements Agent {
   async history(cwd: string, conversationId: string): Promise<HistoryMessage[]> {
     const messages = await (await this.sdk()).getSessionMessages(conversationId, { dir: cwd });
     return messages.filter(item => !item.parent_tool_use_id && (item.type === 'user' || item.type === 'assistant'))
-      .map(item => ({ role: item.type as 'user' | 'assistant', text: messageText(item.message).trim() }))
+      .map(item => ({ role: item.type as 'user' | 'assistant', text: messageText(item.message).trim(), ...(item.type === 'user' && item.uuid ? { id: item.uuid } : {}) }))
       // Skip tool results, command wrappers and system reminders that are not part of what people wrote or read.
       .filter(item => item.text && !/^<(command-|local-command|system-reminder|ide_)/.test(item.text));
+  }
+
+  /** A fork that ends just before the prompt: the original session stays as it was, so the earlier branch is kept. */
+  async branch(cwd: string, conversationId: string, promptId: string): Promise<string | undefined> {
+    const sdk = await this.sdk();
+    if (!sdk.forkSession) throw new ActionFailure('Update Claude Code and the Agent SDK to edit earlier prompts.');
+    const messages = await sdk.getSessionMessages(conversationId, { dir: cwd });
+    const index = messages.findIndex(message => message.uuid === promptId);
+    if (index < 0) throw new ActionFailure('That prompt is not in the saved Claude conversation.');
+    if (index === 0) return undefined;
+    return (await sdk.forkSession(conversationId, { dir: cwd, upToMessageId: messages[index - 1]!.uuid })).sessionId;
   }
 
   async complete(request: Completion, signal: AbortSignal): Promise<string> {
@@ -251,6 +274,7 @@ export class ClaudeAgent implements Agent {
     delete env.CLAUDECODE;
     let stderr = '';
     const streamed = new Set<string>();
+    /** Thinking blocks that streamed some text; a block streamed empty still gets its final text. */
     const thinking = new Set<string>();
     const currentMessages = new Map<string, string>();
     const workers = new Map<string, Extract<AgentEvent, { type: 'worker' }>>();
@@ -272,12 +296,41 @@ export class ClaudeAgent implements Agent {
      * long after the reply. Anything it sends after that is read and dropped until it exits or the next query closes it.
      */
     let over = false;
+    /**
+     * Background shells and monitors do not hold the CLI's result back: it reports idle while they run, then starts a
+     * turn of its own when one finishes. live: that work. waiting: the reply is complete and the turn stays open for it.
+     */
+    let live: { id: string; label: string }[] = [];
+    let waiting = false;
+    /** The first reply's done badge, held back while the turn waits for background work. */
+    let doneHeld = false;
+    let resumed = false;
+    let settleTimer: ReturnType<typeof setTimeout> | undefined;
+    const startedAt = Date.now();
     let resolveTurn!: () => void; let rejectTurn!: (error: unknown) => void;
     const turn = new Promise<void>((resolve, reject) => { resolveTurn = resolve; rejectTurn = reject; });
-    const finish = () => { if (!over) { over = true; resolveTurn(); } };
-    const fail = (error: unknown) => { if (!over) { over = true; rejectTurn(error); } };
+    const finish = () => { if (!over) { over = true; clearTimeout(settleTimer); resolveTurn(); } };
+    const fail = (error: unknown) => { if (!over) { over = true; clearTimeout(settleTimer); rejectTurn(error); } };
+    // The CLI's input stays open until the turn is over, so a turn it starts after background work can still ask for permission.
+    const turnOver = turn.then(() => {}, () => {});
     let ended!: () => void;
     const control: NonNullable<ClaudeAgent['active']> = { ended: new Promise(resolve => { ended = resolve; }), end: finish };
+    /** Ends the turn once the reply is complete, the CLI is idle and no background work is left. */
+    const settle = () => {
+      if (!finished || state === 'running' || state === 'requires_action') return;
+      if (live.length) {
+        control.answered = true; clearTimeout(settleTimer); settleTimer = undefined;
+        waiting = true; hooks.emit({ type: 'background', tasks: live });
+        return;
+      }
+      if (!waiting) { finish(); return; }
+      settleTimer ??= setTimeout(() => {
+        if (state === 'running' || state === 'requires_action' || live.length) return;
+        hooks.emit({ type: 'background', tasks: [] });
+        if (doneHeld) hooks.emit({ type: 'done', summary: elapsed(Date.now() - startedAt) });
+        finish();
+      }, BACKGROUND_SETTLE_MS);
+    };
 
     const canUseTool: CanUseTool = async (tool, toolInput, options) => {
       const asking = AbortSignal.any([signal, options.signal]);
@@ -302,16 +355,21 @@ export class ClaudeAgent implements Agent {
     try {
       const model = input.model ?? this.model();
       const textPrompt = (input.voice ? VOICE_PREFIX : '') + input.text;
+      // Jarvis chooses the prompt's id, so the prompt can be found in the session later to edit it.
+      const promptId = randomUUID();
       async function* multimodal(): AsyncIterable<SDKUserMessage> {
-        yield { type: 'user', parent_tool_use_id: null, message: { role: 'user', content: [
+        yield { type: 'user', uuid: promptId, parent_tool_use_id: null, message: { role: 'user', content: [
           { type: 'text', text: textPrompt }, ...(input.images ?? []).map(image => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: image.mimeType, data: image.base64 } })),
         ] } };
+        await turnOver;
       }
+      let prompted = false;
       // Streaming input enables SDK control requests, including interrupt(), for text and images alike.
       const query = sdk.query({ prompt: multimodal(), options: {
         cwd: input.cwd, pathToClaudeCodeExecutable: executable, env, abortController, canUseTool,
         permissionMode: modes[input.mode], includePartialMessages: true, settingSources: ['user', 'project', 'local'],
         ...(this.forwardSubagentText ? { forwardSubagentText: true } : {}),
+        ...(this.summarizedThinking ? { extraArgs: { 'thinking-display': 'summarized' } } : {}),
         ...(input.subagents === 'off' ? { disallowedTools: ['Agent', 'Task'] } : {}),
         stderr: data => { stderr = (stderr + data).slice(-4000); },
         ...(model ? { model } : {}),
@@ -345,13 +403,26 @@ export class ClaudeAgent implements Agent {
             break;
           }
           case 'system':
-            if (message.subtype === 'init') { hooks.emit({ type: 'session', id: message.session_id }); void refreshUsage(); }
+            if (message.subtype === 'init') {
+              hooks.emit({ type: 'session', id: message.session_id });
+              if (!prompted) { prompted = true; hooks.emit({ type: 'prompt', id: promptId }); }
+              void refreshUsage();
+            }
             else if (message.subtype === 'session_state_changed') {
               state = message.state;
-              // A result followed by idle: the CLI has nothing more to do for this turn.
-              if (state === 'idle' && finished) finish();
-              // Running again after the result: a background task finished and the CLI continues the turn.
-              else if (state !== 'idle') control.answered = false;
+              if (state !== 'idle') {
+                // Running again after the result: a background task finished and the CLI continues the turn.
+                control.answered = false;
+                if (waiting) { waiting = false; resumed = true; clearTimeout(settleTimer); settleTimer = undefined; hooks.emit({ type: 'background', tasks: [] }); }
+              }
+              // A result followed by idle: the turn is over, unless background work is still running.
+              settle();
+            }
+            else if (message.subtype === 'background_tasks_changed') {
+              const next = message.tasks.filter(task => !task.ambient).map(task => ({ id: task.task_id, label: clip(task.description || task.subagent_type || task.task_type, 120) }));
+              const changed = JSON.stringify(next) !== JSON.stringify(live);
+              live = next;
+              if (changed || !live.length) settle();
             }
             else if (message.subtype === 'task_started' && message.tool_use_id && (message.task_type === 'local_agent' || message.subagent_type || workers.has(message.tool_use_id))) {
               tasks.set(message.task_id, message.tool_use_id);
@@ -373,8 +444,7 @@ export class ClaudeAgent implements Agent {
               emit({ type: 'thinking', id: `${currentMessage}:${event.index}:thinking`, delta: '' });
             } else if (event.type === 'content_block_delta' && event.delta.type === 'thinking_delta') {
               const id = `${currentMessage}:${event.index}:thinking`;
-              thinking.add(id);
-              emit({ type: 'thinking', id, delta: event.delta.thinking });
+              if (event.delta.thinking) { thinking.add(id); emit({ type: 'thinking', id, delta: event.delta.thinking }); }
             }
             else if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
               streamed.add(currentMessage);
@@ -423,9 +493,12 @@ export class ClaudeAgent implements Agent {
             if (control.interruption && await control.interruption) { finish(); break; }
             if (message.subtype !== 'success') throw claudeFailure(message.errors?.join('\n') || message.subtype, limited);
             if (message.is_error) throw claudeFailure(message.result, limited);
-            hooks.emit({ type: 'done', summary: elapsed(message.duration_ms) });
+            // With background work running, the CLI continues by itself later: the done badge waits for that.
+            doneHeld = live.length > 0;
+            if (!doneHeld) hooks.emit({ type: 'done', summary: elapsed(resumed ? Date.now() - startedAt : message.duration_ms) });
             // The SDK's own rule for the end of a run: no session state yet, or already idle. Otherwise wait for idle.
-            if (state === undefined || state === 'idle') finish(); else control.answered = true;
+            control.answered = true;
+            settle();
             break;
         }
       };
@@ -449,6 +522,11 @@ export class ClaudeAgent implements Agent {
       if (!started && this.forwardSubagentText && /(?:unknown|unrecognized|unexpected) (?:option|argument).*forward-subagent-text/i.test(detail)) {
         this.forwardSubagentText = false;
         hooks.emit({ type: 'status', text: 'This Claude version reports subagent status/results only. Continuing…' });
+        return await this.run(input, hooks, signal);
+      }
+      if (!started && this.summarizedThinking && /(?:unknown|unrecognized|unexpected) (?:option|argument).*thinking-display/i.test(detail)) {
+        this.summarizedThinking = false;
+        hooks.emit({ type: 'status', text: 'This Claude version cannot share its reasoning. Continuing…' });
         return await this.run(input, hooks, signal);
       }
       throw claudeFailure(detail, limited);

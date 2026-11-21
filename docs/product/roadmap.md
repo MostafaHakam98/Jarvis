@@ -32,6 +32,8 @@ Still required: real provider runs on a disposable repository, measured token co
 
 **Next implementation recommendation:** item 3, starting with manual memory save/search/delete and the reviewable continuity capsule that missions already produce.
 
+**Catch-up (slices 1 to 3) implemented after 0.12.0:** see the [Catch-up guide](../guides/catch-up.md). An evidence-backed review across followed projects with explicit seen state, parking, a purpose note and a reviewed resume draft; task receipts render as cards. Model summaries, digests and phone review remain proposals in the [Catch-up plan](catch-up.md). This does not reprioritize the numbered roadmap.
+
 ## 3: Personal memory vault and portable context packs
 
 Store approved facts and decisions with source, owner, workspace/domain, confidence, expiry, last verification and deletion controls. Begin with manual save/search/edit/delete and a reviewable continuity capsule. Retrieve under a context budget and expose every included memory. Keep personal and employer/project data isolated.

@@ -47,7 +47,8 @@ export class LocalSpeech {
   /** Starts the worker in the background when everything is already downloaded, so the first recording is quick. */
   async warm(): Promise<void> {
     if (this.child || this.starting) return;
-    if (!await this.installed()) return;
+    const generation = this.generation;
+    if (!await this.installed() || generation !== this.generation) return;
     await this.prepare(new AbortController().signal).catch(() => { /* The next recording reports problems. */ });
   }
   async prepare(signal: AbortSignal): Promise<void> {
@@ -75,21 +76,23 @@ export class LocalSpeech {
       });
       this.startingChild = child;
       let ready = false; let detail = '';
+      const lines = createInterface({ input: child.stdout });
       const fail = (error: Error) => {
+        clearTimeout(timer); signal.removeEventListener('abort', abort); lines.close(); child.kill();
         const current = this.child === child;
         if (current) { this.child = undefined; this.loadedModel = undefined; }
         if (this.startingChild === child) this.startingChild = undefined;
         if (!ready) reject(error);
         if (current) { this.pending?.reject(error); this.pending = undefined; }
       };
-      const abort = () => child.kill();
-      const timer = setTimeout(() => child.kill(), 600_000);
+      const abort = () => fail(new ActionFailure('Speech setup cancelled.'));
+      const timer = setTimeout(() => fail(new ActionFailure('Local voice did not become ready. Try again.')), 600_000);
       signal.addEventListener('abort', abort, { once: true });
       child.stderr.on('data', (chunk: Buffer) => { detail = (detail + chunk.toString()).slice(-2000); });
       child.on('error', error => fail(error));
-      child.on('exit', () => { clearTimeout(timer); signal.removeEventListener('abort', abort); fail(new ActionFailure(`Local voice stopped. ${detail.slice(-500)}`)); });
-      child.stdin.on('error', () => {});
-      createInterface({ input: child.stdout }).on('line', line => {
+      child.on('exit', () => fail(new ActionFailure(`Local voice stopped. ${detail.slice(-500)}`)));
+      child.stdin.on('error', () => fail(new ActionFailure('Local voice connection closed. Try again.')));
+      lines.on('line', line => {
         if (this.child !== child && this.startingChild !== child) return;
         try {
           const message = JSON.parse(line) as { ready?: boolean; text?: string; language?: string; error?: string };

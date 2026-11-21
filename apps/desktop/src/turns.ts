@@ -31,6 +31,7 @@ export class TurnWatcher {
   constructor(private readonly emit: (event: TurnEvent) => void, private readonly now = () => Date.now()) {}
 
   observe(paneId: string, message: HostMessage) {
+    if (!['entry', 'entries', 'append', 'state', 'toast'].includes(message.type)) return;
     const pane = this.pane(paneId);
     switch (message.type) {
       case 'entry': this.entry(pane, paneId, message.entry, true); return;
@@ -50,6 +51,9 @@ export class TurnWatcher {
         if (pane.turn && state.busy && state.status && state.status !== pane.status) this.emit({ type: 'status', turn: pane.turn, text: state.status });
         pane.status = state.status;
         if (!state.busy && pane.turn) this.finish(pane);
+        // No observer state is needed between turns. Closed panes otherwise keep
+        // their last reply and every resolved approval alive for the host's lifetime.
+        if (!state.busy) this.panes.delete(paneId);
         return;
       }
       case 'toast': this.emit({ type: 'toast', paneId, text: message.text, ...(pane.turn ? { turn: pane.turn } : {}) }); return;

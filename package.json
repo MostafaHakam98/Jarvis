@@ -1,6 +1,6 @@
 {
   "name": "jarvis",
-  "version": "0.12.0",
+  "version": "0.13.1",
   "private": true,
   "license": "UNLICENSED",
   "workspaces": [
@@ -14,7 +14,7 @@
     "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node scripts/test.mjs",
-    "test:ui": "npm run build && node --import tsx scripts/ui-test.ts && node --import tsx scripts/workspace-ui-test.ts",
+    "test:ui": "npm run build && node --import tsx scripts/ui-test.ts && node --import tsx scripts/workspace-ui-test.ts && node --import tsx scripts/catchup-ui-test.ts",
     "test:live": "npm run build && node --import tsx scripts/live-test.ts",
     "test:voice-note": "node --import tsx scripts/voice-note-check.ts",
     "test:voice-reply": "node --import tsx scripts/voice-reply-check.ts",

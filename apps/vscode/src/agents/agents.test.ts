@@ -6,6 +6,7 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { ClaudeAgent, claudeFailure, claudeUsage, describeClaudeTool, friendlyClaudeError, type ClaudeSdk } from './claude.js';
 import { tidyCommand, UsageLimitReached } from './types.js';
+import { ActionFailure } from '@jarvis/audio/errors';
 import { CodexAgent, PLAN_PREFIX, codexFailure, codexItemEvent, friendlyCodexError, unwrapCommand, codexUsage } from './codex.js';
 import type { AgentEvent, Answer, Ask, TurnHooks } from './types.js';
 
@@ -22,6 +23,7 @@ for (const mode of ['ask', 'auto', 'full', 'plan'] as const) for (const voice of
         assert.equal(input.options.permissionMode, { ask: 'default', auto: 'acceptEdits', full: 'acceptEdits', plan: 'plan' }[mode]);
         for await (const message of input.prompt as AsyncIterable<import('@anthropic-ai/claude-agent-sdk').SDKUserMessage>) {
           assert.equal(JSON.stringify(message.message.content).includes('Voice conversation'), voice);
+          break; // The CLI reads input while it runs; Jarvis keeps it open until the turn is over.
         }
         yield { type: 'result', subtype: 'success', is_error: false, result: 'OK', duration_ms: 1, total_cost_usd: 0.01,
           modelUsage: {
@@ -129,7 +131,9 @@ test('Claude streams text once, maps tools and results, resumes the session and 
   assert.equal(options.resume, 'S0'); assert.equal(options.permissionMode, 'acceptEdits'); assert.equal(options.model, 'opus');
   assert.equal(options.pathToClaudeCodeExecutable, '/bin/sh');
   assert.deepEqual(run.asks[0], { kind: 'permission', title: 'Run ls', canAlways: true });
-  assert.deepEqual(run.events, [
+  const prompt = run.events[1];
+  assert.ok(prompt?.type === 'prompt' && /^[0-9a-f-]{36}$/.test(prompt.id), 'the prompt id follows the session start');
+  assert.deepEqual(run.events.filter(event => event.type !== 'prompt'), [
     { type: 'session', id: 'S1' },
     { type: 'text', id: 'M1:0', delta: 'Looking' },
     { type: 'tool', id: 'T1', title: 'Run', detail: 'ls', status: 'running' },
@@ -217,6 +221,7 @@ test('Claude receives image blocks, multilingual voice instructions and reports 
         assert.match(JSON.stringify(message.message.content), /iVBORw0KGgo=/);
         assert.equal(JSON.stringify(message.message.content).match(/"type":"image"/g)?.length, 2);
         assert.match(JSON.stringify(message.message.content), /second image context/);
+        break;
       }
       yield { type: 'rate_limit_event', rate_limit_info: { status: 'allowed_warning', rateLimitType: 'five_hour', utilization: 0.81, resetsAt: 1234 } } as SDKMessage;
       yield { type: 'result', subtype: 'success', is_error: false, result: 'مرحباً', duration_ms: 1 } as SDKMessage;
@@ -293,6 +298,63 @@ function fakeCodex(respond: (method: string, params: Record<string, unknown>, se
   return { child, received, server, acknowledged };
 }
 
+for (const outcome of ['success', 'failure', 'cancel'] as const) test(`repeated Codex enhancement releases every ephemeral server after ${outcome}`, async () => {
+  let live = 0; let maximum = 0;
+  let controller = new AbortController();
+  const agent = new CodexAgent(() => process.execPath, () => '', () => {
+    live++; maximum = Math.max(maximum, live);
+    const fake = fakeCodex((method, _params, server) => {
+      if (method === 'thread/start') return { thread: { id: 'E' }, model: 'm' };
+      if (method === 'turn/start') {
+        setImmediate(() => {
+          if (outcome === 'cancel') { controller.abort(); return; }
+          server.send({ method: 'item/completed', params: { threadId: 'E', item: { type: 'agentMessage', text: 'Better prompt' } } });
+          server.send({ method: 'turn/completed', params: { threadId: 'E', turn: { status: outcome === 'failure' ? 'failed' : 'completed', error: { message: 'fixture failure' } } } });
+        });
+        return { turn: { id: 'U' } };
+      }
+      return {};
+    });
+    fake.child.kill = () => { live--; return true; };
+    return fake.child;
+  });
+  try {
+    for (let i = 0; i < 30; i++) {
+      controller = new AbortController();
+      const work = agent.complete({ cwd: '/fixture', instructions: 'Rewrite', prompt: 'hello', model: 'm' }, controller.signal);
+      if (outcome === 'success') assert.equal(await work, 'Better prompt');
+      else await assert.rejects(work, outcome === 'failure' ? /fixture failure/ : /cancel|abort/i);
+      assert.equal(live, 0, 'finished enhancement must release its process');
+    }
+    assert.equal(maximum, 1);
+  } finally { agent.dispose(); }
+});
+
+test('Codex retains only the selected chat session across repeated conversations in every permission mode', async () => {
+  let live = 0; let sequence = 0;
+  const agent = new CodexAgent(() => process.execPath, () => '', () => {
+    live++; const id = `S${++sequence}`;
+    const fake = fakeCodex((method, _params, server) => {
+      if (method === 'thread/start' || method === 'thread/resume') return { thread: { id }, model: 'm' };
+      if (method === 'turn/start') {
+        setImmediate(() => server.send({ method: 'turn/completed', params: { threadId: id, turn: { status: 'completed' } } }));
+        return { turn: { id: 'U' } };
+      }
+      return {};
+    });
+    fake.child.kill = () => { live--; return true; };
+    return fake.child;
+  });
+  try {
+    for (const mode of ['ask', 'auto', 'full', 'plan'] as const) for (let i = 0; i < 10; i++) {
+      await agent.run({ text: 'fixture', cwd: '/fixture', mode, model: 'm' }, hooks().hooks, new AbortController().signal);
+      assert.equal(live, 1);
+    }
+    assert.equal(sequence, 40);
+  } finally { agent.dispose(); }
+  assert.equal(live, 0);
+});
+
 test('Codex sign-in opens the provider link and waits for the matching completion', async () => {
   const fake = fakeCodex(method => method === 'account/login/start' ? { loginId: 'L1', authUrl: 'https://auth.openai.com/oauth/authorize?state=fixture' } : {});
   const agent = new CodexAgent(() => process.execPath, () => '', () => fake.child);
@@ -340,6 +402,9 @@ test('Codex starts a thread, streams a turn, asks for approval and falls back to
   const wait = setInterval(() => {
     if (!fake.received.some(message => message.id === 99)) return;
     clearInterval(wait);
+    fake.server.send({ method: 'item/reasoning/summaryTextDelta', params: { threadId: 'T1', itemId: 'r1', delta: '**Plan**', summaryIndex: 0 } });
+    fake.server.send({ method: 'item/reasoning/summaryPartAdded', params: { threadId: 'T1', itemId: 'r1', summaryIndex: 1 } });
+    fake.server.send({ method: 'item/reasoning/textDelta', params: { threadId: 'T1', itemId: 'r1', delta: 'raw', contentIndex: 0 } });
     fake.server.send({ method: 'item/agentMessage/delta', params: { threadId: 'T1', itemId: 'm1', delta: 'Made x' } });
     fake.server.send({ method: 'item/completed', params: { threadId: 'T1', item: { type: 'agentMessage', id: 'm1', text: 'Made x' } } });
     fake.server.send({ method: 'turn/completed', params: { threadId: 'T1', turn: { id: 'U1', status: 'completed' } } });
@@ -348,10 +413,12 @@ test('Codex starts a thread, streams a turn, asks for approval and falls back to
   const turn = fake.received.find(message => message.method === 'turn/start')!;
   assert.equal(turn.params.model, 'gpt-good');
   assert.equal(turn.params.approvalPolicy, 'never');
+  assert.equal(turn.params.summary, 'auto', 'reasoning items arrive empty unless a summary is requested');
+  assert.deepEqual(run.events.filter(event => event.type === 'thinking').map(event => event.type === 'thinking' && [event.id, event.delta]), [['r1:thinking', '**Plan**'], ['r1:thinking', '\n\n'], ['r1:thinking', 'raw']]);
   assert.equal((turn.params.input as { text: string }[])[0]!.text, `${PLAN_PREFIX}make x`);
   assert.deepEqual(fake.received.find(message => message.id === 99)?.result, { decision: 'acceptForSession' });
   assert.deepEqual(run.asks[0], { kind: 'permission', title: 'Run touch x', canAlways: true });
-  assert.deepEqual(run.events.map(event => event.type), ['session', 'tool', 'text', 'textDone', 'done']);
+  assert.deepEqual(run.events.map(event => event.type), ['session', 'tool', 'thinking', 'thinking', 'thinking', 'text', 'textDone', 'done']);
 });
 
 test('Codex resumes an existing thread once and reports failed turns clearly', async () => {
@@ -450,9 +517,12 @@ test('commands drop the workspace path', () => {
 });
 
 
-test('Codex reasoning exposes only its provided summary separately from the answer', () => {
+test('Codex reasoning shows its summary, and its own reasoning when shared, separately from the answer', () => {
   assert.deepEqual(codexItemEvent('started', { type: 'reasoning', id: 'r' }, '/w'), { type: 'thinking', id: 'r:thinking', delta: '' });
-  assert.deepEqual(codexItemEvent('completed', { type: 'reasoning', id: 'r', summary: ['Check inputs.', 'Check tests.'], content: ['private raw content'] }, '/w'), { type: 'thinkingDone', id: 'r:thinking', text: 'Check inputs.\n\nCheck tests.' });
+  assert.deepEqual(codexItemEvent('completed', { type: 'reasoning', id: 'r', summary: ['Check inputs.', 'Check tests.'] }, '/w'), { type: 'thinkingDone', id: 'r:thinking', text: 'Check inputs.\n\nCheck tests.' });
+  // The model's own reasoning, when it shares it, is shown under the summary, or alone.
+  assert.deepEqual(codexItemEvent('completed', { type: 'reasoning', id: 'r', summary: ['Check inputs.'], content: ['Raw step one.', ' '] }, '/w'), { type: 'thinkingDone', id: 'r:thinking', text: 'Check inputs.\n\n**Full reasoning**\n\nRaw step one.' });
+  assert.deepEqual(codexItemEvent('completed', { type: 'reasoning', id: 'r', summary: [], content: ['Raw only.'] }, '/w'), { type: 'thinkingDone', id: 'r:thinking', text: 'Raw only.' });
 });
 
 test('Claude thinking deltas are emitted once and non-streamed thinking has a fallback', async () => {
@@ -539,7 +609,7 @@ test('Codex forwards explicit provider, custom model, effort and native skill in
   assert.ok(Array.isArray(turn.params.input));
   assert.ok(turn.params.input.some(item => item.type === 'skill' && item.path === '/fixture/SKILL.md'));
   await agent.run({ text: 'continue', model: 'other-model', provider: 'proxy', cwd: '/fixture', mode: 'ask', conversationId: 'CHOICE' }, hooks().hooks, new AbortController().signal);
-  assert.ok(fake.received.some(message => message.method === 'thread/unload'));
+  assert.equal(fake.received.filter(message => message.method === 'initialize').length, 2, 'changing model replaces the old session worker');
   assert.equal(fake.received.find(message => message.method === 'thread/resume')?.params.model, 'other-model');
   agent.dispose();
 });
@@ -660,7 +730,7 @@ test('Claude Send now interrupts streaming input, waits for cleanup and resumes 
       const messages = (async function* () {
         assert.notEqual(typeof input.prompt, 'string', 'streaming input enables SDK control requests');
         const incoming = [];
-        for await (const item of input.prompt as AsyncIterable<import('@anthropic-ai/claude-agent-sdk').SDKUserMessage>) incoming.push(item);
+        for await (const item of input.prompt as AsyncIterable<import('@anthropic-ai/claude-agent-sdk').SDKUserMessage>) { incoming.push(item); break; }
         if (index === 0) {
           try {
             yield { type: 'system', subtype: 'init', session_id: 'CLAUDE-SESSION' } as SDKMessage;
@@ -706,7 +776,7 @@ function lingeringClaude(after: SDKMessage[]) {
       let close!: () => void;
       const closing = new Promise<void>(resolve => { close = resolve; });
       const messages = (async function* () {
-        for await (const _ of input.prompt as AsyncIterable<import('@anthropic-ai/claude-agent-sdk').SDKUserMessage>) { /* One request. */ }
+        for await (const _ of input.prompt as AsyncIterable<import('@anthropic-ai/claude-agent-sdk').SDKUserMessage>) break; // One request.
         if (index > 0) {
           assert.ok(state.exited, 'the lingering process is closed before the session is resumed');
           yield { type: 'result', subtype: 'success', is_error: false, result: 'Continued', duration_ms: 1 } as SDKMessage;
@@ -877,4 +947,95 @@ test('Claude inline-style completions disable tools, settings and persistent ses
   try {
     assert.equal(await agent.complete({ instructions: 'Insert only', prompt: 'context', cwd: '/tmp', model: 'explicit-model' }, new AbortController().signal), 'return value;');
   } finally { agent.dispose(); }
+});
+
+test('Claude keeps the turn open while background work runs, then shows the turn the CLI starts when it finishes', async () => {
+  let inputClosed = false; let promptUuid: string | undefined;
+  const sdk: ClaudeSdk = {
+    query(input) {
+      return (async function* () {
+        const prompt = (input.prompt as AsyncIterable<import('@anthropic-ai/claude-agent-sdk').SDKUserMessage>)[Symbol.asyncIterator]();
+        promptUuid = (await prompt.next()).value?.uuid;
+        void prompt.next().then(() => { inputClosed = true; });
+        const step = async () => { await new Promise(resolve => setImmediate(resolve)); assert.equal(inputClosed, false, 'the CLI can still ask for permission'); };
+        yield { type: 'system', subtype: 'init', session_id: 'BG' } as SDKMessage;
+        yield { type: 'system', subtype: 'session_state_changed', state: 'running' } as SDKMessage;
+        yield { type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'w', task_type: 'monitor', description: 'Watch logs', ambient: true }] } as unknown as SDKMessage;
+        yield { type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'w', task_type: 'monitor', description: 'Watch logs', ambient: true }, { task_id: 'b1', task_type: 'local_bash', description: 'Run the full suite' }] } as unknown as SDKMessage;
+        yield { type: 'assistant', parent_tool_use_id: null, message: { id: 'a1', content: [{ type: 'text', text: 'Suite running; merging when green.' }] } } as SDKMessage;
+        yield { type: 'result', subtype: 'success', is_error: false, result: 'x', duration_ms: 1000 } as SDKMessage;
+        yield { type: 'system', subtype: 'session_state_changed', state: 'idle' } as SDKMessage;
+        await step();
+        yield { type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'w', task_type: 'monitor', description: 'Watch logs', ambient: true }] } as unknown as SDKMessage;
+        yield { type: 'system', subtype: 'session_state_changed', state: 'running' } as SDKMessage;
+        await step();
+        yield { type: 'assistant', parent_tool_use_id: null, message: { id: 'a2', content: [{ type: 'text', text: 'Green. Merged.' }] } } as SDKMessage;
+        yield { type: 'result', subtype: 'success', is_error: false, result: 'y', duration_ms: 1000 } as SDKMessage;
+        yield { type: 'system', subtype: 'session_state_changed', state: 'idle' } as SDKMessage;
+        await new Promise(resolve => setImmediate(resolve));
+      })();
+    }, async listSessions() { return []; }, async getSessionMessages() { return []; },
+  };
+  const output = hooks();
+  await settles(new ClaudeAgent(() => '/bin/sh', () => '', async () => sdk).run({ text: 'run the suite and merge', cwd: '/w', mode: 'full' }, output.hooks, new AbortController().signal), 'the turn');
+  const types = output.events.map(event => event.type === 'background' ? `background:${event.tasks.map(task => task.label).join(',')}` : event.type === 'textDone' ? `text:${event.text}` : event.type);
+  assert.deepEqual(types.filter(type => type !== 'session'), ['prompt', 'text:Suite running; merging when green.', 'background:Run the full suite', 'background:', 'text:Green. Merged.', 'done'],
+    'ambient watchers do not hold the turn; the done badge waits for the follow-up');
+  assert.equal(output.events.find(event => event.type === 'prompt')?.type === 'prompt' && (output.events.find(event => event.type === 'prompt') as { id: string }).id, promptUuid, 'the prompt carries the id Jarvis reports');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(inputClosed, true, 'input closes once the turn is over');
+});
+
+test('Claude branches a conversation just before an edited prompt and leaves the original alone', async () => {
+  const forks: unknown[] = [];
+  const sdk: ClaudeSdk = {
+    query() { throw new Error('unused'); }, async listSessions() { return []; },
+    async getSessionMessages() { return ['P1', 'a1', 't1', 'a2', 'P2', 'a3'].map(uuid => ({ type: 'user', uuid, session_id: 'S', message: {}, parent_tool_use_id: null, parent_agent_id: null })) as never; },
+    async forkSession(id, options) { forks.push([id, options]); return { sessionId: 'FORK' }; },
+  };
+  const agent = new ClaudeAgent(() => '/bin/sh', () => '', async () => sdk);
+  assert.equal(await agent.branch('/w', 'S', 'P2'), 'FORK');
+  assert.deepEqual(forks, [['S', { dir: '/w', upToMessageId: 'a2' }]]);
+  assert.equal(await agent.branch('/w', 'S', 'P1'), undefined, 'nothing before the first prompt');
+  await assert.rejects(agent.branch('/w', 'S', 'gone'), ActionFailure);
+  assert.equal(forks.length, 1);
+});
+
+test('Claude asks for summarized thinking and fills a thinking block that streamed empty', async () => {
+  const seen: Record<string, unknown>[] = [];
+  const sdk: ClaudeSdk = {
+    async *query(input) {
+      seen.push(input.options as Record<string, unknown>);
+      yield { type: 'system', subtype: 'init', session_id: 'T' } as SDKMessage;
+      yield { type: 'stream_event', parent_tool_use_id: null, event: { type: 'message_start', message: { id: 'M' } } } as unknown as SDKMessage;
+      yield { type: 'stream_event', parent_tool_use_id: null, event: { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } } } as unknown as SDKMessage;
+      // Omitted thinking: deltas with no text, then the block itself.
+      yield { type: 'stream_event', parent_tool_use_id: null, event: { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: '' } } } as unknown as SDKMessage;
+      yield { type: 'assistant', parent_tool_use_id: null, message: { id: 'M', content: [{ type: 'thinking', thinking: 'Checked the totals first.' }] } } as SDKMessage;
+      yield { type: 'result', subtype: 'success', is_error: false, result: 'ok', duration_ms: 1 } as SDKMessage;
+    }, async listSessions() { return []; }, async getSessionMessages() { return []; },
+  };
+  const run = hooks();
+  await new ClaudeAgent(() => '/bin/sh', () => '', async () => sdk).run({ text: 'q', mode: 'ask', cwd: '/w' }, run.hooks, new AbortController().signal);
+  assert.deepEqual(seen[0]?.extraArgs, { 'thinking-display': 'summarized' });
+  assert.deepEqual(run.events.filter(event => event.type === 'thinking' || event.type === 'thinkingDone'), [
+    { type: 'thinking', id: 'M:0:thinking', delta: '' },
+    { type: 'thinkingDone', id: 'M:0:thinking', text: 'Checked the totals first.' },
+  ]);
+});
+
+test('Claude retries without the thinking display option on a CLI that does not know it', async () => {
+  const seen: Record<string, unknown>[] = [];
+  const sdk: ClaudeSdk = {
+    async *query(input) {
+      seen.push(input.options as Record<string, unknown>);
+      if ((input.options as Record<string, unknown>).extraArgs) throw new Error("error: unknown option '--thinking-display'");
+      yield { type: 'result', subtype: 'success', is_error: false, result: 'ok', duration_ms: 1 } as SDKMessage;
+    }, async listSessions() { return []; }, async getSessionMessages() { return []; },
+  };
+  const run = hooks();
+  await new ClaudeAgent(() => '/bin/sh', () => '', async () => sdk).run({ text: 'q', mode: 'ask', cwd: '/w' }, run.hooks, new AbortController().signal);
+  assert.equal(seen.length, 2); assert.equal(seen[1]?.extraArgs, undefined);
+  assert.ok(run.events.some(event => event.type === 'status' && /cannot share its reasoning/.test(event.text)));
+  assert.equal(run.events.at(-1)?.type, 'done');
 });

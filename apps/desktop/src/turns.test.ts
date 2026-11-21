@@ -7,6 +7,20 @@ import { TurnWatcher, type TurnEvent } from './turns.js';
 import { noteFor } from './notify.js';
 
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
+
+test('idle turn watchers release replies and approval IDs across turns and closed panes', () => {
+  const watcher = new TurnWatcher(() => {});
+  for (let i = 0; i < 100; i++) {
+    const pane = `pane-${i}`;
+    watcher.observe(pane, { type: 'entry', entry: { kind: 'user', id: 'u', text: 'Request', attachments: [] } });
+    watcher.observe(pane, { type: 'state', state: { agent: 'claude', mode: 'ask', busy: true, attachments: [] } });
+    watcher.observe(pane, { type: 'entry', entry: { kind: 'assistant', id: 'a', text: 'reply'.repeat(1000) } });
+    watcher.observe(pane, { type: 'entry', entry: { kind: 'ask', id: 'k', ask: { kind: 'permission', title: 'Run', canAlways: false }, state: 'pending' } });
+    watcher.observe(pane, { type: 'entry', entry: { kind: 'ask', id: 'k', ask: { kind: 'permission', title: 'Run', canAlways: false }, state: 'answered' } });
+    watcher.observe(pane, { type: 'state', state: { agent: 'claude', mode: 'ask', busy: false, attachments: [] } });
+  }
+  assert.equal((watcher as unknown as { panes: Map<string, unknown> }).panes.size, 0);
+});
 class ScriptedAgent implements Agent {
   readonly label = 'Claude';
   constructor(readonly id: AgentId, public script: (hooks: TurnHooks, signal: AbortSignal) => Promise<void>) {}

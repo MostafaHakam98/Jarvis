@@ -9,6 +9,7 @@ class FakeAgent implements Agent {
   readonly label: string;
   runs: TurnInput[] = [];
   steer?: (input: TurnInput) => Promise<SteerResult>;
+  branch?: (cwd: string, conversationId: string, promptId: string) => Promise<string | undefined>;
   script: (hooks: TurnHooks, signal: AbortSignal) => Promise<void> = async hooks => { hooks.emit({ type: 'session', id: 'S1' }); hooks.emit({ type: 'textDone', id: 'm1', text: 'Hi' }); hooks.emit({ type: 'done', summary: '1s' }); };
   constructor(readonly id: AgentId) { this.label = id; }
   async check() {}
@@ -1122,4 +1123,107 @@ test('checkpoint capture failure prevents execution and preserves the queued req
   assert.equal(chat.state.queue?.[0]?.text,'Fix this');
   assert.deepEqual(chat.state.queue?.[0]?.attachments,['notes.txt']);
   chat.dispose();
+});
+
+test('editing a sent prompt branches the agent conversation there and sends the new text in its place', async () => {
+  const { chat, agents, remembered, patches } = fixture();
+  const branched: [string, string, string][] = [];
+  let turn = 0;
+  agents.claude.branch = async (cwd, conversationId, promptId) => { branched.push([cwd, conversationId, promptId]); return promptId === 'P1' ? undefined : 'S1-BRANCH'; };
+  agents.claude.script = async hooks => {
+    const n = ++turn;
+    hooks.emit({ type: 'session', id: n === 1 ? 'S1' : agents.claude.runs.at(-1)!.conversationId ?? 'S-NEW' });
+    hooks.emit({ type: 'prompt', id: `P${n}` });
+    hooks.emit({ type: 'textDone', id: `m${n}`, text: `Answer ${n}` });
+    hooks.emit({ type: 'done', summary: '1s' });
+  };
+  await chat.send('First question');
+  await chat.send('Second question');
+  await chat.send('Third question');
+  const archive = chat.snapshot.id;
+  const second = chat.transcript.find(entry => entry.kind === 'user' && entry.text === 'Second question');
+  assert.ok(second?.kind === 'user' && second.promptId === 'P2', 'the provider id is kept on the sent prompt');
+
+  await chat.editSent(second.id, 'Second question, reworded');
+  assert.deepEqual(branched, [['/work', 'S1', 'P2']]);
+  assert.equal(agents.claude.runs.at(-1)!.conversationId, 'S1-BRANCH', 'the edited prompt continues the branch');
+  assert.equal(agents.claude.runs.at(-1)!.text, 'Second question, reworded');
+  assert.deepEqual(chat.transcript.filter(entry => entry.kind === 'user').map(entry => entry.kind === 'user' && entry.text), ['First question', 'Second question, reworded']);
+  assert.ok(!chat.transcript.some(entry => entry.kind === 'assistant' && /Answer [23]/.test(entry.text)), 'what followed the edited prompt leaves the chat');
+  assert.ok(chat.transcript.some(entry => entry.kind === 'divider' && /edited/i.test(entry.text)));
+  assert.notEqual(chat.snapshot.id, archive, 'the version before the edit stays in History under its own id');
+  assert.equal(remembered.get('claude')?.id, 'S1-BRANCH');
+  assert.ok(patches.some(patch => patch.type === 'entries'));
+
+  // Editing the first prompt keeps nothing: a fresh conversation without a handoff.
+  const first = chat.transcript.find(entry => entry.kind === 'user' && entry.text === 'First question')!;
+  await chat.editSent(first.id, 'Only question');
+  assert.equal(agents.claude.runs.at(-1)!.conversationId, undefined);
+  assert.equal(agents.claude.runs.at(-1)!.text, 'Only question');
+});
+
+test('editing a sent prompt without provider branching carries the earlier messages as text', async () => {
+  const { chat, agents } = fixture();
+  await chat.send('First question');
+  await chat.send('Second question');
+  const second = chat.transcript.find(entry => entry.kind === 'user' && entry.text === 'Second question')!;
+  await assert.rejects(chat.editSent(second.id, '   '), ActionFailure);
+  await chat.editSent(second.id, 'Different question');
+  const run = agents.claude.runs.at(-1)!;
+  assert.equal(run.conversationId, undefined, 'a new conversation');
+  assert.match(run.text, /User: First question[\s\S]*Hi[\s\S]*Different question$/);
+  assert.doesNotMatch(run.text, /Second question/);
+});
+
+test('a sent prompt cannot be edited while a request runs', async () => {
+  const { chat, agents } = fixture();
+  await chat.send('First question');
+  const first = chat.transcript.find(entry => entry.kind === 'user')!;
+  let release!: () => void;
+  agents.claude.script = async () => new Promise<void>(resolve => { release = resolve; });
+  const running = chat.send('Long task');
+  await new Promise(resolve => setImmediate(resolve));
+  await assert.rejects(chat.editSent(first.id, 'Changed'), ActionFailure);
+  release(); await running;
+});
+
+test('background work after a reply keeps the chat busy and says that the agent continues by itself', async () => {
+  const { chat, agents } = fixture();
+  const states: (string[] | undefined)[] = [];
+  let resume!: () => void;
+  agents.claude.script = async hooks => {
+    hooks.emit({ type: 'session', id: 'S1' });
+    hooks.emit({ type: 'textDone', id: 'm1', text: 'The suite is running; merging when green.' });
+    hooks.emit({ type: 'background', tasks: [{ id: 'b1', label: 'Run the full suite' }] });
+    states.push(chat.state.background);
+    assert.equal(chat.state.busy, true);
+    assert.match(chat.state.status ?? '', /Waiting for Run the full suite/);
+    await new Promise<void>(resolve => { resume = resolve; });
+    hooks.emit({ type: 'background', tasks: [] });
+    hooks.emit({ type: 'textDone', id: 'm2', text: 'Green. Merged.' });
+    hooks.emit({ type: 'done', summary: '5m' });
+  };
+  const running = chat.send('Run the suite and merge');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(states, [['Run the full suite']]);
+  const notice = chat.transcript.find(entry => entry.kind === 'notice');
+  assert.ok(notice?.kind === 'notice' && /continues by itself/.test(notice.text) && /Run the full suite/.test(notice.text));
+  resume(); await running;
+  assert.equal(chat.state.background, undefined);
+  assert.equal(chat.state.busy, false);
+  assert.deepEqual(kinds(chat.transcript).slice(-3), ['notice', 'assistant', 'done']);
+});
+
+test('a thinking block that never received text does not wait forever', async () => {
+  const { chat, agents } = fixture();
+  agents.claude.script = async hooks => {
+    hooks.emit({ type: 'session', id: 'S1' });
+    hooks.emit({ type: 'thinking', id: 't1', delta: '' });
+    hooks.emit({ type: 'thinking', id: 't2', delta: 'Reading the config.' });
+    hooks.emit({ type: 'textDone', id: 'm1', text: 'Done.' });
+    hooks.emit({ type: 'done' });
+  };
+  await chat.send('Check it');
+  const thinking = chat.transcript.filter(entry => entry.kind === 'thinking').map(entry => entry.kind === 'thinking' && entry.text);
+  assert.deepEqual(thinking, ['No reasoning was shared for this step.', 'Reading the config.']);
 });

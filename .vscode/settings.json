@@ -1,0 +1,11 @@
+{
+  // Do not follow symlinks during file searches: a symlink to "/" (for example a
+  // Wine prefix's dosdevices/z:) makes searches walk the whole filesystem.
+  "search.followSymlinks": false,
+  "search.exclude": {
+    "**/.tmp": true
+  },
+  "files.watcherExclude": {
+    "**/.tmp/**": true
+  }
+}

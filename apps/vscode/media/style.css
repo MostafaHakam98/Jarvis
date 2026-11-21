@@ -754,6 +754,11 @@ textarea { padding: 14px 16px 6px; min-height: 58px; }
 
 /* Answer actions: Listen and Copy sit under each answer, quiet until you point at them. */
 .msgActions { display: flex; align-items: center; gap: 2px; margin-top: 8px; margin-inline-start: -6px; }
+.msg.user .msgActions { justify-content: flex-end; margin: 2px -8px -6px 0; }
+.msg.user .msgAction.editSent { height: 24px; min-width: 24px; opacity: 0; }
+.turn:hover .msgAction.editSent, .msgAction.editSent:focus-visible { opacity: .7; }
+.sentEditor { flex: none; width: min(100%, 640px); }
+.sentEditHint { font-size: 11px; line-height: 1.4; color: var(--muted); }
 .msgAction { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; min-width: 28px; padding: 0 7px; border-radius: 8px; font-size: 11.5px; font-weight: 500; color: var(--muted); opacity: .55; }
 .msgAction svg { width: 15px; height: 15px; }
 .msg.assistant:hover .msgAction, .msgAction:focus-visible, .listen:not([data-state="idle"]) { opacity: 1; }
@@ -1181,7 +1186,7 @@ body[data-jarvis-theme]:not([data-jarvis-theme="host"]) {
 .awayWork[data-state="waiting"] { border-left: 2px solid var(--vscode-editorWarning-foreground, #c69c55); padding-left: 10px; }
 @media (max-width: 480px) { .awayBody { padding: 14px; } }
 /* Narrow panels keep the Connections label and status dot; Away and Routines fall back to icons with tooltips. */
-@media (max-width: 560px) { #awayButton > span, #routinesButton > span { display: none; } #awayButton, #routinesButton { width: 28px; padding: 4px; } }
+@media (max-width: 560px) { #awayButton > span, #routinesButton > span, #catchupButton > span { display: none; } #awayButton, #routinesButton, #catchupButton { width: 28px; padding: 4px; } }
 
 /* Routines: the local face of /routine. */
 .routinesSheet { width: min(720px, 100%); }
@@ -1421,4 +1426,406 @@ body[data-jarvis-theme]:not([data-jarvis-theme="host"]) {
   .checkpointFileHead > .checkpointBadge { display: none; }
   .checkpointDiffTools { padding-bottom: 4px; }
   .checkpointDiffTools > button { display: none; }
+}
+
+/* ---- Task handoff receipt in replies ------------------------------------------------------ */
+.handoffCard { margin: 14px 0 4px; border: 1px solid color-mix(in srgb, var(--tone) 28%, var(--border)); border-radius: 12px; overflow: hidden;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--tone) 7%, var(--surface)), var(--surface) 70%); box-shadow: 0 1px 0 color-mix(in srgb, var(--fg) 4%, transparent), 0 6px 22px color-mix(in srgb, var(--tone) 7%, transparent); }
+.handoffHead { display: flex; align-items: center; gap: 10px; padding: 10px 12px 9px; border-bottom: 1px dashed color-mix(in srgb, var(--tone) 22%, var(--edge)); }
+.handoffMark { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; flex: none; color: #fff; background: var(--tone); box-shadow: 0 2px 8px color-mix(in srgb, var(--tone) 35%, transparent); }
+.handoffMark svg { width: 15px; height: 15px; stroke-width: 2.2; }
+.handoffTitle { display: flex; flex-direction: column; min-width: 0; line-height: 1.2; }
+.handoffTitle small { font-size: 10px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; color: color-mix(in srgb, var(--tone) 70%, var(--muted)); }
+.handoffTitle strong { font-size: 13.5px; font-weight: 650; letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.handoffStatus { margin-left: auto; flex: none; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 650; color: color-mix(in srgb, var(--tone) 75%, var(--fg));
+  background: color-mix(in srgb, var(--tone) 13%, transparent); border: 1px solid color-mix(in srgb, var(--tone) 32%, transparent); }
+.markdown .handoffRows { display: grid; gap: 0; margin: 0; padding: 4px 0; }
+.handoffRow { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 10px; padding: 5px 12px; align-items: baseline; }
+.handoffRow + .handoffRow { border-top: 1px solid color-mix(in srgb, var(--edge) 60%, transparent); }
+.handoffRow dt { display: flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600; color: var(--muted); }
+.handoffRow dt svg { width: 13px; height: 13px; flex: none; opacity: .8; }
+.handoffRow dd { margin: 0; min-width: 0; font-size: 12.5px; overflow-wrap: anywhere; }
+.handoffRow.attention dt { color: color-mix(in srgb, var(--amber) 75%, var(--fg)); }
+.handoffEmpty { color: var(--muted); font-style: italic; }
+.handoffChips { display: flex; flex-wrap: wrap; gap: 5px; }
+.handoffChip { display: inline-flex; align-items: center; max-width: 100%; padding: 1px 7px; border-radius: 6px; background: color-mix(in srgb, var(--fg) 6%, transparent); font-size: 11.5px; }
+.handoffChip code { background: none; padding: 0; }
+.handoffTag { display: inline-block; margin: 0 2px; padding: 0 6px; border-radius: 999px; font-size: 10.5px; font-weight: 650; line-height: 1.6; vertical-align: 1px; }
+.handoffTag.observed, .handoffTag.verified { color: color-mix(in srgb, var(--green) 80%, var(--fg)); background: color-mix(in srgb, var(--green) 14%, transparent); }
+.handoffTag.reported { color: color-mix(in srgb, var(--amber) 80%, var(--fg)); border: 1px dashed color-mix(in srgb, var(--amber) 55%, transparent); }
+.handoffTag.not-run { color: var(--muted); border: 1px solid var(--edge); }
+.handoffNext { display: flex; align-items: flex-start; gap: 10px; margin: 2px 10px 0; padding: 9px 11px; border-radius: 9px; background: color-mix(in srgb, var(--agent) 10%, var(--surface)); border: 1px solid color-mix(in srgb, var(--agent) 26%, transparent); }
+.handoffNext.none { background: color-mix(in srgb, var(--fg) 4%, transparent); border-color: var(--edge); }
+.handoffNextLabel { display: inline-flex; align-items: center; gap: 5px; flex: none; padding-top: 1px; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: color-mix(in srgb, var(--agent) 80%, var(--fg)); }
+.handoffNext.none .handoffNextLabel { color: var(--muted); }
+.handoffNextLabel svg { width: 13px; height: 13px; stroke-width: 2.2; }
+.markdown .handoffNext p { margin: 0; font-weight: 550; }
+.handoffNext.none p { color: var(--muted); font-weight: 450; }
+.handoffActions { display: flex; justify-content: flex-end; gap: 4px; padding: 7px 8px 8px; }
+.handoffAction { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 7px; font-size: 11.5px; font-weight: 550; color: var(--muted); }
+.handoffAction svg { width: 13px; height: 13px; }
+.handoffAction:hover { color: var(--fg); background: var(--hover); }
+@media (max-width: 420px) { .handoffRow { grid-template-columns: 1fr; gap: 2px; } }
+@media (forced-colors: active) { .handoffCard, .handoffNext, .handoffStatus { border: 1px solid CanvasText; } .handoffMark { forced-color-adjust: none; } }
+
+/* ---- Catch-up ---------------------------------------------------------------------------- */
+.catchupAction svg { color: color-mix(in srgb, var(--amber) 70%, currentColor); }
+/* The docked panel: beside the chats when there is room, instead of them when narrow. */
+.workspaceBody { flex: 1; min-height: 0; display: flex; }
+.workspaceBody > .chatPanes { flex: 1 1 0; min-width: 0; }
+.catchupPane { --agent: var(--vscode-button-background, var(--blue)); --agent-2: var(--agent); flex: 0 0 clamp(380px, 40%, 580px); min-width: 0; display: flex; flex-direction: column; background: var(--surface); border-left: 1px solid var(--edge); container: catchup / inline-size; }
+.catchupPane[hidden] { display: none; }
+.catchupPaneHead { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 6px 5px 14px; border-bottom: 1px solid var(--edge); }
+.catchupPaneTitle { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; }
+.catchupPaneTitle svg { width: 15px; height: 15px; color: color-mix(in srgb, var(--amber) 75%, var(--fg)); }
+.catchupPaneTitle strong { font-weight: 600; }
+#catchupButton[aria-pressed="true"] { color: var(--fg); background: color-mix(in srgb, var(--amber) 13%, transparent); border-color: color-mix(in srgb, var(--amber) 36%, transparent); }
+@media (max-width: 899px) {
+  .workspaceBody.catchupOn > .chatPanes { display: none; }
+  .catchupPane { flex: 1 1 auto; border-left: 0; }
+}
+@media (forced-colors: active) { #catchupButton[aria-pressed="true"] { outline: 1px solid Highlight; } .catchupPane { border-left: 1px solid CanvasText; } }
+.cuBody { position: relative; display: flex; flex-direction: column; gap: 14px; flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 18px 0; scroll-padding-bottom: 90px; }
+/* A scrolling flex column must not squeeze its sections (the hero clips its content otherwise). */
+.cuBody > * { flex-shrink: 0; }
+.cuBody > :first-child:not(.cuHero, .cuBusy, .cuProblem) { margin-top: 18px; }
+.cuBusy { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 8px; margin: 0 -18px; padding: 7px 18px; font-size: 12px; color: var(--muted); background: color-mix(in srgb, var(--surface) 92%, transparent); border-bottom: 1px solid var(--edge); backdrop-filter: blur(4px); }
+.cuProblem { margin: 14px 0 0; padding: 8px 11px; border-radius: 8px; font-size: 12px; color: var(--vscode-errorForeground, #df7774); background: color-mix(in srgb, var(--red) 9%, transparent); border: 1px solid color-mix(in srgb, var(--red) 30%, transparent); }
+.cuMuted { color: var(--muted); font-size: 11.5px; }
+.cuBody .spacer { flex: 1; }
+
+/* The hero: a quiet horizon whose light follows the time of day. */
+.cuHero { --sky: var(--blue); --sun: var(--amber); position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 8px; margin: 0 -18px; padding: 22px 18px 16px; overflow: hidden;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--sky) 13%, var(--surface)), var(--surface)); border-bottom: 1px solid var(--edge); }
+.cuHero.morning { --sky: var(--amber); --sun: #f6b24a; }
+.cuHero.day { --sky: var(--cyan); --sun: #ffd166; }
+.cuHero.evening { --sky: var(--pink); --sun: #f08a5d; }
+.cuHero.night { --sky: var(--violet); --sun: #c9d1ff; }
+.cuHorizon { position: absolute; inset: auto 0 0 auto; width: 210px; height: 100%; pointer-events: none; opacity: .9;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 45%); mask-image: linear-gradient(90deg, transparent, #000 45%); }
+.cuHorizon::after { content: ''; position: absolute; left: 0; right: 0; bottom: 18px; height: 1px; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--sun) 70%, transparent), transparent); }
+.cuSun { position: absolute; right: 46px; bottom: -26px; width: 74px; height: 74px; border-radius: 50%;
+  background: radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--sun) 85%, #fff), color-mix(in srgb, var(--sun) 40%, transparent) 62%, transparent 70%);
+  box-shadow: 0 0 60px 18px color-mix(in srgb, var(--sun) 18%, transparent); animation: cuRise 1.4s var(--ease) both; }
+@keyframes cuRise { from { transform: translateY(26px); opacity: 0; } to { transform: none; opacity: 1; } }
+.cuHeroText { position: relative; display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.cuEyebrow { font-size: 10.5px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: color-mix(in srgb, var(--sky) 65%, var(--muted)); }
+.cuTitle { margin: 0; font-size: 20px; font-weight: 650; letter-spacing: -.025em; line-height: 1.25; }
+.cuSummary { margin: 2px 0 0; font-size: 13px; font-weight: 550; }
+.cuMeta { margin: 0; font-size: 11.5px; color: var(--muted); }
+.cuHeroTools { position: relative; display: flex; flex-wrap: wrap; gap: 2px; margin-left: -8px; max-width: calc(100% - 150px); }
+.cuHeroTools .ghost { font-size: 11.5px; padding: 4px 8px; background: color-mix(in srgb, var(--surface) 70%, transparent); }
+.cuHero.compact { min-height: 70px; padding: 0; margin-bottom: 4px; border: 0; border-radius: 12px; margin-inline: 0; }
+
+.cuCoverage { font-size: 11.5px; color: var(--muted); }
+.cuCoverage > summary { display: flex; align-items: center; gap: 7px; cursor: pointer; list-style: none; padding: 2px 0; }
+.cuCoverage > summary::-webkit-details-marker { display: none; }
+.cuCoverage > summary svg { width: 13px; height: 13px; flex: none; }
+.cuCoverage.partial > summary { color: color-mix(in srgb, var(--amber) 70%, var(--fg)); }
+.cuCoverageList { margin: 6px 0 0; padding: 8px 10px; list-style: none; display: grid; gap: 4px; border-radius: 8px; background: var(--quiet); border: 1px solid var(--edge); }
+.cuCoverageList li { display: grid; grid-template-columns: 116px 1fr; gap: 8px; }
+.cuCoverageList li.note { grid-template-columns: 1fr; font-style: italic; }
+.cuCoverageList li.partial strong { color: color-mix(in srgb, var(--amber) 75%, var(--fg)); }
+.cuCoverageList li.unavailable strong { color: var(--muted); text-decoration: line-through; }
+
+.cuStale { display: flex; align-items: center; gap: 8px; padding: 7px 8px 7px 11px; border-radius: 9px; font-size: 12px; color: color-mix(in srgb, var(--blue) 75%, var(--fg));
+  background: color-mix(in srgb, var(--blue) 9%, transparent); border: 1px solid color-mix(in srgb, var(--blue) 28%, transparent); }
+.cuStale svg { width: 14px; height: 14px; flex: none; }
+.cuStale span { flex: 1; }
+
+/* Every followed project on one horizon line. Shape carries state; colour only reinforces it. */
+.cuStrip { position: relative; display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 0; }
+.cuToken { display: inline-flex; align-items: center; gap: 6px; max-width: 200px; padding: 4px 10px 4px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 550;
+  color: var(--fg); background: color-mix(in srgb, var(--tone) 9%, var(--surface)); border: 1px solid color-mix(in srgb, var(--tone) 28%, var(--edge)); }
+.cuToken span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cuToken:hover { border-color: var(--tone); }
+.cuToken.seen { background: transparent; border-style: dashed; color: var(--muted); }
+.cuToken.pinned { box-shadow: 0 0 0 2px color-mix(in srgb, var(--tone) 35%, transparent); }
+.cuGlyph { width: 11px; height: 11px; flex: none; color: var(--tone); }
+
+.cuSection { display: flex; flex-direction: column; gap: 10px; }
+.cuSectionTitle { margin: 4px 0 0; font-size: 10.5px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+
+/* Cards */
+.cuCard { position: relative; display: flex; flex-direction: column; gap: 9px; padding: 13px 14px 10px 16px; border-radius: 12px; background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--tone) 22%, var(--edge)); scroll-margin: 60px; transition: border-color var(--settle), opacity var(--settle); }
+.cuCard::before { content: ''; position: absolute; left: -1px; top: 12px; bottom: 12px; width: 3px; border-radius: 0 3px 3px 0; background: var(--tone); }
+.cuCard.lead { padding: 16px 16px 12px 18px; border-color: color-mix(in srgb, var(--tone) 45%, var(--edge));
+  background: linear-gradient(160deg, color-mix(in srgb, var(--tone) 9%, var(--surface)), var(--surface) 55%); box-shadow: 0 10px 34px color-mix(in srgb, var(--tone) 12%, transparent), 0 1px 3px #0001; }
+.cuCard.seen { border-color: var(--edge); }
+.cuCard.seen::before { opacity: .35; }
+.cuCardHead { display: flex; align-items: flex-start; gap: 10px; }
+.cuMarker { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; flex: none; background: color-mix(in srgb, var(--tone) 14%, transparent); }
+.cuMarker .cuGlyph { width: 12px; height: 12px; }
+.cuCard.lead .cuMarker { width: 30px; height: 30px; }
+.cuCardTitle { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.cuCardTitle h4 { margin: 0; font-size: 14px; font-weight: 650; letter-spacing: -.012em; outline-offset: 3px; }
+.cuCard.lead .cuCardTitle h4 { font-size: 16px; }
+.cuWhere { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
+.cuBadges { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; flex: none; max-width: 50%; }
+.cuLabel { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 650; white-space: nowrap;
+  color: color-mix(in srgb, var(--tone) 78%, var(--fg)); background: color-mix(in srgb, var(--tone) 12%, transparent); border: 1px solid color-mix(in srgb, var(--tone) 30%, transparent); }
+.cuLabel .cuGlyph { width: 9px; height: 9px; }
+.cuChip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 600; white-space: nowrap; color: var(--muted); border: 1px solid var(--edge); }
+.cuChip svg { width: 11px; height: 11px; }
+.cuChip.seen { color: color-mix(in srgb, var(--green) 80%, var(--fg)); border-color: color-mix(in srgb, var(--green) 35%, transparent); background: color-mix(in srgb, var(--green) 9%, transparent); }
+.cuChip.pin { color: color-mix(in srgb, var(--amber) 80%, var(--fg)); border-color: color-mix(in srgb, var(--amber) 35%, transparent); }
+.cuChip.first { border-style: dashed; }
+.cuHeadline { margin: 0; font-size: 13px; line-height: 1.5; }
+.cuCard.lead .cuHeadline { font-size: 14px; font-weight: 500; }
+.cuDelta { margin: -3px 0 0; padding-left: 18px; display: grid; gap: 2px; font-size: 12px; color: color-mix(in srgb, var(--fg) 82%, var(--muted)); }
+.cuOpenLine { margin: 0; font-size: 12px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; }
+.cuNext { display: flex; gap: 10px; align-items: flex-start; padding: 9px 11px; border-radius: 9px; background: color-mix(in srgb, var(--tone) 8%, var(--bg)); border: 1px solid color-mix(in srgb, var(--tone) 22%, transparent); }
+.cuNextMark { display: inline-flex; align-items: center; gap: 4px; flex: none; padding-top: 1px; font-size: 10.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: color-mix(in srgb, var(--tone) 80%, var(--fg)); }
+.cuNextMark svg { width: 12px; height: 12px; stroke-width: 2.4; }
+.cuNextText { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.cuNextText p { margin: 0; font-weight: 600; font-size: 13px; }
+.cuNextText small, .cuRecall small { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); }
+.cuNoNext { margin: 0; font-size: 12px; color: var(--muted); font-style: italic; }
+.cuConfidence { display: inline-block; padding: 0 6px; border-radius: 999px; font-size: 10px; font-weight: 700; letter-spacing: .02em; line-height: 1.6; white-space: nowrap; }
+.cuConfidence.observed { color: color-mix(in srgb, var(--green) 85%, var(--fg)); background: color-mix(in srgb, var(--green) 14%, transparent); }
+.cuConfidence.reported { color: color-mix(in srgb, var(--amber) 85%, var(--fg)); border: 1px dashed color-mix(in srgb, var(--amber) 55%, transparent); }
+.cuConfidence.unknown { color: var(--muted); border: 1px solid var(--edge); }
+
+.cuActions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.cuActions.center { justify-content: center; }
+.cuActions .primary { --tone: var(--agent); }
+.cuActions :is(.primary, .secondary, .ghost) svg { width: 12px; height: 12px; }
+.cuResume svg { fill: currentColor; stroke: none; }
+.cuSeenDone { color: color-mix(in srgb, var(--green) 75%, var(--fg)) !important; opacity: 1 !important; }
+.cuLater { position: relative; }
+.cuLater > summary { list-style: none; cursor: pointer; }
+.cuLater > summary::-webkit-details-marker { display: none; }
+.cuLaterMenu { position: absolute; z-index: 4; top: calc(100% + 4px); left: 0; display: grid; gap: 2px; width: 230px; padding: 5px; border-radius: 10px; background: var(--vscode-menu-background, var(--surface)); border: 1px solid var(--border); box-shadow: var(--lift); }
+.cuLaterOption { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 6px 8px; border-radius: 7px; text-align: left; color: var(--fg); }
+.cuLaterOption strong { font-size: 12px; font-weight: 600; }
+.cuLaterOption small { font-size: 11px; color: var(--muted); }
+.cuLaterOption:hover, .cuLaterOption:focus-visible { background: var(--hover); }
+
+.cuMore { display: flex; flex-wrap: wrap; gap: 2px 14px; padding-top: 7px; border-top: 1px solid color-mix(in srgb, var(--edge) 70%, transparent); }
+.cuFoldout { font-size: 12px; }
+.cuFoldout[open] { flex-basis: 100%; }
+/* Flex items default to their content's unwrapped width; let long one-line updates shrink and ellipsize instead. */
+.cuFoldout, .cuTimeline, .cuUpdate, .cuUpdate > details { min-width: 0; max-width: 100%; }
+.cuFoldout > summary { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; list-style: none; padding: 2px 0; font-size: 11.5px; font-weight: 600; color: var(--muted); }
+.cuFoldout > summary::-webkit-details-marker { display: none; }
+.cuFoldout > summary::before { content: ''; width: 5px; height: 5px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform var(--quick); }
+.cuFoldout[open] > summary::before { transform: rotate(45deg); }
+.cuFoldout > summary:hover { color: var(--fg); }
+.cuFoldout > p { margin: 6px 0 2px; }
+.cuRecall { display: grid; gap: 8px; margin: 8px 0 4px; }
+.cuRecallRow { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 10px; }
+.cuRecallRow dt { font-size: 11px; font-weight: 650; color: var(--muted); padding-top: 1px; }
+.cuRecallRow dd { margin: 0; display: flex; flex-direction: column; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.cuEdit { align-self: flex-start; font-size: 11px !important; padding: 2px 6px !important; }
+.cuPurpose { display: flex; flex-direction: column; gap: 6px; }
+.cuPurpose textarea, .cuPacket textarea { width: 100%; resize: vertical; padding: 8px 10px; border-radius: 8px; color: var(--fg); background: var(--vscode-input-background, var(--bg)); border: 1px solid var(--vscode-input-border, var(--border)); font: inherit; font-size: 12.5px; }
+.cuPurpose textarea:focus, .cuPacket textarea:focus { outline: none; border-color: var(--focus); }
+.cuPurposeActions { display: flex; gap: 6px; }
+.cuEvidence { margin: 8px 0 4px; padding: 0; list-style: none; display: grid; gap: 5px; }
+.cuEvidenceRow { display: flex; align-items: baseline; gap: 7px; font-size: 12px; }
+.cuEvidenceRow > span:nth-child(2) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.cuEvidenceRow.git > span:nth-child(2) { font-family: var(--mono); font-size: 11.5px; }
+
+.cuPacket { display: flex; flex-direction: column; gap: 8px; padding: 11px; border-radius: 10px; background: color-mix(in srgb, var(--agent) 6%, var(--bg)); border: 1px solid color-mix(in srgb, var(--agent) 30%, var(--edge)); animation: cuFade var(--settle) var(--ease); }
+.cuPacketHead { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 12.5px; }
+.cuPacketHead svg { width: 15px; height: 15px; color: var(--agent); }
+.cuPacketHead span { flex-basis: 100%; font-size: 11.5px; color: var(--muted); }
+.cuPacketWarn { margin: 0; font-size: 12px; color: color-mix(in srgb, var(--amber) 80%, var(--fg)); }
+.cuPacket textarea { font-family: var(--mono); font-size: 11.5px; line-height: 1.55; }
+@keyframes cuFade { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: none; } }
+
+/* Everything else: compact, complete, quiet. */
+.cuRest { gap: 8px; }
+.cuGroupHead { display: flex; align-items: baseline; gap: 8px; margin-top: 4px; }
+.cuGroupHead h4 { margin: 0; font-size: 12px; font-weight: 650; }
+.cuGroupHead small { font-size: 11px; color: var(--muted); }
+.cuRows { display: flex; flex-direction: column; gap: 6px; }
+.cuRow { display: grid; grid-template-columns: auto minmax(70px, max-content) minmax(0, 1fr) auto auto; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border-radius: 9px; text-align: left; color: var(--fg);
+  background: var(--quiet); border: 1px solid var(--edge); }
+.cuRow:hover { border-color: color-mix(in srgb, var(--tone) 45%, var(--edge)); background: color-mix(in srgb, var(--tone) 6%, var(--surface)); }
+.cuRow > svg:last-child { width: 14px; height: 14px; color: var(--muted); transform: rotate(-90deg); }
+.cuRowName { font-weight: 600; font-size: 12.5px; white-space: nowrap; }
+.cuRowLine { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cuNew { padding: 0 6px; border-radius: 999px; font-size: 10px; font-weight: 700; color: color-mix(in srgb, var(--blue) 80%, var(--fg)); border: 1px solid color-mix(in srgb, var(--blue) 40%, transparent); }
+.cuFold svg { transform: rotate(180deg); }
+
+.cuCalm { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 22px 16px; text-align: center; border-radius: 12px; border: 1px dashed var(--edge); background: var(--quiet); }
+.cuCalm svg { width: 64px; height: 40px; fill: none; stroke: color-mix(in srgb, var(--green) 60%, var(--muted)); stroke-width: 2; stroke-linecap: round; }
+.cuCalm strong { font-size: 14px; }
+.cuCalm p { margin: 0; max-width: 46ch; font-size: 12.5px; color: var(--muted); }
+
+/* The stopping point stays in reach. */
+.cuFooter { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px -18px 0; padding: 11px 18px 13px;
+  background: color-mix(in srgb, var(--surface) 94%, transparent); border-top: 1px solid var(--edge); backdrop-filter: blur(6px); }
+.cuFooterText { display: flex; flex-direction: column; flex: 1 1 220px; min-width: 0; }
+.cuFooterText strong { font-size: 12.5px; font-weight: 600; }
+.cuFooterText small { font-size: 11px; color: var(--muted); }
+.cuFooter .confirming { color: color-mix(in srgb, var(--amber) 85%, var(--fg)); }
+
+.cuRecap { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 30px 8px 26px; text-align: center; }
+.cuRecap h3 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: -.02em; max-width: 34ch; }
+.cuRecapMark svg { width: 64px; height: 64px; fill: none; stroke: var(--green); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+.cuRecapMark circle { stroke-dasharray: 140; stroke-dashoffset: 140; opacity: .45; animation: cuDraw .9s var(--ease) forwards; }
+.cuRecapMark path { stroke-dasharray: 40; stroke-dashoffset: 40; animation: cuDraw .5s .55s var(--ease) forwards; }
+@keyframes cuDraw { to { stroke-dashoffset: 0; } }
+.cuRecapList { display: grid; gap: 7px; width: min(460px, 100%); margin: 6px 0 0; padding: 12px 14px; text-align: left; border-radius: 12px; background: var(--quiet); border: 1px solid var(--edge); }
+.cuRecapList > div { display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: 10px; font-size: 12.5px; }
+.cuRecapList dt { color: var(--muted); font-weight: 600; font-size: 11.5px; padding-top: 1px; }
+.cuRecapList dd { margin: 0; overflow-wrap: anywhere; }
+.cuStop { margin: 4px 0 0; font-size: 12.5px; color: var(--muted); }
+
+.cuWelcome, .cuManage { display: flex; flex-direction: column; gap: 12px; padding: 18px 0 22px; }
+.cuLead { margin: 0; font-size: 12.5px; color: color-mix(in srgb, var(--fg) 80%, var(--muted)); max-width: 62ch; }
+.cuPickList { display: flex; flex-direction: column; gap: 6px; }
+.cuPick { display: flex; align-items: center; gap: 10px; padding: 9px 11px; border-radius: 9px; border: 1px solid var(--edge); background: var(--quiet); cursor: pointer; }
+.cuPick:has(input:checked) { border-color: color-mix(in srgb, var(--agent) 45%, var(--edge)); background: color-mix(in srgb, var(--agent) 7%, var(--surface)); }
+.cuPick input { accent-color: var(--agent); width: 15px; height: 15px; flex: none; }
+.cuPickText { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.cuPickText strong { font-size: 12.5px; font-weight: 600; }
+.cuPickText small { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cuManageHead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.cuManageHead .ghost svg { transform: rotate(180deg); }
+.cuManageList { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.cuManageRow { display: flex; align-items: center; gap: 8px; padding: 7px 8px 7px 10px; border-radius: 9px; border: 1px solid var(--edge); background: var(--quiet); }
+.cuManageRow .up svg { transform: rotate(180deg); }
+.cuRemove[data-armed] { color: var(--vscode-errorForeground, #df7774); }
+
+.cuLoading { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 54px 16px 60px; text-align: center; }
+.cuLoading .cuHorizon { position: relative; width: 120px; height: 56px; inset: auto; -webkit-mask-image: none; mask-image: none; }
+.cuLoading .cuSun { right: 23px; bottom: -18px; animation: cuBreathe 2.4s ease-in-out infinite; --sun: var(--amber); }
+.cuLoading p { margin: 6px 0 0; font-weight: 600; }
+.cuLoading small { color: var(--muted); font-size: 11.5px; }
+@keyframes cuBreathe { 50% { transform: translateY(-8px); opacity: .85; } }
+
+/* Tabs: Review, Board, Handoffs */
+.cuTabs { display: flex; gap: 2px; padding: 3px; border-radius: 10px; background: var(--quiet); border: 1px solid var(--edge); align-self: flex-start; max-width: 100%; overflow-x: auto; }
+.cuTab { padding: 5px 12px; border-radius: 7px; font-size: 12px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+.cuTab:hover { color: var(--fg); }
+.cuTab[aria-selected="true"] { color: var(--fg); background: var(--surface); box-shadow: 0 1px 3px #0002, 0 0 0 1px var(--edge); }
+
+/* Done, ageing and undo on cards */
+.cuDecision { display: flex; align-items: flex-start; gap: 10px; }
+.cuDecision .cuHeadline { flex: 1; }
+.cuDone { flex: none; font-size: 11.5px !important; padding: 3px 9px !important; color: color-mix(in srgb, var(--green) 80%, var(--fg)) !important; border: 1px solid color-mix(in srgb, var(--green) 35%, transparent); }
+.cuDone:hover { background: color-mix(in srgb, var(--green) 12%, transparent) !important; }
+.cuNext { align-items: center; }
+.cuNext .cuNextText { flex: 1; }
+.cuOpenLine .cuDone { margin-left: auto; }
+.cuAging { margin: -4px 0 0; font-size: 11.5px; color: color-mix(in srgb, var(--amber) 70%, var(--muted)); }
+.cuAgingTag { padding: 0 6px; border-radius: 999px; font-size: 10px; font-weight: 600; color: color-mix(in srgb, var(--amber) 80%, var(--fg)); background: color-mix(in srgb, var(--amber) 12%, transparent); }
+.cuDoneNote { display: flex; align-items: center; gap: 6px; margin: 0; padding: 6px 9px; border-radius: 8px; font-size: 12px; color: color-mix(in srgb, var(--green) 75%, var(--fg)); background: color-mix(in srgb, var(--green) 8%, transparent); }
+.cuDoneNote svg { width: 13px; height: 13px; flex: none; }
+.cuDoneNote span { flex: 1; min-width: 0; }
+.cuUndo { font-size: 11px !important; padding: 2px 8px !important; }
+
+/* One line per handoff; expand for the receipt */
+.cuTimeline { list-style: none; margin: 6px 0 2px; padding: 0 0 0 10px; display: flex; flex-direction: column; gap: 2px; border-left: 2px solid var(--edge); }
+.cuUpdate { position: relative; }
+.cuUpdate::before { content: ''; position: absolute; left: -15px; top: 11px; width: 8px; height: 8px; border-radius: 50%; background: var(--surface); border: 2px solid var(--tone); }
+.cuUpdate.superseded::before { border-color: var(--edge); }
+.cuUpdateLine { display: flex; align-items: baseline; gap: 7px; padding: 4px 6px; border-radius: 7px; cursor: pointer; list-style: none; font-size: 12.5px; min-width: 0; }
+.cuUpdateLine::-webkit-details-marker { display: none; }
+.cuUpdateLine:hover { background: var(--hover); }
+.cuUpdate.superseded .cuUpdateText { color: var(--muted); }
+.cuOutcome { flex: none; width: 14px; text-align: center; font-weight: 700; color: var(--tone); }
+.cuUpdateText { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+details[open] > .cuUpdateLine .cuUpdateText { white-space: normal; }
+.cuUpdateMeta { flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+.cuUpdateLine .cuNew { flex: none; }
+.cuUpdateText { min-width: 60px; }
+.cuProjectTag { flex: none; padding: 0 6px; border-radius: 5px; font-size: 10.5px; font-weight: 650; color: var(--fg); background: color-mix(in srgb, var(--fg) 8%, transparent); }
+.cuReceipt { display: flex; flex-direction: column; gap: 6px; margin: 2px 0 8px 27px; padding: 9px 11px; border-radius: 9px; background: var(--quiet); border: 1px solid var(--edge); animation: cuFade var(--settle) var(--ease); }
+.cuReceiptRows { margin: 0; display: grid; gap: 4px; }
+.cuReceiptRows > div { display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 8px; font-size: 12px; }
+.cuReceiptRows dt { color: var(--muted); font-weight: 600; font-size: 11px; padding-top: 1px; }
+.cuReceiptRows dd { margin: 0; overflow-wrap: anywhere; }
+
+/* Actions you can tick off */
+.cuAction { display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border-radius: 8px; }
+.cuAction input { margin-top: 2px; width: 15px; height: 15px; flex: none; accent-color: var(--green); cursor: pointer; }
+.cuAction.done .cuActionText > span:nth-child(2) { text-decoration: line-through; color: var(--muted); }
+.cuActionText { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; min-width: 0; flex: 1; font-size: 12.5px; }
+.cuActionMeta { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 10.5px; color: var(--muted); }
+.cuKind { flex: none; padding: 0 6px; border-radius: 5px; font-size: 10px; font-weight: 700; letter-spacing: .03em; text-transform: uppercase; }
+.cuKind.decision { color: color-mix(in srgb, var(--amber) 85%, var(--fg)); background: color-mix(in srgb, var(--amber) 14%, transparent); }
+.cuKind.next { color: color-mix(in srgb, var(--blue) 85%, var(--fg)); background: color-mix(in srgb, var(--blue) 13%, transparent); }
+.cuKind.open { color: var(--muted); background: color-mix(in srgb, var(--fg) 7%, transparent); }
+.cuActionList { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.cuActionList .cuAction { background: var(--surface); border: 1px solid var(--edge); cursor: grab; }
+.cuActionList .cuAction:hover { border-color: color-mix(in srgb, var(--fg) 22%, var(--edge)); }
+.cuGrip { flex: none; display: grid; place-items: center; width: 10px; padding-top: 2px; color: var(--muted); opacity: .55; cursor: grab; }
+.cuGrip svg { width: 8px; height: 13px; fill: currentColor; }
+.dragging { opacity: .45; }
+.cuDoneList { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; }
+.cuHandoffs { display: flex; flex-direction: column; gap: 10px; padding-bottom: 24px; }
+.cuHeadTools { margin-left: auto; flex: none; }
+.cuHeadTools .ghost { white-space: nowrap; }
+.cuHandoffs .cuGroupHead { flex-wrap: wrap; row-gap: 2px; }
+.cuFilters { display: flex; flex-wrap: wrap; gap: 5px; }
+.cuFilter { padding: 3px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 600; color: var(--muted); border: 1px solid var(--edge); }
+.cuFilter.on { color: var(--fg); background: color-mix(in srgb, var(--agent) 14%, transparent); border-color: color-mix(in srgb, var(--agent) 40%, transparent); }
+.cuDay { margin: 6px 0 -4px; font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.cuDayGroup { display: flex; flex-direction: column; }
+.cuDayGroup .cuTimeline { margin: 0; }
+
+/* Board */
+.cuBoard { display: flex; flex-direction: column; gap: 10px; padding-bottom: 24px; }
+.cuLane { display: flex; flex-direction: column; gap: 6px; padding: 9px; border-radius: 12px; background: var(--quiet); border: 1px dashed transparent; transition: border-color var(--quick), background var(--quick); }
+.cuLane.focus { background: color-mix(in srgb, var(--amber) 6%, var(--quiet)); }
+.cuLane.dropping, .cuDoneZone.dropping { border-color: var(--focus); background: color-mix(in srgb, var(--focus) 9%, var(--quiet)); }
+.cuLaneHead { display: flex; align-items: baseline; gap: 7px; padding: 0 3px; }
+.cuLaneHead h4 { margin: 0; font-size: 12px; font-weight: 700; }
+.cuLaneHead small { font-size: 11px; color: var(--muted); }
+.cuCount { min-width: 18px; padding: 0 5px; border-radius: 999px; font-size: 10.5px; font-weight: 700; text-align: center; color: var(--muted); background: color-mix(in srgb, var(--fg) 8%, transparent); }
+.cuLaneList { display: flex; flex-direction: column; gap: 6px; min-height: 30px; }
+.cuLaneEmpty { margin: 0; padding: 8px 6px; font-size: 11.5px; color: var(--muted); font-style: italic; }
+.cuBoardCard { position: relative; display: flex; flex-direction: column; gap: 4px; padding: 9px 10px 7px 12px; border-radius: 10px; background: var(--surface); border: 1px solid color-mix(in srgb, var(--tone) 25%, var(--edge)); cursor: grab; transition: box-shadow var(--quick), transform var(--quick); }
+.cuBoardCard::before { content: ''; position: absolute; left: -1px; top: 9px; bottom: 9px; width: 3px; border-radius: 0 3px 3px 0; background: var(--tone); }
+.cuBoardCard:hover, .cuBoardCard:focus-visible { box-shadow: 0 4px 14px #0002; }
+.cuBoardCard:active { cursor: grabbing; }
+.cuBoardHead { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.cuBoardHead strong { font-size: 13px; font-weight: 650; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cuBoardHead .cuMarker { width: 20px; height: 20px; border-radius: 6px; }
+.cuBoardHead .cuMarker .cuGlyph { width: 10px; height: 10px; }
+.cuBoardLine { margin: 0; font-size: 12px; color: color-mix(in srgb, var(--fg) 85%, var(--muted)); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.cuBoardNext { display: flex; gap: 5px; margin: 0; font-size: 11.5px; font-weight: 600; color: color-mix(in srgb, var(--tone) 70%, var(--fg)); }
+.cuBoardNext svg { width: 11px; height: 11px; margin-top: 3px; }
+.cuBoardMoves { display: flex; flex-wrap: wrap; gap: 2px; opacity: .0; max-height: 0; overflow: hidden; transition: opacity var(--quick), max-height var(--quick); }
+.cuBoardCard:hover .cuBoardMoves, .cuBoardCard:focus-within .cuBoardMoves { opacity: 1; max-height: 40px; }
+.cuBoardMoves .ghost { font-size: 11px; padding: 2px 7px; }
+.cuDoneZone { position: sticky; bottom: 10px; z-index: 3; display: flex; align-items: center; justify-content: center; gap: 8px; padding: 8px 12px; border-radius: 12px; font-size: 11.5px; text-align: center;
+  color: color-mix(in srgb, var(--green) 70%, var(--muted)); background: color-mix(in srgb, var(--surface) 92%, transparent); border: 1px dashed color-mix(in srgb, var(--green) 40%, var(--edge)); backdrop-filter: blur(6px);
+  transition: padding var(--quick), background var(--quick), box-shadow var(--quick); }
+.cuDragActive .cuDoneZone { padding: 20px 12px; font-size: 12.5px; font-weight: 600; background: color-mix(in srgb, var(--green) 10%, var(--surface)); box-shadow: 0 -6px 24px #0003; }
+.cuDragActive .cuLane:not(.waiting):not(.quiet) { border-color: color-mix(in srgb, var(--focus) 35%, transparent); }
+.cuDoneZone svg { width: 15px; height: 15px; flex: none; }
+@media (hover: none) { .cuBoardMoves { opacity: 1; max-height: none; } }
+@media (prefers-reduced-motion: reduce) { .cuReceipt { animation: none; } }
+@media (forced-colors: active) { .cuTab[aria-selected="true"], .cuBoardCard, .cuLane.dropping { outline: 1px solid Highlight; } }
+@container catchup (max-width: 520px) {
+  .cuBody { padding-inline: 12px; }
+  .cuReceiptRows > div { grid-template-columns: 1fr; gap: 0; }
+  .cuReceipt { margin-left: 6px; }
+  .cuUpdateMeta { display: none; }
+  .cuDecision { flex-direction: column; gap: 6px; }
+  .cuHero, .cuFooter, .cuBusy { margin-inline: -12px; padding-inline: 12px; }
+  .cuHeroTools { max-width: none; }
+  .cuHorizon { opacity: .45; }
+  .cuCardHead { flex-wrap: wrap; }
+  .cuBadges { order: 3; flex-basis: 100%; max-width: none; justify-content: flex-start; padding-left: 36px; }
+  .cuFooter { gap: 6px; padding-block: 8px 10px; }
+  .cuFooterText small { display: none; }
+  .cuRow { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+  .cuRowLine { display: none; }
+  .cuRecallRow, .cuRecapList > div, .cuCoverageList li { grid-template-columns: 1fr; gap: 2px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cuSun, .cuLoading .cuSun, .cuPacket { animation: none; }
+  .cuRecapMark circle, .cuRecapMark path { animation: none; stroke-dashoffset: 0; }
+}
+@media (forced-colors: active) {
+  .cuCard, .cuRow, .cuToken, .cuLabel, .cuConfidence, .cuNext, .cuPacket { border: 1px solid CanvasText; }
+  .cuGlyph { forced-color-adjust: none; color: CanvasText; }
+  .cuHorizon { display: none; }
 }

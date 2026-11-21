@@ -294,6 +294,7 @@ export class JarvisPanel {
       case 'forceQueued': return chat.forceQueued(message.id);
       case 'editQueued': return chat.editQueued(message.id);
       case 'saveQueued': return chat.saveQueued(message.id, message.text);
+      case 'editSent': return chat.editSent(message.id, message.text, { skills: selectedSkills(message.text, this.catalogs[chat.state.agent].skills) });
       case 'cancelQueued': return chat.cancelQueued(message.id);
       case 'resumeQueue': return chat.resumeQueue();
       case 'allowRetry': return chat.allowRetry(message.id, message.reviewKey);
