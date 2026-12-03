@@ -1,0 +1,79 @@
+# Jarvis in Yonder
+
+Jarvis can run as a stdio ACP agent. The bridge reuses Jarvis's Claude, Codex and Gemini adapters and prompt enhancement. It exposes chat, tool approvals, provider switching and native conversation resume. Autopilot, Catch-up and Telegram remain in the Jarvis hosts; they are not ACP commands.
+
+## Build and configure
+
+Run `npm run build` in this repository. The executor output includes `apps/executor/dist/acp.cjs` and its sibling `claude-agent-sdk.mjs`. Keep both files together when installing to a stable directory outside the build tree. Run `node /absolute/path/acp.cjs --help` for the CLI options.
+
+Add a custom server to Yonder's `agent_servers` setting, using absolute paths for Node and the installed bridge:
+
+```json
+{
+  "agent_servers": {
+    "jarvis": {
+      "type": "custom",
+      "command": "/absolute/path/to/node",
+      "args": ["/absolute/path/to/acp.cjs", "--agent", "claude", "--enhance", "auto"],
+      "env": {
+        "JARVIS_CLAUDE_PATH": "/absolute/path/to/claude",
+        "JARVIS_CODEX_PATH": "/absolute/path/to/codex",
+        "JARVIS_GEMINI_PATH": "/absolute/path/to/gemini"
+      }
+    }
+  }
+}
+```
+
+Sign in through the provider CLIs on the hub machine. A hub runs the configured agent on the selected machine. Configuring Jarvis on this laptop does not install it on SSH machines; select the local machine unless a remote installation has been separately authorized.
+
+The existing laptop setup uses `~/.local/lib/jarvis-acp`, `~/.config/yonder/settings.json` and the `yonder-hub` systemd user service. The editor connects to the hub at `100.83.195.54:7766`. The hub token stays in Yonder's private token file and editor keyring.
+
+## Thread controls and boundaries
+
+- `/jarvis` shows this thread's provider, mode, enhancement setting and native conversation ID.
+- `/agent claude`, `/agent codex` or `/agent gemini` switches provider. The new provider starts a new conversation; earlier messages are not transferred.
+- `/enhance on` and `/enhance off` control enhancement. The default enhancer is Claude; `--enhance-with same` uses the selected provider. Enhancement failures fall back to the original request.
+- Ask first, Auto and Plan are offered. Full access and persistent Always allow approvals are excluded. Provider support for Plan still applies.
+- State and provider conversation IDs are stored in `~/.local/share/jarvis-acp/sessions.json`. Provider-native history supplies replay; this is separate from Jarvis desktop history.
+
+Each thread owns its provider adapters, including threads sharing a folder. For independent ACP server processes, give each a separate `--data` directory; the state file does not coordinate concurrent writers. A single Yonder hub can host multiple threads in one bridge process. ACP v1 is negotiated; Yonder's v2 initialization also enables its state/title updates and reply IDs so hub listings and CLI turn completion work.
+
+## Enable HTTPS for phone Dispatch
+
+The installed Yonder version uses a separate native HTTPS listener for phone Dispatch. The editor's hub transport on port 7766 stays separate; changing its address to an HTTPS URL does not enable the phone page. The current service has no phone listener or TLS directory configured.
+
+1. Open the Tailscale admin console's [DNS page](https://login.tailscale.com/admin/dns). MagicDNS is already enabled on this tailnet. Under **HTTPS Certificates**, choose **Enable HTTPS** and review the consent prompt. Issued certificate hostnames appear in the public Certificate Transparency ledger. See [Tailscale's HTTPS instructions](https://tailscale.com/docs/how-to/set-up-https-certificates).
+2. On this laptop, create private Dispatch files and obtain a certificate for its full MagicDNS hostname. The account currently has no unprivileged Tailscale operator configured, so certificate issuance may need `sudo`:
+
+```bash
+umask 077
+install -d -m 700 "$HOME/.config/yonder/dispatch-tls"
+cd "$HOME/.config/yonder/dispatch-tls"
+test -s pairing-code || openssl rand -hex 32 > pairing-code
+sudo tailscale cert --cert-file "$PWD/cert.pem" --key-file "$PWD/key.pem" loq.tail39a90f.ts.net
+sudo chown "$USER:$(id -gn)" cert.pem key.pem
+chmod 600 cert.pem key.pem pairing-code
+```
+
+3. Run `systemctl --user edit yonder-hub` and add this override. It preserves the existing hub and Codex Dispatch settings while enabling the phone listener:
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/usr/lib/yonder/libexec/yonder-editor hub serve --listen 100.83.195.54:7766 --local-name loq --dispatch-codex %h/.local/bin/codex --dispatch-web-listen 100.83.195.54:8443 --dispatch-web-origin https://loq.tail39a90f.ts.net:8443 --dispatch-web-directory %h/.config/yonder/dispatch-tls
+```
+
+4. Check `yonder hub --hub 100.83.195.54:7766 list`. Once no threads are running or waiting for input, apply the service change:
+
+```bash
+systemctl --user daemon-reload
+systemctl --user restart yonder-hub
+systemctl --user status yonder-hub --no-pager
+```
+
+5. Connect the phone to Tailscale and open **https://loq.tail39a90f.ts.net:8443/dispatch**. Pair with the contents of the local `pairing-code` file, then allow microphone access for **Talk to Dispatch**. This code is separate from the hub token. Tailnet policy must permit the phone to reach TCP 8443; changes to shared policy require the tailnet owner's agreement.
+
+The listener binds to this laptop's Tailscale IP. Public internet sharing is a separate Tailscale Funnel feature and is unnecessary here. Certificates obtained with `tailscale cert` need renewal: rerun the certificate command before expiry, restore user ownership/private permissions, then restart the hub when idle. Keep the pairing code across renewals; replacing it revokes existing browser pairings.
+
+These are setup instructions. This task did not enable HTTPS in the tailnet, issue certificates, change the service's TLS flags or verify a phone browser.

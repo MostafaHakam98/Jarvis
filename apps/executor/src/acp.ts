@@ -1,0 +1,367 @@
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute } from 'node:path';
+import { createInterface } from 'node:readline';
+import type { Readable, Writable } from 'node:stream';
+import { ActionFailure } from '@jarvis/audio/errors';
+import { AGENT_IDS, AGENT_NAMES, UsageLimitReached, clip, type Agent, type AgentEvent, type AgentId, type Answer, type Ask, type HistoryMessage, type ImageInput, type Mode } from '../../vscode/src/agents/types.js';
+import { brief, worthRefining, type Refiner } from '../../vscode/src/refine.js';
+import { APP_VERSION } from '../../vscode/src/version.js';
+
+/**
+ * Jarvis as an Agent Client Protocol (ACP) agent over stdio, so ACP clients such as Yonder or Zed can start it like
+ * claude-acp or codex-acp. It reuses Jarvis's provider adapters and prompt enhancement; the user's provider CLIs keep
+ * their own logins. Full access and "Always allow" are not offered, because an ACP client may be a phone.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Json = any;
+
+export const ACP_MODES: { id: Mode; name: string; description: string }[] = [
+  { id: 'ask', name: 'Ask first', description: 'Approve each change and command.' },
+  { id: 'auto', name: 'Auto', description: 'Edits in the workspace run without asking; other actions still ask.' },
+  { id: 'plan', name: 'Plan', description: 'Read and propose only.' },
+];
+const COMMANDS = [
+  { name: 'agent', description: 'Switch the provider for this thread: claude, codex or gemini.', input: { hint: 'claude | codex | gemini' } },
+  { name: 'enhance', description: 'Turn prompt enhancement on or off for this thread.', input: { hint: 'on | off' } },
+  { name: 'jarvis', description: 'Show the provider, mode and enhancement this thread uses.' },
+];
+const REFINE_TIMEOUT = 30_000;
+const RECENT = 6;
+const MAX_SAVED = 500;
+const MAX_OUTPUT = 20_000;
+
+export interface SavedSession { id: string; cwd: string; agent: AgentId; mode: Mode; enhance: boolean; conversation?: string; title?: string; updatedAt: number }
+export interface AcpOptions {
+  input: Readable; output: Writable;
+  /** Provider adapters for one thread. Adapters retain live conversation state and cannot be shared across threads. */
+  agents(cwd: string): Record<AgentId, Agent>;
+  refiner?(agents: Record<AgentId, Agent>): Refiner | undefined;
+  /** Where thread settings and provider conversation ids are kept, so threads reopen after a restart. */
+  store?: string;
+  defaultAgent?: AgentId;
+  enhance?: boolean;
+  log?(text: string): void;
+}
+interface Live { saved: SavedSession; running?: AbortController | undefined; recent: HistoryMessage[]; messageId?: string }
+class RpcError extends Error { constructor(readonly code: number, message: string) { super(message); } }
+
+const text = (value: string) => ({ type: 'content', content: { type: 'text', text: value } });
+const toolStatus = { running: 'in_progress', done: 'completed', error: 'failed' } as const;
+const workerStatus = { running: 'in_progress', done: 'completed', error: 'failed', stopped: 'failed', unknown: 'completed' } as const;
+const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+
+/** ACP prompt blocks to Jarvis input: text and embedded files become text, supported images stay images. */
+export function promptInput(blocks: Json[]): { text: string; images: ImageInput[] } {
+  const parts: string[] = []; const images: ImageInput[] = [];
+  for (const block of Array.isArray(blocks) ? blocks : []) {
+    if (block?.type === 'text' && typeof block.text === 'string') parts.push(block.text);
+    else if (block?.type === 'image' && imageTypes.has(block.mimeType) && typeof block.data === 'string') images.push({ mimeType: block.mimeType, base64: block.data });
+    else if (block?.type === 'resource' && typeof block.resource?.text === 'string') parts.push(`File ${block.resource.uri ?? ''}:\n${block.resource.text}`);
+    else if (block?.type === 'resource_link' && typeof block.uri === 'string') parts.push(`See ${block.uri}`);
+  }
+  return { text: parts.join('\n\n').trim(), images };
+}
+
+export class JarvisAcp {
+  private readonly sessions = new Map<string, Live>();
+  private readonly providers = new Map<string, { agents: Record<AgentId, Agent>; refiner: Refiner | undefined }>();
+  private readonly pending = new Map<number, (message: Json) => void>();
+  private saved: SavedSession[] = [];
+  private next = 0;
+  private closed = false;
+  /** Yonder requests v2 and tracks turns through state updates, including when the agent negotiates ACP v1. */
+  private reportState = false;
+  /** Resolves when the client closes stdin. */
+  readonly done: Promise<void>;
+
+  constructor(private readonly options: AcpOptions) {
+    this.saved = this.load();
+    const lines = createInterface({ input: options.input });
+    lines.on('line', line => { void this.receive(line); });
+    this.done = new Promise(resolve => lines.once('close', () => { this.dispose(); resolve(); }));
+  }
+
+  private load(): SavedSession[] {
+    if (!this.options.store) return [];
+    try {
+      const data = JSON.parse(readFileSync(this.options.store, 'utf8'));
+      return Array.isArray(data?.sessions) ? data.sessions.filter((item: Json) => typeof item?.id === 'string' && typeof item.cwd === 'string' && AGENT_IDS.includes(item.agent)) : [];
+    } catch { return []; }
+  }
+  private persist() {
+    if (!this.options.store) return;
+    this.saved.sort((a, b) => b.updatedAt - a.updatedAt); this.saved.length = Math.min(this.saved.length, MAX_SAVED);
+    try {
+      mkdirSync(dirname(this.options.store), { recursive: true, mode: 0o700 });
+      const temporary = `${this.options.store}.${process.pid}.tmp`;
+      writeFileSync(temporary, JSON.stringify({ version: 1, sessions: this.saved }, null, 1), { mode: 0o600 });
+      renameSync(temporary, this.options.store);
+    } catch (error) { this.options.log?.(`Could not save Jarvis threads: ${String(error)}`); }
+  }
+
+  private write(message: Json) { if (!this.closed) this.options.output.write(`${JSON.stringify(message)}\n`); }
+  private update(sessionId: string, update: Json) {
+    if (this.reportState && /^(agent_message_chunk|agent_thought_chunk)$/.test(update.sessionUpdate)) update = { ...update, messageId: this.sessions.get(sessionId)?.messageId ?? sessionId };
+    this.write({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update } });
+  }
+  private state(sessionId: string, state: 'running' | 'requires_action' | 'idle') { if (this.reportState) this.update(sessionId, { sessionUpdate: 'state_update', state }); }
+  private call(method: string, params: Json, signal: AbortSignal): Promise<Json> {
+    const id = ++this.next;
+    return new Promise((resolve, reject) => {
+      if (signal.aborted) { reject(new Error('aborted')); return; }
+      const abort = () => { this.pending.delete(id); reject(new Error('aborted')); };
+      signal.addEventListener('abort', abort, { once: true });
+      this.pending.set(id, message => { signal.removeEventListener('abort', abort); if (message.error) reject(new Error(message.error.message ?? 'Client refused the request.')); else resolve(message.result); });
+      this.write({ jsonrpc: '2.0', id, method, params });
+    });
+  }
+
+  private async receive(line: string) {
+    let message: Json;
+    try { message = JSON.parse(line); } catch { this.write({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }); return; }
+    if (!message || typeof message !== 'object') return;
+    if (message.method === undefined) {
+      if (typeof message.id === 'number') { const resolve = this.pending.get(message.id); this.pending.delete(message.id); resolve?.(message); }
+      return;
+    }
+    if (message.id === undefined) {
+      if (message.method === 'session/cancel') this.sessions.get(message.params?.sessionId)?.running?.abort();
+      return;
+    }
+    try { this.write({ jsonrpc: '2.0', id: message.id, result: await this.handle(message.method, message.params ?? {}) ?? null }); }
+    catch (error) {
+      const code = error instanceof RpcError ? error.code : -32603;
+      const detail = error instanceof Error ? error.message : String(error);
+      this.write({ jsonrpc: '2.0', id: message.id, error: { code, message: detail } });
+    }
+  }
+
+  private handle(method: string, params: Json): Promise<Json> | Json {
+    switch (method) {
+      case 'initialize': this.reportState = params.protocolVersion >= 2; return {
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true, promptCapabilities: { image: true, embeddedContext: true }, sessionCapabilities: { list: {}, resume: {} } },
+        authMethods: [], agentInfo: { name: 'jarvis', title: 'Jarvis', version: APP_VERSION },
+      };
+      case 'authenticate': return {};
+      case 'session/new': return this.create(params);
+      case 'session/load': return this.open(params, true);
+      case 'session/resume': return this.open(params, false);
+      case 'session/list': return this.list(params);
+      case 'session/set_mode': return this.setMode(params);
+      case 'session/prompt': return this.prompt(params);
+      default: throw new RpcError(-32601, `Method not found: ${method}`);
+    }
+  }
+
+  private providersFor(saved: SavedSession) {
+    let providers = this.providers.get(saved.id);
+    if (!providers) { const agents = this.options.agents(saved.cwd); providers = { agents, refiner: this.options.refiner?.(agents) }; this.providers.set(saved.id, providers); }
+    return providers;
+  }
+  private modes(saved: SavedSession) { return { currentModeId: saved.mode, availableModes: ACP_MODES }; }
+  private announce(sessionId: string) {
+    setImmediate(() => {
+      this.update(sessionId, { sessionUpdate: 'available_commands_update', availableCommands: COMMANDS });
+      const title = this.sessions.get(sessionId)?.saved.title;
+      if (this.reportState && title) this.update(sessionId, { sessionUpdate: 'session_info_update', title });
+    });
+  }
+  private live(sessionId: unknown): Live {
+    const live = typeof sessionId === 'string' ? this.sessions.get(sessionId) : undefined;
+    if (!live) throw new RpcError(-32602, 'Unknown Jarvis thread. Open it again or start a new one.');
+    return live;
+  }
+
+  private create(params: Json) {
+    const cwd = params.cwd;
+    if (typeof cwd !== 'string' || !isAbsolute(cwd)) throw new RpcError(-32602, 'session/new needs an absolute cwd.');
+    const saved: SavedSession = { id: randomUUID(), cwd, agent: this.options.defaultAgent ?? 'claude', mode: 'ask', enhance: this.options.enhance ?? true, updatedAt: Date.now() };
+    this.saved.push(saved); this.persist();
+    this.sessions.set(saved.id, { saved, recent: [] });
+    this.announce(saved.id);
+    return { sessionId: saved.id, modes: this.modes(saved) };
+  }
+
+  private async open(params: Json, replay: boolean) {
+    const saved = this.saved.find(item => item.id === params.sessionId);
+    if (!saved) throw new RpcError(-32602, 'Jarvis has no thread with that id on this machine.');
+    if (typeof params.cwd === 'string' && isAbsolute(params.cwd)) saved.cwd = params.cwd;
+    const live: Live = this.sessions.get(saved.id) ?? { saved, recent: [] };
+    this.sessions.set(saved.id, live);
+    if (replay && saved.conversation) {
+      try {
+        const history = await this.providersFor(saved).agents[saved.agent].history(saved.cwd, saved.conversation);
+        for (const message of history) {
+          live.messageId = randomUUID();
+          this.update(saved.id, { sessionUpdate: message.role === 'user' ? 'user_message_chunk' : 'agent_message_chunk', content: { type: 'text', text: message.text } });
+        }
+        live.recent = history.slice(-RECENT);
+      } catch (error) { this.options.log?.(`Could not read ${AGENT_NAMES[saved.agent]} history: ${String(error)}`); }
+    }
+    this.announce(saved.id);
+    return { modes: this.modes(saved) };
+  }
+
+  private list(params: Json) {
+    const cwd = typeof params.cwd === 'string' ? params.cwd : undefined;
+    return { sessions: this.saved.filter(item => !cwd || item.cwd === cwd).map(item => ({ sessionId: item.id, cwd: item.cwd, title: item.title ?? 'Jarvis thread', updatedAt: new Date(item.updatedAt).toISOString() })) };
+  }
+
+  private setMode(params: Json) {
+    const live = this.live(params.sessionId);
+    if (!ACP_MODES.some(mode => mode.id === params.modeId)) throw new RpcError(-32602, 'Jarvis offers Ask first, Auto and Plan over ACP.');
+    live.saved.mode = params.modeId; live.saved.updatedAt = Date.now(); this.persist();
+    return {};
+  }
+
+  private say(sessionId: string, message: string) { this.update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: message } }); }
+
+  /** Jarvis's own commands. Returns true when the prompt was one of them. */
+  private command(live: Live, prompt: string): boolean {
+    const match = /^\/(agent|enhance|jarvis)\b\s*(.*)$/i.exec(prompt.trim());
+    if (!match) return false;
+    const [, name, rawArgument] = match; const argument = (rawArgument ?? '').trim().toLowerCase(); const saved = live.saved;
+    if (name!.toLowerCase() === 'agent') {
+      if (!AGENT_IDS.includes(argument as AgentId)) { this.say(saved.id, `Use /agent claude, /agent codex or /agent gemini. This thread uses ${AGENT_NAMES[saved.agent]}.`); return true; }
+      if (argument !== saved.agent) {
+        saved.agent = argument as AgentId; delete saved.conversation; live.recent = [];
+        this.say(saved.id, `Switched to ${AGENT_NAMES[saved.agent]}. It starts a new conversation and has not seen the messages above.`);
+      } else this.say(saved.id, `This thread already uses ${AGENT_NAMES[saved.agent]}.`);
+    } else if (name!.toLowerCase() === 'enhance') {
+      if (argument !== 'on' && argument !== 'off') { this.say(saved.id, `Use /enhance on or /enhance off. Enhancement is ${saved.enhance ? 'on' : 'off'}.`); return true; }
+      saved.enhance = argument === 'on';
+      this.say(saved.id, `Prompt enhancement is ${saved.enhance ? 'on' : 'off'} for this thread.`);
+    } else {
+      const mode = ACP_MODES.find(item => item.id === saved.mode)?.name ?? saved.mode;
+      this.say(saved.id, `Jarvis ${APP_VERSION}: ${AGENT_NAMES[saved.agent]}, mode ${mode}, enhancement ${saved.enhance ? 'on' : 'off'}${saved.conversation ? `, conversation ${saved.conversation}` : ', no conversation yet'}.`);
+    }
+    saved.updatedAt = Date.now(); this.persist();
+    return true;
+  }
+
+  private async prompt(params: Json) {
+    const live = this.live(params.sessionId);
+    if (live.running) throw new RpcError(-32000, 'Jarvis is still working on the previous request in this thread.');
+    const { saved } = live;
+    const input = promptInput(params.prompt);
+    if (!input.text && !input.images.length) throw new RpcError(-32602, 'The prompt is empty.');
+    live.messageId = randomUUID();
+    this.state(saved.id, 'running');
+    if (this.command(live, input.text)) { this.state(saved.id, 'idle'); return { stopReason: 'end_turn' }; }
+    const abort = new AbortController(); live.running = abort;
+    const streamed = new Set<string>(); const tools = new Set<string>(); const replies: string[] = [];
+    try {
+      const { agents, refiner } = this.providersFor(saved);
+      const agent = agents[saved.agent];
+      await agent.check();
+      let request = input.text;
+      if (saved.enhance && refiner && refiner.mode !== 'off' && worthRefining(request)) request = await this.enhance(live, refiner, request, abort.signal);
+      if (!saved.title) {
+        saved.title = clip(input.text.split('\n')[0] ?? 'Jarvis thread', 80);
+        if (this.reportState) this.update(saved.id, { sessionUpdate: 'session_info_update', title: saved.title });
+      }
+      await agent.run({ text: request, mode: saved.mode, cwd: saved.cwd, ...(input.images.length ? { images: input.images } : {}), ...(saved.conversation ? { conversationId: saved.conversation } : {}) }, {
+        emit: event => { if (!abort.signal.aborted) this.forward(live, event, streamed, tools, replies); },
+        ask: (ask, signal) => this.ask(saved.id, ask, signal),
+      }, abort.signal);
+      return { stopReason: abort.signal.aborted ? 'cancelled' : 'end_turn' };
+    } catch (error) {
+      if (abort.signal.aborted) return { stopReason: 'cancelled' };
+      if (error instanceof UsageLimitReached) throw new RpcError(-32000, `${error.message}${error.resetsAt ? ` It resets at ${new Date(error.resetsAt).toISOString()}.` : ''}`);
+      throw new RpcError(-32000, error instanceof ActionFailure ? error.message : `Jarvis could not finish: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      live.running = undefined;
+      live.recent = [...live.recent, { role: 'user' as const, text: input.text }, ...(replies.length ? [{ role: 'assistant' as const, text: replies.join('\n\n') }] : [])].slice(-RECENT);
+      saved.updatedAt = Date.now(); this.persist();
+      this.state(saved.id, 'idle');
+    }
+  }
+
+  private async enhance(live: Live, refiner: Refiner, original: string, signal: AbortSignal): Promise<string> {
+    const { saved } = live;
+    const limit = AbortSignal.any([signal, AbortSignal.timeout(refiner.timeoutMs ?? REFINE_TIMEOUT)]);
+    try {
+      const refined = await refiner.refine({ text: original, voice: false, executor: saved.agent, mode: saved.mode, cwd: saved.cwd, workspace: saved.cwd, attachments: [], recent: live.recent }, limit);
+      if (refined.text.trim() === original.trim()) return original;
+      this.update(saved.id, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: `Jarvis enhanced the request (${refined.by}):\n\n${refined.text}\n\n` } });
+      return brief(refined.text, original);
+    } catch (error) {
+      if (signal.aborted) throw error;
+      this.update(saved.id, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: limit.aborted ? 'Enhancing took too long, so the request was sent as written.\n\n' : 'Could not enhance the request, so it was sent as written.\n\n' } });
+      return original;
+    }
+  }
+
+  private forward(live: Live, event: AgentEvent, streamed: Set<string>, tools: Set<string>, replies: string[]) {
+    const { saved } = live; const sessionId = saved.id;
+    switch (event.type) {
+      case 'session': saved.conversation = event.id; this.persist(); return;
+      case 'text': if (event.workerId) return; streamed.add(event.id); this.update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: event.delta } }); return;
+      case 'textDone': if (event.workerId) return; replies.push(event.text); if (!streamed.has(event.id)) this.update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: event.text } }); return;
+      case 'thinking': streamed.add(`thinking:${event.id}`); this.update(sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: event.delta } }); return;
+      case 'thinkingDone': if (!streamed.has(`thinking:${event.id}`)) this.update(sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: event.text } }); return;
+      case 'tool': {
+        const content = [...(event.detail ? [text(clip(event.detail, MAX_OUTPUT))] : []), ...(event.output ? [text(clip(event.output, MAX_OUTPUT))] : [])];
+        if (!tools.has(event.id)) {
+          tools.add(event.id);
+          this.update(sessionId, { sessionUpdate: 'tool_call', toolCallId: event.id, title: event.title ?? 'Tool', kind: 'other', status: toolStatus[event.status], ...(content.length ? { content } : {}) });
+        } else this.update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: event.id, status: toolStatus[event.status], ...(event.title ? { title: event.title } : {}), ...(content.length ? { content } : {}) });
+        return;
+      }
+      case 'worker': {
+        const id = `worker:${event.id}`; const content = event.result ? [text(clip(event.result, MAX_OUTPUT))] : [];
+        if (!tools.has(id)) { tools.add(id); this.update(sessionId, { sessionUpdate: 'tool_call', toolCallId: id, title: `Subagent: ${event.label}`, kind: 'think', status: workerStatus[event.status], ...(content.length ? { content } : {}) }); }
+        else this.update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: id, status: workerStatus[event.status], ...(content.length ? { content } : {}) });
+        return;
+      }
+      default: return;
+    }
+  }
+
+  /** Asks the client to choose; resolves undefined when the client cancels or the turn stops. */
+  private async choose(sessionId: string, title: string, detail: string | undefined, options: { optionId: string; name: string; kind: string }[], signal: AbortSignal): Promise<string | undefined> {
+    const toolCallId = `ask:${randomUUID()}`;
+    this.update(sessionId, { sessionUpdate: 'tool_call', toolCallId, title, kind: 'other', status: 'pending', ...(detail ? { content: [text(clip(detail, MAX_OUTPUT))] } : {}) });
+    let chosen: string | undefined;
+    this.state(sessionId, 'requires_action');
+    try {
+      const result = await this.call('session/request_permission', { sessionId, toolCall: { toolCallId, title }, options }, signal);
+      chosen = result?.outcome?.outcome === 'selected' && typeof result.outcome.optionId === 'string' ? result.outcome.optionId : undefined;
+    } catch { chosen = undefined; }
+    if (!signal.aborted) this.state(sessionId, 'running');
+    const allowed = chosen !== undefined && !/^(deny|reject)/.test(chosen);
+    this.update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId, status: allowed ? 'completed' : 'failed' });
+    return chosen;
+  }
+
+  private async ask(sessionId: string, ask: Ask, signal: AbortSignal): Promise<Answer> {
+    if (ask.kind === 'permission') {
+      const chosen = await this.choose(sessionId, ask.title, ask.detail, [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }], signal);
+      return { kind: 'permission', decision: chosen === 'allow' ? 'allow' : 'deny' };
+    }
+    if (ask.kind === 'plan') {
+      const chosen = await this.choose(sessionId, 'Approve this plan?', ask.plan, [{ optionId: 'approve', name: 'Approve plan', kind: 'allow_once' }, { optionId: 'reject', name: 'Keep planning', kind: 'reject_once' }], signal);
+      return { kind: 'plan', approve: chosen === 'approve' };
+    }
+    if (ask.kind === 'questions') {
+      const answers: string[] = [];
+      for (const question of ask.questions) {
+        const options = question.options.map((option, index) => ({ optionId: `option:${index}`, name: option.label, kind: 'allow_once' }));
+        const chosen = await this.choose(sessionId, question.question, question.options.map(option => `${option.label}${option.description ? `: ${option.description}` : ''}`).join('\n'), options, signal);
+        answers.push(question.options[Number(chosen?.slice('option:'.length))]?.label ?? '');
+      }
+      return { kind: 'questions', answers };
+    }
+    return { kind: 'refine', send: 'refined' };
+  }
+
+  dispose() {
+    if (this.closed) return;
+    this.closed = true;
+    for (const live of this.sessions.values()) live.running?.abort();
+    for (const providers of this.providers.values()) for (const agent of Object.values(providers.agents)) { try { agent.dispose(); } catch { /* already stopped */ } }
+    this.providers.clear();
+  }
+}

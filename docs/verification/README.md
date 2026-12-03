@@ -1,12 +1,12 @@
 # Verification and outstanding acceptance
 
-Updated 20 November 2026. This register replaces the superseded 0.9.x component grades and completed implementation narratives. Source implementation, automated evidence, installed payloads and real device/account acceptance are separate facts.
+Updated 3 December 2026. This register replaces the superseded 0.9.x component grades and completed implementation narratives. Source implementation, automated evidence, installed payloads and real device/account acceptance are separate facts.
 
 ## Baseline and current change
 
 Version 0.14.0 (Autopilot) is packaged and installed as the VS Code extension; the desktop app remains 0.13.1 until it is repackaged. Version 0.13.1 was the previous desktop and extension release. It adds the Catch-up handoff timeline, Mark done, a drag-and-drop Board and a cross-project Handoffs view, and fixes handoffs being lost in long or continued conversations. 0.13.0 added Catch-up (a toolbar-toggled review across followed projects) and Markdown task receipts, plus provider and speech memory fixes; its [verification record](catch-up.md) lists the automated, native-smoke and installation evidence. 0.12.0 added durable queue recovery, calendar jobs with a durable Telegram/email outbox, and single-executor mission control ([record](jobs-missions.md), [queue recovery](recovery.md)). Running windows were not restarted. The executor is staged on this laptop with its service disabled; no always-on server is deployed.
 
-Automated tests do not imply a real Telegram bot, SMTP account, server deployment, normal app reload or remote pipeline. The only Git remote is a private GitHub mirror of the feature branches.
+Automated tests do not imply a real Telegram bot, SMTP account, server deployment, normal app reload or remote pipeline. The only Git remote is GitHub; the Autopilot checkpoint is now published on `devel`, with hosted CI failures recorded in its [checkpoint record](autopilot-checkpoint.md).
 
 ## Open acceptance gates
 
@@ -28,11 +28,12 @@ Automated tests do not imply a real Telegram bot, SMTP account, server deploymen
 | Browser context | Real local dev server, element/error/screenshot attachment and reviewed send to a selected provider. Preview is an external isolated Chrome window. |
 | MCP | Authenticate a trusted test server and exercise a supported form with installed provider versions. Fake-process tests do not establish OAuth acceptance. |
 | Inline suggestions | Actual Claude model quality/latency and Tab/Escape behavior. Other completion providers and predictive cross-file editing are not implemented. |
-| Providers | The 0.13.1 VS Code and installed-desktop native smokes received live Claude and Codex answers; authenticated Gemini model requests remain untested. Native Gemini history/import/steering and tool-free enhancement remain unsupported. |
+| Providers | The 0.13.1 VS Code and installed-desktop native smokes received live Claude and Codex answers. Authenticated Gemini returned a marker through the Jarvis/Yonder bridge on 3 December; native desktop/extension Gemini scenarios remain separately unverified. Native Gemini history/import/steering and tool-free enhancement remain unsupported. |
+| Yonder ACP bridge | [Verification record](yonder.md): 502 unit tests, build, live Codex/Gemini replies, a Claude file approval, hub restart/native Codex continuation and Dispatch inspection passed. Claude final completion hit its account limit. HTTPS, phone browser pairing and microphone/voice remain unverified; [setup instructions](../guides/yonder.md#enable-https-for-phone-dispatch). |
 | Executor deployment | Select an always-on Linux host, checkout, provider logins and a dedicated bot. Prove job/mission/approval/delivery across restart and laptop-off operation. 0.13.1 is staged on this laptop with its service disabled and no token; no external server is deployed. |
 | Recovery | Physical host kill/restart, native installed desktop/extension and real paired Telegram `/queue` checks. Follow [recovery acceptance](recovery.md). |
 | Accessibility | Actual assistive technology, keyboard use and reduced-motion/device checks beyond automated browser assertions. |
-| Remote CI/publication | Obtain the authoritative repository URL, run configured workflows and retain artifacts. Push requires the user's confirmation; protected branches and no-merge rules remain in force. |
+| Remote CI/publication | Autopilot `743724d` was merged into `devel` as `7635ccb` via PR #2 with explicit user authorization. Hosted Linux CI fails on missing `safe-git`; Windows setup testing fails on missing `Get-FileHash`. Fix and rerun these checks before claiming a passing hosted release. Future publication remains subject to the user's Git rules. |
 
 Basic Telegram text, voice input and repaired connectivity were previously user-confirmed. Do not infer the remaining scenarios passed from that confirmation. Automated tests exercise controlled providers/transport; hardware and account quality remain separate.
 
