@@ -1227,3 +1227,26 @@ test('a thinking block that never received text does not wait forever', async ()
   const thinking = chat.transcript.filter(entry => entry.kind === 'thinking').map(entry => entry.kind === 'thinking' && entry.text);
   assert.deepEqual(thinking, ['No reasoning was shared for this step.', 'Reading the config.']);
 });
+
+test('an unattended Autopilot turn runs in full with Jarvis approving, refuses what stays yours, and a phone request can never ask for full', async () => {
+  const { chat, agents } = fixture();
+  chat.setMode('full');
+  const answers: string[] = [];
+  agents.claude.script = async hooks => {
+    for (const title of ['Bash npm test', 'Bash git push origin HEAD', 'Edit /etc/hosts']) {
+      const answer = await hooks.ask({ kind: 'permission', title, canAlways: false }, new AbortController().signal);
+      answers.push(`${title}=${answer.kind === 'permission' ? answer.decision : '?'}`);
+    }
+    hooks.emit({ type: 'done', summary: '1s' });
+  };
+  await chat.send('Do the step', false, undefined, { via: 'telegram', modeCeiling: 'full', unattended: true });
+  assert.equal(agents.claude.runs[0]!.mode, 'full');
+  assert.deepEqual(answers, ['Bash npm test=allow', 'Bash git push origin HEAD=deny', 'Edit /etc/hosts=deny']);
+  assert.ok(chat.transcript.some(entry => entry.kind === 'notice' && /Jarvis refused "Bash git push origin HEAD": pushing/.test(entry.text)));
+  agents.claude.script = async hooks => { hooks.emit({ type: 'done', summary: '1s' }); };
+  await chat.send('Phone work', false, undefined, { via: 'telegram', modeCeiling: 'full' });
+  assert.equal(agents.claude.runs[1]!.mode, 'auto', 'without the unattended flag, a remote request stays within the phone ceiling');
+  const strict = new Chat(agents, '/work', { conversation: () => undefined, remember: () => {} }, () => {}, 'claude', 'full', undefined, '', undefined, undefined, undefined, () => 'ask');
+  await strict.send('Unattended but not allowed', false, undefined, { via: 'telegram', modeCeiling: 'full', unattended: true });
+  assert.equal(agents.claude.runs[2]!.mode, 'ask', 'an Ask phone ceiling also holds unattended work back');
+});

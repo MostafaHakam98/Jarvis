@@ -4,7 +4,11 @@ import { AwayMode, awaySummary, type AwayCheck } from '../../../vscode/src/away.
 import { appendFile } from 'node:fs/promises';
 import { createHash, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
-import type { MissionRequest, RemoteSheet, RoutineRequest, RoutinesSnapshot } from '../../../vscode/src/protocol.js';
+import type { AutopilotHostMessage, AutopilotRequest, AutopilotSnapshot, AutopilotView, MissionRequest, RemoteSheet, RoutineRequest, RoutinesSnapshot } from '../../../vscode/src/protocol.js';
+import { Autopilots, specFromDraft, type Autopilot, type AutopilotDecision, type AutopilotSpec } from './autopilot.js';
+import { AUTOPILOT_OPTION_LABEL, DEFAULT_LIMITS, presetOf, presetRules, type AutopilotOption } from './autopilot-policy.js';
+import { renderRoadmap } from './roadmap.js';
+import { quotaLines } from './quota.js';
 import type { Secrets, Settings } from '../../../vscode/src/platform.js';
 import type { DesktopState } from '../platform.js';
 import type { JsonFile } from '../store.js';
@@ -47,10 +51,12 @@ export function stateStore(state: JsonFile<DesktopState>): RemoteStore {
 export interface RemoteControlOptions {
   /** Machine-local ownership, shared by desktop and VS Code. Tests may omit it. */
   ownership?: { acquire(token: string): Promise<boolean>; release(token?: string): void };
-  awayHost?: { label: string; inspect(): Promise<AwayCheck[]>; keepAwake?(enabled: boolean): void; lifecycle(): AwayCheck };
+  awayHost?: { label: string; inspect(): Promise<AwayCheck[]>; keepAwake?(enabled: boolean): void; lifecycle(): AwayCheck; keepsAwake?(): boolean };
   awayChanged?(snapshot: import('../../../vscode/src/away.js').AwaySnapshot): void;
   /** Saved routines or their run state changed: an open Routines dialog updates. */
   routinesChanged?(snapshot: RoutinesSnapshot): void;
+  /** Autopilot state changed: an open Autopilot view updates. */
+  autopilotChanged?(message: AutopilotHostMessage): void;
   settings: Settings;
   secrets: Secrets;
   state: JsonFile<DesktopState>;
@@ -71,6 +77,8 @@ export interface RoutineSession {
   workspace: RemoteWorkspace;
   observe(listener: (event: TurnEvent) => void): { dispose(): void };
   run(signal: AbortSignal): Promise<string>;
+  /** The provider's latest usage report in this session (plan windows), for the quota governor. */
+  usage?(): import('../../../vscode/src/agents/types.js').Usage | undefined;
   dispose(): void;
 }
 
@@ -92,11 +100,12 @@ export class RemoteControl {
   readonly repositories: RemoteRepositories;
   readonly routines: Routines;
   readonly missions: Missions;
+  readonly autopilots: Autopilots;
   readonly outbox: Outbox;
   readonly jobSettings: JobSettings;
   readonly emails: EmailAddresses;
   /** Decision buttons sent to the phone: mission decisions and failed deliveries. */
-  private readonly decisionTokens = new Map<string, { key: string; mission?: string; decision?: string; delivery?: string; option: DecisionOption | 'discard' }>();
+  private readonly decisionTokens = new Map<string, { key: string; mission?: string; decision?: string; delivery?: string; option: DecisionOption | AutopilotOption | 'discard' }>();
   private readonly routineBridges = new Set<RemoteBridge>();
   private readonly announced = new Set<string>();
   private readonly announcing = new Set<string>();
@@ -128,14 +137,28 @@ export class RemoteControl {
     this.emails = new EmailAddresses(options.state);
     this.outbox = new Outbox({ state: options.state, send: delivery => this.transport(delivery), quiet: owner => this.jobSettings.quiet(owner), changed: () => this.jobsChanged() });
     const available = () => this.connected && !!this.bridge.pairing;
-    this.routines = new Routines({ state: options.state, pairing: () => this.bridge.pairing, available, outbox: this.outbox, blocked: () => !!this.missions?.busy,
+    // Missions and Autopilot keep working through a Telegram outage while the remote is on; questions wait for it to return.
+    const working = () => this.running && !!this.bridge.pairing;
+    this.routines = new Routines({ state: options.state, pairing: () => this.bridge.pairing, available, outbox: this.outbox, blocked: () => !!this.missions?.busy || !!this.autopilots?.busy,
       run: (task, signal) => this.runSession(task, { repository: task.repository, repositoryPath: task.repositoryPath, owner: task.owner, label: `Routine ${task.name}` }, signal),
       changed: () => this.jobsChanged() });
-    this.missions = new Missions({ state: options.state, pairing: () => this.bridge.pairing, available, outbox: this.outbox, blocked: () => this.routines.busy,
+    this.missions = new Missions({ state: options.state, pairing: () => this.bridge.pairing, available: working, outbox: this.outbox, blocked: () => this.routines.busy || !!this.autopilots?.busy,
       resolve: name => this.repositories.resolve(name), changed: () => this.jobsChanged(),
-      decide: async mission => { const id = mission.decision?.id; await this.announce(mission); if (id) this.announced.add(id); },
+      decide: async mission => {
+        // An Autopilot answers its missions' decisions by its rules, and escalates only those you asked to see.
+        if (this.autopilots?.owns(mission)) { void this.autopilots.tick().catch(() => {}); return; }
+        const id = mission.decision?.id; await this.announce(mission); if (id) this.announced.add(id);
+      },
+      provider: mission => this.autopilots?.provider(mission), limited: (mission, resetsAt) => this.autopilots?.limited(mission, resetsAt),
       run: (spec, signal) => this.runSession({ id: `mission-${spec.session}`, name: spec.name, agent: spec.agent, mode: spec.mode, prompt: spec.prompt },
         { repository: spec.repository, repositoryPath: spec.repositoryPath, label: `Mission ${spec.name}` }, signal) });
+    this.autopilots = new Autopilots({ state: options.state, pairing: () => this.bridge.pairing, available: working, outbox: this.outbox, missions: this.missions,
+      resolve: name => this.repositories.resolve(name), autoAllowed: () => this.autoAllowed, blocked: () => this.routines.busy, changed: () => this.jobsChanged(),
+      run: (spec, signal) => this.runSession({ id: `autopilot-${spec.session}`, name: spec.name, agent: spec.agent, mode: spec.mode, prompt: spec.prompt },
+        { repository: spec.repository, repositoryPath: spec.repositoryPath, label: `Autopilot ${spec.name}` }, signal),
+      ask: async (autopilot, decision) => { await this.askAutopilot(autopilot, decision); this.announced.add(decision.id); },
+      extraChecks: autopilot => this.autopilotChecks(autopilot),
+      escalate: async mission => { const id = mission.decision?.id; await this.announce(mission); if (id) this.announced.add(id); } });
     this.away = new AwayMode({
       host: options.awayHost?.label ?? 'Jarvis host',
       context: () => {
@@ -163,7 +186,8 @@ export class RemoteControl {
         checks.push(...(options.awayHost ? await options.awayHost.inspect() : [{ id: 'power', label: 'Power and sleep', level: 'warning' as const, detail: 'Power and sleep could not be verified for this host.' }]));
         return checks;
       },
-      ...(options.awayHost?.keepAwake ? { keepAwake: enabled => options.awayHost!.keepAwake!(enabled) } : {}),
+      // Away and running Autopilots share the host's sleep inhibitor: it is held while either wants it.
+      ...(options.awayHost?.keepAwake ? { keepAwake: enabled => { this.awayAwake = enabled; this.applyAwake(); } } : {}),
       changed: snapshot => options.awayChanged?.(snapshot),
       send: async (text, owner) => {
         const pairing = this.bridge.pairing;
@@ -174,6 +198,14 @@ export class RemoteControl {
     this.wasPaired = !!this.bridge.pairing;
   }
   private wasPaired: boolean;
+  private awayAwake = false;
+  private awake = false;
+  private phone: { askedAt?: number; answeredAt?: number; id?: string } = {};
+  private applyAwake() {
+    const want = this.awayAwake || (this.running && this.autopilots.list().some(item => item.state === 'running'));
+    if (want === this.awake) return;
+    this.awake = want; this.options.awayHost?.keepAwake?.(want);
+  }
   /** The bridge reports pairing, unpairing and new codes; a new pairing is told apart so the desktop can announce it. */
   private pairingChanged() {
     const paired = !!this.bridge.pairing;
@@ -250,7 +282,7 @@ export class RemoteControl {
       // A late getMe response must not overwrite a polling failure or conflict.
       if (this.online === undefined) health(true); else this.options.changed(false);
     }, () => {});
-    this.routines.start(); this.missions.start();
+    this.routines.start(); this.missions.start(); this.autopilots.startLoop();
     adapter.start(event => abort.signal.aborted ? undefined : this.inbound(event), abort.signal).catch(error => {
       if (this.abort !== abort) return;
       this.problem = fatal(error) ? 'Telegram rejected the bot token. Paste a valid one below.' : `The phone remote stopped: ${error instanceof Error ? error.message : String(error)}`;
@@ -261,7 +293,7 @@ export class RemoteControl {
   stop(clearProblem = true) {
     this.away?.stop();
     this.options.ownership?.release(this.runningToken);
-    this.routines.stop(); this.missions.stop();
+    this.routines.stop(); this.missions.stop(); this.autopilots.stopLoop();
     for (const bridge of this.routineBridges) bridge.attach(undefined, undefined);
     this.inputBridge = undefined;
     this.generation++;
@@ -315,6 +347,7 @@ export class RemoteControl {
   }
   async revokeRepository(name: string) {
     for (const task of this.routines.list().filter(task => task.repository === name)) await this.routines.change(task.name, 'stop');
+    for (const autopilot of this.autopilots.list().filter(item => item.repository === name && (item.state === 'running' || item.state === 'paused'))) await this.autopilots.stop(autopilot.name);
     for (const mission of this.missions.list().filter(item => item.repository === name && !['done', 'failed', 'aborted'].includes(item.state))) await this.missions.abort(mission.name);
     await this.repositories.remove(name); this.options.changed(false);
   }
@@ -367,7 +400,9 @@ export class RemoteControl {
   }
   /** Repaints an open Routines dialog and tells the phone about deliveries that need a decision. */
   private jobsChanged() {
+    this.applyAwake();
     this.options.routinesChanged?.(this.routinesSnapshot());
+    this.options.autopilotChanged?.({ type: 'autopilot', snapshot: this.autopilotSnapshot() });
     const pairing = this.bridge.pairing;
     if (!pairing || !this.connected) return;
     for (const item of this.outbox.list(pairing)) {
@@ -382,17 +417,22 @@ export class RemoteControl {
   /** Decisions raised while Telegram was off (for example missions interrupted by a restart) are sent once it is online. */
   private announcePending() {
     for (const { mission, decision } of this.missions.decisions()) {
-      if (this.announced.has(decision.id)) continue;
+      if (this.announced.has(decision.id) || (this.autopilots.owns(mission) && !this.autopilots.escalated(decision.id))) continue;
       void this.announce(mission).then(() => { this.announced.add(decision.id); }).catch(() => {});
+    }
+    for (const { autopilot, decision } of this.autopilots.decisions()) {
+      if (this.announced.has(decision.id)) continue;
+      void this.askAutopilot(autopilot, decision).then(() => { this.announced.add(decision.id); }).catch(() => {});
     }
     this.jobsChanged();
   }
-  private async ask(text: string, key: string, choices: { mission?: string; decision?: string; delivery?: string; option: DecisionOption | 'discard' }[], owner: Owner) {
+  private async ask(text: string, key: string, choices: { mission?: string; decision?: string; delivery?: string; option: DecisionOption | AutopilotOption | 'discard' }[], owner: Owner) {
     const pairing = this.bridge.pairing; const adapter = this.adapter;
     if (!pairing || !adapter || pairing.userId !== owner.userId || pairing.chatId !== owner.chatId) throw new Error('Telegram is not connected to this owner.');
     for (const [token, item] of this.decisionTokens) if (item.key === key) this.decisionTokens.delete(token);
     while (this.decisionTokens.size > 200) this.decisionTokens.delete(this.decisionTokens.keys().next().value!);
-    const buttons = choices.map(choice => { const token = `d${randomBytes(6).toString('base64url')}`; this.decisionTokens.set(token, { key, ...choice }); return { label: choice.option === 'discard' ? 'Discard' : OPTION_LABEL[choice.option], token }; });
+    const label = (option: DecisionOption | AutopilotOption | 'discard') => option === 'discard' ? 'Discard' : (OPTION_LABEL as Record<string, string>)[option] ?? AUTOPILOT_OPTION_LABEL[option as AutopilotOption];
+    const buttons = choices.map(choice => { const token = `d${randomBytes(6).toString('base64url')}`; this.decisionTokens.set(token, { key, ...choice }); return { label: label(choice.option), token }; });
     const to: Sender = { channel: 'telegram', userId: pairing.userId, chatId: pairing.chatId };
     const body = text.length > 3500 ? `${text.slice(0, 3400)}…\n\n(Full text: /mission show)` : text;
     await adapter.send(to, { kind: 'ask', key, text: body, choices: buttons });
@@ -400,8 +440,16 @@ export class RemoteControl {
   /** A mission is waiting for its owner: one message with a button per allowed answer. */
   private async announce(mission: Mission) {
     const decision = mission.decision; if (!decision) return;
-    await this.ask(`Mission ${mission.name} needs you (${decision.kind}, /decide ${decision.id}):\n${decision.text}`, `decision:${mission.id}`,
+    const autopilot = this.autopilots?.owns(mission);
+    const item = autopilot?.items.find(entry => entry.mission === mission.id);
+    const head = autopilot ? `Autopilot ${autopilot.name}${item ? ` · "${clipText(item.text, 80)}"` : ''} needs you (${decision.kind}, /decide ${decision.id})` : `Mission ${mission.name} needs you (${decision.kind}, /decide ${decision.id})`;
+    await this.ask(`${head}:\n${decision.text}`, `decision:${mission.id}`,
       decision.options.map(option => ({ mission: mission.name, decision: decision.id, option })), mission.owner);
+  }
+  /** An Autopilot decision: gates, roadmap changes, reviews, the endpoint, time limits. */
+  private async askAutopilot(autopilot: Autopilot, decision: AutopilotDecision) {
+    await this.ask(`Autopilot ${autopilot.name} needs you (${decision.kind}${decision.stop ? ', everything waits' : ''}, /decide ${decision.id}):\n${decision.text}`, `autopilot:${decision.id}`,
+      decision.options.map(option => ({ decision: decision.id, option })), autopilot.owner);
   }
   private async decideChoice(token: string, id: string) {
     const found = this.decisionTokens.get(token); const adapter = this.adapter; const pairing = this.bridge.pairing;
@@ -418,6 +466,13 @@ export class RemoteControl {
   /** Answers a decision by its ID: a mission decision or a failed delivery. */
   private async decideItem(id: string, option: string, note: string | undefined): Promise<string> {
     const owner = this.bridge.pairing; if (!owner) throw new Error('Pair your phone first.');
+    if (id.startsWith('ping-')) {
+      if (id !== this.phone.id) return 'That phone check is old; send a new one from the Autopilot pane.';
+      this.phone.answeredAt = Date.now(); this.jobsChanged();
+      return 'Your phone answered. Autopilot questions and reports will reach you here.';
+    }
+    const auto = this.autopilots.decisions().find(item => item.decision.id === id);
+    if (auto) return this.autopilots.decide(auto.autopilot.name, id, option as AutopilotOption);
     const waiting = this.missions.decisions().find(item => item.decision.id === id);
     if (waiting) {
       if (!waiting.decision.options.includes(option as DecisionOption)) throw new Error(`Choose one of: ${waiting.decision.options.join(', ')}.`);
@@ -434,7 +489,10 @@ export class RemoteControl {
     const repo = this.repositories.resolve(scope.repository);
     if (repo.path !== scope.repositoryPath) throw new Error('The repository approval changed. Recreate the job for the approved folder.');
     if (!this.options.routineSession) throw new Error('Background execution is unavailable in this Jarvis build.');
-    const mode = task.mode === 'auto' && this.options.settings.get<string>('remoteModeCeiling', 'ask') !== 'auto' ? 'ask' : task.mode;
+    // Unattended Autopilot turns: Claude runs with Jarvis approving its requests (within the refusal list); Codex and Gemini
+    // keep their sandboxed auto mode, which already runs commands in the workspace without asking. Never above the ceiling.
+    const allowed = this.options.settings.get<string>('remoteModeCeiling', 'ask') === 'auto';
+    const mode = (task.mode === 'auto' || task.mode === 'full') && !allowed ? 'ask' : task.mode === 'full' && task.agent !== 'claude' ? 'auto' : task.mode;
     const session = this.options.routineSession({ ...task, mode }, repo.path);
     const store = stateStore(this.options.state);
     const bridge = new RemoteBridge({
@@ -449,8 +507,13 @@ export class RemoteControl {
     });
     bridge.attach(session.workspace, repo.path); this.routineBridges.add(bridge);
     const watcher = session.observe(event => { this.away.observe(event, { id: task.id, name: task.name, agent: task.agent, ...(scope.owner ? { owner: scope.owner } : {}) }); void bridge.turn(event); });
-    try { return await session.run(signal); }
-    finally { this.away.endRoutine(task.id); watcher.dispose(); await bridge.flush(); bridge.attach(undefined, undefined); this.routineBridges.delete(bridge); if (this.inputBridge === bridge) this.inputBridge = undefined; session.dispose(); }
+    let ok = false;
+    try { const reply = await session.run(signal); ok = true; return reply; }
+    finally {
+      // Every background turn tells the quota governor what the provider reported about its plan windows.
+      try { this.autopilots.usage(task.agent, session.usage?.(), ok); } catch { /* usage is advisory */ }
+      this.away.endRoutine(task.id); watcher.dispose(); await bridge.flush(); bridge.attach(undefined, undefined); this.routineBridges.delete(bridge); if (this.inputBridge === bridge) this.inputBridge = undefined; session.dispose();
+    }
   }
   private async command(name: string, args: string): Promise<string | undefined> {
     if (name === 'away') {
@@ -468,6 +531,7 @@ export class RemoteControl {
     if (name === 'agenda') return this.agendaText(Number(args) || 24);
     if (name === 'email') return this.emailCommand(args);
     if (name === 'mission' || name === 'missions') return this.missionCommand(args);
+    if (name === 'autopilot' || name === 'autopilots') return this.autopilotCommand(args);
     if (name === 'decisions') return this.decisionsCommand();
     if (name === 'decide') {
       const match = /^(\S+)\s+(\S+)(?:\s+--\s+([\s\S]+))?$/.exec(args.trim());
@@ -555,11 +619,13 @@ export class RemoteControl {
     const span = Math.min(Math.max(Math.round(hours), 1), 168); const now = Date.now(); const zone = this.jobSettings.zone(owner);
     const items = this.routines.agenda(span);
     const missions = this.missions.list().filter(item => !['done', 'failed', 'aborted'].includes(item.state));
+    const autopilots = this.autopilots.list().filter(item => item.state === 'running' || item.state === 'paused');
     const waiting = this.outbox.list(owner).filter(item => item.state === 'queued');
     const quiet = this.jobSettings.quietText(owner);
     return [`Agenda for the next ${span}h (${zone}${quiet ? `, quiet ${quiet}` : ''}):`,
       ...(items.length ? items.map(item => `${at(item.at, zone, now)}  ${item.task.name} (${item.task.repository}, ${item.task.agent})`) : ['No scheduled runs.']),
       ...(missions.length ? ['Missions:', ...missions.map(item => `- ${missionLine(item)}`)] : []),
+      ...(autopilots.length ? ['Autopilots:', ...autopilots.map(item => `- ${this.autopilotLine(item)}`)] : []),
       ...(waiting.length ? [`Reports waiting to send: ${waiting.length}.`] : []),
       ...(!this.connected ? ['Telegram is offline: jobs wait until it reconnects.'] : [])].join('\n');
   }
@@ -637,12 +703,14 @@ export class RemoteControl {
   }
   private async decisionsCommand(): Promise<string> {
     const owner = this.bridge.pairing; if (!owner) return 'Pair your phone first.';
-    const missions = this.missions.decisions();
+    const missions = this.missions.decisions().filter(({ mission, decision }) => !this.autopilots.owns(mission) || this.autopilots.escalated(decision.id));
+    const autopilot = this.autopilots.decisions();
     const deliveries = this.outbox.list(owner).filter(item => item.state === 'failed' || item.state === 'uncertain');
-    if (!missions.length && !deliveries.length) return 'Nothing is waiting for you.';
+    if (!missions.length && !deliveries.length && !autopilot.length) return 'Nothing is waiting for you.';
     for (const { mission } of missions) await this.announce(mission).catch(() => {});
+    for (const item of autopilot) await this.askAutopilot(item.autopilot, item.decision).catch(() => {});
     for (const item of deliveries) { const decision = deliveryDecision(item); await this.ask(decision.text, `delivery:${item.id}`, decision.options.map(option => ({ delivery: item.id, option: option.value })), owner).catch(() => {}); }
-    return `${missions.length + deliveries.length} decision(s) waiting; each has its buttons above. Text answers: /decide <id> <option>.`;
+    return `${missions.length + autopilot.length + deliveries.length} decision(s) waiting; each has its buttons above. Text answers: /decide <id> <option>.`;
   }
   private async createMission(input: { name: string; repository: string; objective: string; acceptance: string[]; agent?: AgentId; mode?: 'ask' | 'auto' }) {
     const repo = this.repositories.resolve(input.repository); const defaults = this.routineDefaults();
@@ -674,6 +742,7 @@ export class RemoteControl {
     const owner = this.bridge.pairing; const now = Date.now();
     let configured = false; try { configured = !!this.smtp(); } catch { configured = false; }
     const missions = this.missions.list().sort((a, b) => b.updatedAt - a.updatedAt);
+    const quietMission = (mission: Mission) => !!mission.decision && !!this.autopilots.owns(mission) && !this.autopilots.escalated(mission.decision.id);
     const deliveries = owner ? this.outbox.list(owner).filter(item => item.state === 'failed' || item.state === 'uncertain') : [];
     const quiet = owner ? this.jobSettings.quietText(owner) : undefined;
     return { paired: !!owner, connected: this.connected, repositories: repositories.map(repo => repo.name), ...(current ? { currentRepository: current } : {}),
@@ -681,7 +750,7 @@ export class RemoteControl {
       routines: this.routines.list().map(task => routineItem(task, this.outbox, now)),
       ...(owner ? { timezone: this.jobSettings.zone(owner), ...(quiet ? { quiet } : {}), email: { configured, addresses: this.emails.list(owner) } } : {}),
       missions: missions.map(missionItem),
-      decisions: [...missions.flatMap(mission => { const item = missionDecision(mission); return item ? [item] : []; }), ...deliveries.map(deliveryDecision)].sort((a, b) => a.createdAt - b.createdAt) };
+      decisions: [...missions.filter(mission => !quietMission(mission)).flatMap(mission => { const item = missionDecision(mission); return item ? [item] : []; }), ...deliveries.map(deliveryDecision)].sort((a, b) => a.createdAt - b.createdAt) };
   }
   /** Local Routines dialog actions. They use the same store, owner and limits as the /routine Telegram commands. */
   async routineAction(request: Omit<RoutineRequest, 'type'>): Promise<RoutinesSnapshot> {
@@ -723,6 +792,159 @@ export class RemoteControl {
     else if (request.action === 'remove') await this.missions.remove(request.name);
     else if (request.action === 'agent') { if (!request.agent) throw new Error('Choose an agent.'); await this.missions.configure(request.name, { agent: request.agent }); }
     return this.routinesSnapshot();
+  }
+
+  private autopilotLine(autopilot: Autopilot): string {
+    const active = autopilot.items.find(item => item.state === 'active' || item.state === 'review' || item.state === 'finishing');
+    return `${autopilot.name}: ${autopilot.hold ?? autopilot.state}${autopilot.verdict ? ` (endpoint ${autopilot.verdict})` : ''}, ${this.autopilots.progress(autopilot)}${active ? ` Now: ${clipText(active.text, 80)}.` : ''}`;
+  }
+  /** The Autopilot view's data: durable state plus live quota, never a transcript. */
+  autopilotSnapshot(): AutopilotSnapshot {
+    const repositories = this.repositories.list(); const owner = this.bridge.pairing; const now = Date.now();
+    const current = repositories.find(repo => repo.path === this.folder)?.name;
+    const missions = this.missions.list(); const quota = (this.options.state.data.global.autopilotQuota ?? {}) as Parameters<typeof quotaLines>[0];
+    const view = (autopilot: Autopilot): AutopilotView => {
+      const roadmap = renderRoadmap(autopilot.items.filter(item => item.source === 'roadmap' || item.source === 'jarvis').map(item => ({ text: item.text, kind: item.kind, ...(item.until ? { until: item.until } : {}), mark: item.state === 'done' ? 'done' as const : item.state === 'skipped' ? 'dropped' as const : 'todo' as const })));
+      const decisions = [...autopilot.decisions.map(decision => ({ id: decision.id, kind: decision.kind, text: decision.text, createdAt: decision.createdAt, stop: decision.stop, options: decision.options.map(value => ({ value, label: AUTOPILOT_OPTION_LABEL[value] })) })),
+        ...autopilot.escalated.flatMap(entry => { const mission = missions.find(item => item.id === entry.mission); const item = mission ? missionDecision(mission) : undefined; return item ? [{ ...item, mission: mission!.name, stop: entry.stop }] : []; })];
+      const tasks = autopilot.items.filter(item => item.kind === 'task' || item.state !== 'skipped');
+      return { name: autopilot.name, repository: autopilot.repository, endpoint: autopilot.endpoint, acceptance: autopilot.acceptance, ...(autopilot.doneWhen ? { doneWhen: autopilot.doneWhen } : {}),
+        ...(autopilot.roadmapFile ? { roadmapFile: autopilot.roadmapFile } : {}), ...(autopilot.roadmapSection ? { roadmapSection: autopilot.roadmapSection } : {}),
+        ...(autopilot.criteria?.length ? { criteria: autopilot.criteria } : {}), roadmap, playbook: autopilot.playbook, agent: autopilot.agent, fallbacks: autopilot.fallbacks,
+        ...(autopilot.reviewer ? { reviewer: autopilot.reviewer } : {}), mode: autopilot.mode, rules: autopilot.rules, preset: presetOf(autopilot.rules), answerWithinHours: autopilot.answerWithinHours,
+        whileWaiting: autopilot.whileWaiting, digestHours: autopilot.digestHours, destinations: autopilot.destinations, commit: autopilot.commit, ...(autopilot.branch ? { branch: autopilot.branch } : {}),
+        ...(autopilot.afterItem ? { afterItem: autopilot.afterItem } : {}), limits: autopilot.limits, state: autopilot.state, ...(autopilot.hold ? { hold: autopilot.hold } : {}), ...(autopilot.verdict ? { verdict: autopilot.verdict } : {}),
+        items: autopilot.items.map(item => {
+          const mission = item.mission ? missions.find(entry => entry.id === item.mission) : undefined;
+          return { id: item.id, text: item.text, kind: item.kind, state: item.state, source: item.source, ...(item.until ? { until: item.until } : {}), ...(item.note ? { note: item.note } : {}),
+            ...(item.verdict ? { verdict: item.verdict } : {}), ...(item.commit ? { commit: item.commit } : {}), ...(item.summary ? { summary: item.summary } : {}), ...(item.detail ? { detail: item.detail } : {}),
+            ...(item.startedAt ? { startedAt: item.startedAt } : {}), ...(item.endedAt ? { endedAt: item.endedAt } : {}),
+            ...(mission && ['active', 'waiting'].includes(item.state) ? { mission: { name: mission.name, state: mission.state, agent: mission.agent, steps: mission.steps.map(step => ({ title: step.title, state: step.state })), ...(mission.decision ? { waiting: mission.decision.kind } : {}) } } : {}) };
+        }),
+        decisions, quota: quotaLines(quota, [...new Set([autopilot.agent, ...autopilot.fallbacks, ...(autopilot.reviewer ? [autopilot.reviewer] : [])])], autopilot.limits.reserve, now), log: autopilot.log.slice(-40),
+        progress: { done: tasks.filter(item => item.state === 'done').length, total: tasks.length, failed: tasks.filter(item => item.state === 'failed').length, waiting: decisions.length },
+        createdAt: autopilot.createdAt, ...(autopilot.startedAt ? { startedAt: autopilot.startedAt } : {}), ...(autopilot.finishedAt ? { finishedAt: autopilot.finishedAt } : {}),
+        ...(autopilot.deadlineAt ? { deadlineAt: autopilot.deadlineAt } : {}), usedMinutes: Math.round(autopilot.usedMs / 60_000), ...(autopilot.quotaUntil && autopilot.quotaUntil > now ? { quotaUntil: autopilot.quotaUntil } : {}),
+        ...(autopilot.digestHours && autopilot.state === 'running' ? { nextDigestAt: (autopilot.lastDigestAt ?? autopilot.startedAt ?? now) + autopilot.digestHours * 3_600_000 } : {}) };
+    };
+    return { paired: !!owner, connected: this.connected, autoAllowed: this.autoAllowed, repositories: repositories.map(repo => repo.name), ...(current ? { currentRepository: current } : {}),
+      destinations: [{ value: 'telegram', label: 'Telegram' }, ...(owner ? this.emails.list(owner).filter(item => item.verified).map(item => ({ value: `email:${item.address}`, label: item.address })) : [])],
+      autopilots: this.autopilots.list().sort((a, b) => Number(b.state === 'running') - Number(a.state === 'running') || b.updatedAt - a.updatedAt).map(view),
+      busy: this.autopilots.busy || this.missions.busy || this.routines.busy,
+      phone: { ...(this.phone.askedAt ? { askedAt: this.phone.askedAt } : {}), ...(this.phone.answeredAt ? { answeredAt: this.phone.answeredAt } : {}) },
+      keepsAwake: !!this.options.awayHost?.keepAwake };
+  }
+  /** What a real unattended run needs from this host: signed-in providers, power and sleep, and how long the host stays up. */
+  private async autopilotChecks(autopilot: Autopilot): Promise<import('./autopilot-policy.js').ReadinessCheck[]> {
+    const checks: import('./autopilot-policy.js').ReadinessCheck[] = [];
+    const ids = [...new Set([autopilot.agent, ...autopilot.fallbacks, ...(autopilot.reviewer ? [autopilot.reviewer] : [])])];
+    if (this.workspace?.providers) {
+      for (const check of await this.workspace.providers(ids).catch(() => [])) checks.push({ ...check, id: `provider-${check.id}`, level: check.level === 'blocked' && ids.indexOf(check.id as AgentId) > 0 ? 'warning' : check.level });
+    }
+    if (this.options.awayHost) {
+      for (const check of await this.options.awayHost.inspect().catch(() => [])) checks.push(check);
+      checks.push(this.options.awayHost.lifecycle());
+    }
+    checks.push({ id: 'phone', label: 'Phone check', level: this.phone.answeredAt ? 'ok' : 'warning',
+      detail: this.phone.answeredAt ? `Your phone answered a test question at ${new Date(this.phone.answeredAt).toLocaleTimeString()}.` : 'Send a test question to your phone from the Autopilot pane and answer it, so you know questions reach you.' });
+    return checks;
+  }
+  /** The Autopilot view and /autopilot use the same store, owner, ceilings and checks. */
+  async autopilotAction(request: Omit<AutopilotRequest, 'type'>): Promise<AutopilotHostMessage> {
+    const reply = (extra: Partial<AutopilotHostMessage> = {}): AutopilotHostMessage => ({ type: 'autopilot', snapshot: this.autopilotSnapshot(), done: request.action, ...extra });
+    const need = <T>(value: T | undefined, what: string): T => { if (value === undefined || value === '') throw new Error(`Choose ${what} first.`); return value; };
+    switch (request.action) {
+      case 'status': return reply();
+      case 'save': case 'check': {
+        const spec = need(request.spec, 'the Autopilot settings') as AutopilotSpec;
+        const repo = this.repositories.resolve(spec.repository);
+        const autopilot = await this.autopilots.define(spec, repo.path);
+        if (request.action === 'save') return reply({ notice: `Saved ${autopilot.name}.` });
+        return reply({ checks: { name: autopilot.name, items: await this.autopilots.readiness(autopilot) } });
+      }
+      case 'start': {
+        // The editor's "Save and start" sends its settings along, so saving and starting are one request.
+        if (request.spec) await this.autopilots.define(request.spec as AutopilotSpec, this.repositories.resolve(request.spec.repository).path);
+        const name = need(request.name ?? request.spec?.name, 'an Autopilot');
+        try { const { checks } = await this.autopilots.start(name); return reply({ notice: `${name} started. Jarvis reports on your channel.`, checks: { name, items: checks } }); }
+        catch (error) { return reply({ problem: error instanceof Error ? error.message : String(error), checks: { name, items: await this.autopilots.readiness(this.autopilots.find(name)) } }); }
+      }
+      case 'pause': await this.autopilots.pause(need(request.name, 'an Autopilot')); return reply();
+      case 'resume': await this.autopilots.resume(need(request.name, 'an Autopilot')); return reply();
+      case 'stop': await this.autopilots.stop(need(request.name, 'an Autopilot')); return reply();
+      case 'remove': await this.autopilots.remove(need(request.name, 'an Autopilot')); return reply();
+      case 'item': await this.autopilots.itemAction(need(request.name, 'an Autopilot'), need(request.item, 'an item'), need(request.itemAction, 'skip or retry')); return reply();
+      case 'decide': return reply({ notice: await this.decideItem(need(request.decision, 'a decision'), need(request.option, 'an answer'), undefined) });
+      case 'draft': {
+        const input = need(request.draft, 'a description');
+        const repo = this.repositories.resolve(input.repository);
+        const draft = await this.autopilots.draft({ repository: repo.name, repositoryPath: repo.path, agent: input.agent, ...(input.endpoint ? { endpoint: input.endpoint } : {}), ...(input.notes ? { notes: input.notes } : {}),
+          ...(input.roadmapFile ? { roadmapFile: input.roadmapFile } : {}), ...(input.roadmapSection ? { roadmapSection: input.roadmapSection } : {}), ...(input.current ? { current: input.current } : {}) });
+        return reply({ draft });
+      }
+      case 'preview': {
+        const input = need(request.preview, 'a roadmap file');
+        const repo = this.repositories.resolve(input.repository);
+        return reply({ preview: await this.autopilots.preview(repo.path, input.roadmapFile, input.roadmapSection) });
+      }
+      case 'ping': {
+        // A real round trip through your phone: a question with one button, answered by you.
+        const pairing = this.bridge.pairing;
+        if (!pairing || !this.connected) throw new Error('Telegram is not connected to this window. Open Connections and choose "Connect this chat" first.');
+        const id = `ping-${randomBytes(4).toString('hex')}`; this.phone = { askedAt: Date.now(), id };
+        await this.ask(`Jarvis Autopilot phone check from ${this.options.awayHost?.label ?? 'this host'}. Tap the button so Jarvis knows its questions reach you.`, 'autopilot-ping', [{ decision: id, option: 'continue' }], pairing);
+        return reply({ notice: 'Test question sent. Answer it on your phone.' });
+      }
+      case 'allowAuto':
+        await this.options.settings.update('remoteModeCeiling', 'auto');
+        return reply({ notice: 'Phone requests and Autopilot may now edit without asking, within each repository. Change it back in settings ("Phone requests may").' });
+    }
+  }
+  private async autopilotCommand(args: string): Promise<string> {
+    const [action = 'list', target = ''] = args.trim().split(/\s+/).filter(Boolean);
+    if (action === 'list') return this.autopilots.list().map(item => this.autopilotLine(item)).join('\n') || 'No Autopilots. /autopilot help explains how to start one; the Autopilot view in Jarvis has every option.';
+    if (action === 'help') return ['Autopilot carries a repository through a roadmap to an endpoint while you are away.',
+      'Let Jarvis suggest it: /autopilot draft <repository> -- <what you want done>. It is saved as a draft for you to review.',
+      'Or write it: /autopilot new <name> <repository> -- <endpoint>, then one roadmap item per line ("- [ ] item", "- [ ] Gate: merge on GitLab"). It uses the Balanced rules, commits nothing, and asks before starting.',
+      '/autopilot list | show <name> | start <name> | pause <name> | resume <name> | stop <name>',
+      '/decisions shows what is waiting for you; /decide <id> <option> answers.',
+      'Rules, gates, reviews, quota fallbacks, commits and the roadmap file are set in the Autopilot view on the desktop or in VS Code.'].join('\n');
+    if (action === 'draft') {
+      const match = /^draft\s+(\S+)\s+--\s+([\s\S]+)$/.exec(args.trim());
+      if (!match) return 'Use /autopilot draft <repository> -- <what you want done>. Jarvis reads the repository and saves a suggestion for you to review.';
+      const repo = this.repositories.resolve(match[1]!); const defaults = this.routineDefaults();
+      const draft = await this.autopilots.draft({ repository: repo.name, repositoryPath: repo.path, agent: defaults.agent, endpoint: match[2]!.trim() });
+      const spec = specFromDraft(draft, { repository: repo.name, agent: defaults.agent, autoAllowed: this.autoAllowed });
+      while (this.autopilots.list().some(item => item.name === spec.name)) spec.name = `${spec.name.slice(0, 24)}-${randomBytes(1).toString('hex')}`;
+      const autopilot = await this.autopilots.define(spec, repo.path);
+      return [`Saved a suggested Autopilot "${autopilot.name}" as a draft (not started).`, `Endpoint: ${autopilot.endpoint}`,
+        autopilot.roadmapFile ? `Roadmap: ${autopilot.roadmapFile}${autopilot.roadmapSection ? `, section "${autopilot.roadmapSection}"` : ''} (${autopilot.items.filter(item => item.state === 'todo').length} to do)` : `Roadmap: ${autopilot.items.length} item(s)`,
+        ...(autopilot.doneWhen ? [`Done when: ${autopilot.doneWhen}`] : []), ...(draft.reasons?.length ? ['Why:', ...draft.reasons.map(reason => `- ${reason}`)] : []),
+        ...(draft.questions.length ? ['Jarvis would ask you:', ...draft.questions.map(question => `- ${question}`)] : []),
+        `Review and edit it in the Autopilot pane, or /autopilot show ${autopilot.name}, then /autopilot start ${autopilot.name}.`].join('\n');
+    }
+    if (action === 'new') {
+      const match = /^new\s+([a-z0-9][a-z0-9-]{0,27})\s+(\S+)\s+--\s+([\s\S]+)$/.exec(args.trim());
+      if (!match) return 'Use /autopilot new <name> <repository> -- <endpoint>, with roadmap items on the following lines.';
+      const lines = match[3]!.split('\n'); const roadmap = lines.filter(line => /^\s*[-*+]\s+/.test(line)).join('\n');
+      const repo = this.repositories.resolve(match[2]!); const defaults = this.routineDefaults();
+      const spec: AutopilotSpec = { name: match[1]!, repository: repo.name, endpoint: lines.filter(line => !/^\s*[-*+]\s+/.test(line)).join('\n').trim(), acceptance: [], roadmap, playbook: '',
+        agent: defaults.agent, fallbacks: [], mode: defaults.mode === 'auto' ? 'auto' : 'ask', rules: presetRules('balanced'), answerWithinHours: 0, whileWaiting: 'continue', digestHours: 6,
+        destinations: ['telegram'], commit: false, limits: { ...DEFAULT_LIMITS } };
+      const autopilot = await this.autopilots.define(spec, repo.path);
+      return `Autopilot ${autopilot.name} saved with ${autopilot.items.length} roadmap item(s). Check it with /autopilot show ${autopilot.name}, then /autopilot start ${autopilot.name}.`;
+    }
+    const autopilot = this.autopilots.find(target);
+    if (action === 'show') return this.autopilots.summary(autopilot, 'digest');
+    if (action === 'start') {
+      const { checks } = await this.autopilots.start(autopilot.name);
+      const warnings = checks.filter(check => check.level === 'warning');
+      return [`${autopilot.name} started.`, ...warnings.map(check => `Note: ${check.label}: ${check.detail}`)].join('\n');
+    }
+    if (action === 'pause') { await this.autopilots.pause(autopilot.name); return `${autopilot.name}: paused. The current step finishes; nothing new starts.`; }
+    if (action === 'resume') { await this.autopilots.resume(autopilot.name); return `${autopilot.name}: resumed.`; }
+    if (action === 'stop') { await this.autopilots.stop(autopilot.name); return `${autopilot.name}: stopped. Changes already made stay in the repository.`; }
+    return 'Unknown Autopilot action. Use /autopilot help.';
   }
 
   async awayAction(action: 'status' | 'start' | 'stop' | 'summary', reviewed = false) {

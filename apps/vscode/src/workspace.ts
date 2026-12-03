@@ -234,7 +234,7 @@ export class ChatWorkspace {
     if (!parsed.success) return;
     const message = parsed.data;
     switch (message.type) {
-      case 'away': case 'routines': this.current.receive(message); return;
+      case 'away': case 'routines': case 'autopilot': this.current.receive(message); return;
       case 'catchup': await this.catchup(message); return;
       case 'connections': await this.base.connections?.show(); return;
       case 'workspaceReady': this.ready = true; this.lastLayout = ''; this.emit(); void this.deliverResume(); return;

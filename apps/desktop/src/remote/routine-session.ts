@@ -1,6 +1,6 @@
 import { JarvisPanel } from '../../../vscode/src/panel.js';
 import type { Platform } from '../../../vscode/src/platform.js';
-import type { Agent, AgentId } from '../../../vscode/src/agents/types.js';
+import { UsageLimitReached, type Agent, type AgentId } from '../../../vscode/src/agents/types.js';
 import { TurnWatcher, type TurnEvent } from '../turns.js';
 import type { RoutineSession } from './controller.js';
 import type { SessionTask } from './routines.js';
@@ -37,13 +37,20 @@ export function routineSession(task: SessionTask, platform: Platform, ceiling: (
       signal.addEventListener('abort', stop, { once: true });
       try {
         signal.throwIfAborted();
-        await panel.sendRemote(task.prompt, { via: 'telegram', modeCeiling: ceiling() });
+        await panel.sendRemote(task.prompt, { via: 'telegram', ...(task.mode === 'full' ? { modeCeiling: 'full' as const, unattended: true } : { modeCeiling: ceiling() }) });
         signal.throwIfAborted();
         if (!finished) throw new Error('The routine produced no completion status.');
-        if (finished.outcome !== 'done') throw new Error(finished.error ?? `Routine ${finished.outcome}.`);
+        if (finished.outcome !== 'done') {
+          const message = finished.error ?? `Routine ${finished.outcome}.`;
+          // The chat keeps a refused request queued for the reset; this session ends instead, so callers can pace or switch provider.
+          const resumesAt = panel.remoteState?.queueResumesAt;
+          if (resumesAt || /\busage limit\b/i.test(message)) throw new UsageLimitReached(message, resumesAt);
+          throw new Error(message);
+        }
         return finished.replies.join('\n\n') || 'Done. No written changes or updates were reported.';
       } finally { signal.removeEventListener('abort', stop); }
     },
+    usage: () => panel.remoteState?.usage,
     dispose() { subscription.dispose(); panel.dispose(); listeners.clear(); activity(false, false); },
   };
 }

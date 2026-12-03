@@ -13,7 +13,7 @@ export class TelegramConnection implements SessionConnection {
   readonly owner: LocalConnectionOwner;
   private connecting = false;
   constructor(private readonly options: RemoteControlOptions, host: { label: string; busy(): boolean; directory?: string }) {
-    this.owner = new LocalConnectionOwner({ label: host.label, busy: () => host.busy() || this.control.routines.busy || this.control.bridge.busy,
+    this.owner = new LocalConnectionOwner({ label: host.label, busy: () => host.busy() || this.control.routines.busy || this.control.missions.busy || this.control.autopilots.busy || this.control.bridge.busy,
       snapshot: async () => this.snapshot(), yield: async () => { await this.disconnect(); } }, host.directory);
     this.control = new RemoteControl({ ...options, ownership: {
       acquire: async token => {

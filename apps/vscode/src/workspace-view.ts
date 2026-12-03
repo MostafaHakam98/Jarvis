@@ -3,8 +3,9 @@ import { enter, movePane } from './motion.js';
 import { chatPicker } from './chat-picker.js';
 import { applyTheme, themeId, type ThemeId } from './themes.js';
 import { CatchupView } from './catchup-view.js';
+import { AutopilotView } from './autopilot-view.js';
 
-type Saved = { panes?: Record<string, unknown>; columnWeights?: Record<string, number[]>; theme?: ThemeId; catchup?: boolean; [key: string]: unknown };
+type Saved = { panes?: Record<string, unknown>; columnWeights?: Record<string, number[]>; theme?: ThemeId; catchup?: boolean; autopilot?: boolean; [key: string]: unknown };
 interface ViewApi { postMessage(message: unknown): void; getState(): Saved | undefined; setState(state: Saved): void }
 declare function acquireVsCodeApi(): ViewApi;
 
@@ -17,7 +18,8 @@ export async function startWorkspace() {
   applyTheme(document, theme);
   const themeListeners = new Map<string, (theme: ThemeId) => void>();
   let catchupOpen = false;
-  const persist = () => api.setState({ panes: states, columnWeights, theme, catchup: catchupOpen });
+  let autopilotOpen = false;
+  const persist = () => api.setState({ panes: states, columnWeights, theme, catchup: catchupOpen, autopilot: autopilotOpen });
   const frames = new Map<string, HTMLIFrameElement>();
   const pending = new Map<string, (HostMessage | DesktopHostMessage)[]>();
   const connected = new Set<string>();
@@ -142,6 +144,7 @@ export async function startWorkspace() {
   catchupPane.append(catchup.body);
   catchupPane.tabIndex = -1;
   function showCatchup(open: boolean, collect = true) {
+    if (open && autopilotOpen) showAutopilot(false);
     const changed = open !== catchupOpen;
     catchupOpen = open;
     catchupPane.hidden = !open;
@@ -155,8 +158,39 @@ export async function startWorkspace() {
     } else if (catchupPane.contains(document.activeElement)) catchupButton.focus();
     gridKey = ''; layoutColumns(); persist();
   }
-  /** Going to a chat from a narrow view leaves Catch-up (it stays as it was for next time). */
-  function toChats() { if (catchupOpen && narrow()) showCatchup(false); }
+  // ---- Autopilot: the same docked place as Catch-up (one at a time). Hiding it never affects running work.
+  const autopilotButton = document.getElementById('autopilotButton') as HTMLButtonElement;
+  const autopilotBadge = document.getElementById('autopilotBadge')!;
+  const autopilotPane = document.getElementById('autopilotPane')!;
+  const autopilot = new AutopilotView(message => post(message));
+  autopilotPane.append(autopilot.body); autopilotPane.tabIndex = -1;
+  function showAutopilot(open: boolean) {
+    if (open && catchupOpen) showCatchup(false);
+    const changed = open !== autopilotOpen;
+    autopilotOpen = open; autopilotPane.hidden = !open;
+    workspaceBody.classList.toggle('autopilotOn', open);
+    autopilotButton.setAttribute('aria-pressed', String(open));
+    if (open) { autopilot.open(); if (changed) { enter(autopilotPane); autopilotPane.focus({ preventScroll: true }); } }
+    else if (autopilotPane.contains(document.activeElement)) autopilotButton.focus();
+    gridKey = ''; layoutColumns(); persist();
+  }
+  autopilotButton.addEventListener('click', () => showAutopilot(!autopilotOpen));
+  document.getElementById('autopilotClose')!.addEventListener('click', () => showAutopilot(false));
+  autopilotPane.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.defaultPrevented || (event.target as HTMLElement).closest('textarea, input, select, details[open], form')) return;
+    event.preventDefault(); showAutopilot(false);
+  });
+  /** The bar button shows what needs you even while the pane is hidden. */
+  function paintAutopilotButton(snapshot: import('./protocol.js').AutopilotSnapshot) {
+    const waiting = snapshot.autopilots.reduce((sum, item) => sum + item.decisions.length, 0);
+    const running = snapshot.autopilots.filter(item => item.state === 'running').length;
+    autopilotBadge.hidden = !waiting && !running; autopilotBadge.textContent = waiting ? String(waiting) : '';
+    autopilotBadge.classList.toggle('waiting', waiting > 0);
+    autopilotButton.classList.toggle('connected', running > 0);
+    autopilotButton.title = waiting ? `Autopilot: ${waiting} waiting for you` : running ? `Autopilot: ${running} running` : 'Autopilot: carry a project through its roadmap to an endpoint while you are away';
+  }
+  /** Going to a chat from a narrow view leaves Catch-up or Autopilot (they stay as they were for next time). */
+  function toChats() { if (catchupOpen && narrow()) showCatchup(false); if (autopilotOpen && narrow()) showAutopilot(false); }
   catchupButton.addEventListener('click', () => showCatchup(!catchupOpen));
   document.getElementById('catchupClose')!.addEventListener('click', () => showCatchup(false));
   catchupPane.addEventListener('keydown', event => {
@@ -235,6 +269,7 @@ export async function startWorkspace() {
     }
     if (message.type === 'routinesStatus') { for (const id of frames.keys()) deliver(id, message); return; }
     switch (message.type) {
+      case 'autopilot': autopilot.receive(message); paintAutopilotButton(message.snapshot); return;
       case 'catchupPanel': showCatchup(message.open, false); return;
       case 'catchupBusy': catchup.loading(message.text); return;
       case 'catchup':
@@ -309,7 +344,10 @@ export async function startWorkspace() {
   split.addEventListener('click', () => post({ type: 'chatLayout', split: split.getAttribute('aria-pressed') !== 'true' }));
   close.addEventListener('click', () => post({ type: 'closeChat', id: active }));
   post({ type: 'workspaceReady' });
+  // The bar badge needs the state even before the pane is opened.
+  post({ type: 'autopilot', action: 'status' });
   if (saved.catchup === true) showCatchup(true);
+  else if (saved.autopilot === true) showAutopilot(true);
 }
 
 interface WindowState { maximized: boolean; fullScreen: boolean; focused: boolean; folder: string }

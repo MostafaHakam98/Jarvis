@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { HistorySnapshot } from './history.js';
 import { inactiveEntries } from './history.js';
 import { ActionFailure } from '@jarvis/audio/errors';
+import { unattendedRefusal } from './unattended.js';
 import { clip, UsageLimitReached, type Agent, type AgentEvent, type AgentId, type RunOptions, type Answer, type Ask, type Mode, type ToolStatus, type ImageInput, type Usage } from './agents/types.js';
 import { imageUrl } from './attachments.js';
 import { brief, worthRefining, type Refiner } from './refine.js';
@@ -94,7 +95,7 @@ const clock = (at: number) => new Date(at).toDateString() === new Date().toDateS
  * continuation: the item continues work already in the session instead of starting it.
  */
 interface Queued {
-  id: string; text: string; attachments: Attachment[]; voice: boolean; mode: Mode; options: RunOptions; continuation?: boolean; forced?: boolean; request?: string; via?: string; modeCeiling?: Mode;
+  id: string; text: string; attachments: Attachment[]; voice: boolean; mode: Mode; options: RunOptions; continuation?: boolean; forced?: boolean; request?: string; via?: string; modeCeiling?: Mode; unattended?: boolean;
   /** Set while the user edits the item: what Cancel restores. The queue waits for this item until the edit ends. */
   editing?: { text: string; attachments: Attachment[] };
   interrupted?: boolean;
@@ -113,7 +114,8 @@ const PERMISSIVENESS: Record<Mode, number> = { plan: 0, ask: 1, auto: 2, full: 3
 export function clampMode(mode: Mode, ceiling?: Mode): Mode { return ceiling && PERMISSIVENESS[mode] > PERMISSIVENESS[ceiling] ? ceiling : mode; }
 /** A request from another channel: where it came from, and the most permissive mode it may run in. */
 /** voice: the words came from a voice note, so prompt enhancement treats them as spoken. */
-export interface RemoteRequest { via: string; modeCeiling: Mode; voice?: boolean; attachments?: Attachment[] }
+/** unattended: a local Autopilot turn allowed to run in full (Jarvis approves within its refusal list). The phone never sets it. */
+export interface RemoteRequest { via: string; modeCeiling: Mode; voice?: boolean; attachments?: Attachment[]; unattended?: boolean }
 
 /** One conversation with one agent at a time. Owns the transcript shown in the view and the turn lifecycle. */
 export class Chat {
@@ -196,7 +198,11 @@ export class Chat {
     } catch (error) { this.queuePaused = true; throw error; }
   }
   private clampRemote(item: Queued) {
-    if (item.via) { item.modeCeiling = clampMode(item.modeCeiling ?? 'ask', this.remoteCeiling?.() ?? 'auto'); item.mode = clampMode(item.mode, item.modeCeiling); }
+    if (!item.via) return;
+    // Requests from other channels stay within the phone ceiling. Only a local unattended Autopilot turn may go to full, and only once Auto is allowed.
+    const ceiling = this.remoteCeiling?.() ?? 'auto';
+    const limit: Mode = item.unattended && ceiling === 'auto' ? 'full' : ceiling;
+    item.modeCeiling = clampMode(item.modeCeiling ?? 'ask', limit); item.mode = clampMode(item.mode, item.modeCeiling);
   }
   /** Acknowledges uncertain execution; Resume remains a separate action. */
   allowRetry(id: string, key: string) {
@@ -318,7 +324,7 @@ export class Chat {
     if (this.queue.length >= 10) throw new ActionFailure('The queue is full (10 requests). Remove a queued request before sending another.');
     if (!this.busy && !this.queue.length) this.queuePaused = false;
     this.queue.push({ id: this.id(), text: text.trim(), attachments: remote ? structuredClone(remote.attachments ?? []) : this.attachments, voice, mode: clampMode(this.mode, remote?.modeCeiling),
-      options: structuredClone({ ...this.execution?.(), ...options }), ...(remote ? { via: remote.via, modeCeiling: remote.modeCeiling } : {}) });
+      options: structuredClone({ ...this.execution?.(), ...options }), ...(remote ? { via: remote.via, modeCeiling: remote.modeCeiling, ...(remote.unattended ? { unattended: true } : {}) } : {}) });
     try { this.saveWork(); } catch (error) { this.queue.pop(); this.queuePaused = true; throw error; }
     if (!remote) this.attachments = [];
     this.changed();
@@ -750,6 +756,9 @@ export class Chat {
 
   private ask(ask: Ask, signal: AbortSignal): Promise<Answer> {
     if (ask.kind === 'permission' && this.allowRunPermissions && !signal.aborted && this.abort && !this.abort.signal.aborted) {
+      // Unattended background work (an Autopilot allowed to run commands) still never crosses this line for you.
+      const refusal = this.runCeiling === 'full' ? unattendedRefusal(ask, this.cwd) : undefined;
+      if (refusal) { this.notice(`Jarvis refused "${clip(ask.title, 160)}": ${refusal}.`, 'info'); return Promise.resolve({ kind: 'permission', decision: 'deny' }); }
       return Promise.resolve({ kind: 'permission', decision: 'allow' });
     }
     const id = this.id();

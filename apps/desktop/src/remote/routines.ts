@@ -29,7 +29,8 @@ export interface Routine {
   pendingReport?: string; intervalMs?: number;
 }
 /** What a separate agent session needs: routines and mission steps both run through it. */
-export type SessionTask = Pick<Routine, 'id' | 'name' | 'agent' | 'mode' | 'prompt'>;
+/** full: an unattended Autopilot turn whose own requests Jarvis approves (within the refusal list); only set locally. */
+export type SessionTask = Pick<Routine, 'id' | 'name' | 'agent' | 'prompt'> & { mode: RoutineMode | 'full' };
 export type RoutineInput = Pick<Routine, 'name' | 'repository' | 'repositoryPath' | 'prompt' | 'agent' | 'mode' | 'schedule'> & Partial<Pick<Routine, 'catchUp' | 'notify' | 'destinations' | 'timeoutMinutes'>>;
 export type RoutineConfig = Partial<Pick<Routine, 'agent' | 'mode' | 'prompt' | 'schedule' | 'catchUp' | 'notify' | 'destinations' | 'timeoutMinutes'>>;
 interface RoutineHost {

@@ -105,7 +105,7 @@ export type DecisionOptionValue = 'approve' | 'replan' | 'continue' | 'retry' | 
 export interface DecisionItem { id: string; mission?: string; delivery?: string; kind: string; text: string; options: { value: DecisionOptionValue; label: string }[]; createdAt: number }
 export interface MissionStepItem { id: number; title: string; state: 'pending' | 'running' | 'claimed' | 'verified' | 'failed' | 'skipped' | 'interrupted'; verify?: string; checkpoint: boolean; evidence?: { command: string; passed: boolean; exitCode: number | null } }
 export interface MissionItem {
-  name: string; repository: string; objective: string; acceptance: string[]; agent: AgentId; mode: 'ask' | 'auto';
+  name: string; repository: string; objective: string; acceptance: string[]; agent: AgentId; mode: 'ask' | 'auto' | 'full';
   state: 'planning' | 'awaiting' | 'ready' | 'running' | 'done' | 'failed' | 'aborted'; verdict?: string;
   steps: MissionStepItem[]; finalVerify?: string; usedMinutes: number; maxMinutes: number; decision?: DecisionItem; updatedAt: number;
 }
@@ -138,6 +138,66 @@ export const MissionRequestSchema = z.object({
   option: z.enum(['approve', 'replan', 'continue', 'retry', 'skip', 'abort', 'extend', 'discard']).optional(),
 });
 export type MissionRequest = z.infer<typeof MissionRequestSchema>;
+/** Autopilot as its view shows it. The host builds this from its durable state; the view never edits it directly. */
+export type AutopilotRuleKey = import('../../desktop/src/remote/autopilot-policy.js').RuleKey;
+export type AutopilotRuleAction = import('../../desktop/src/remote/autopilot-policy.js').RuleAction;
+export interface AutopilotItemView {
+  id: string; text: string; kind: 'task' | 'gate'; state: import('../../desktop/src/remote/autopilot-policy.js').ItemState; source: 'roadmap' | 'jarvis' | 'review' | 'endpoint';
+  until?: string; note?: string; verdict?: string; commit?: string; summary?: string; detail?: string; startedAt?: number; endedAt?: number;
+  mission?: { name: string; state: string; agent: AgentId; steps: { title: string; state: string }[]; waiting?: string };
+}
+export interface AutopilotDecisionView { id: string; kind: string; text: string; options: { value: string; label: string }[]; createdAt: number; mission?: string; stop?: boolean }
+export interface AutopilotView {
+  name: string; repository: string; endpoint: string; acceptance: string[]; doneWhen?: string; roadmapFile?: string; roadmapSection?: string; roadmap: string; playbook: string;
+  /** The roadmap section's acceptance criteria, read from the file. */
+  criteria?: { text: string; mark: 'todo' | 'done' | 'dropped' }[];
+  agent: AgentId; fallbacks: AgentId[]; reviewer?: AgentId; mode: 'ask' | 'auto' | 'full';
+  rules: Record<AutopilotRuleKey, AutopilotRuleAction>; preset: string; answerWithinHours: number; whileWaiting: 'continue' | 'hold'; digestHours: number; destinations: string[];
+  commit: boolean; branch?: string; afterItem?: string; limits: import('../../desktop/src/remote/autopilot-policy.js').Limits;
+  state: import('../../desktop/src/remote/autopilot-policy.js').AutopilotState; hold?: string; verdict?: string;
+  items: AutopilotItemView[]; decisions: AutopilotDecisionView[]; quota: { agent: AgentId; text: string; out: boolean }[];
+  log: { at: number; text: string; level: 'info' | 'good' | 'warn' | 'bad' }[];
+  progress: { done: number; total: number; failed: number; waiting: number };
+  createdAt: number; startedAt?: number; finishedAt?: number; deadlineAt?: number; usedMinutes: number; quotaUntil?: number; nextDigestAt?: number;
+}
+export interface AutopilotSnapshot {
+  paired: boolean; connected: boolean; autoAllowed: boolean; repositories: string[]; currentRepository?: string;
+  destinations: { value: string; label: string }[]; autopilots: AutopilotView[];
+  /** The last phone check: a Telegram question sent from the pane, and when you answered it. */
+  phone?: { askedAt?: number; answeredAt?: number };
+  /** This host holds a sleep inhibitor while an Autopilot runs (VS Code on Linux, the desktop app). */
+  keepsAwake?: boolean;
+  /** Background work holds the single work slot (drafting waits for it). */
+  busy: boolean;
+}
+/** done: the request this message answers; live updates leave it out. */
+export type AutopilotHostMessage = { type: 'autopilot'; snapshot: AutopilotSnapshot; problem?: string; notice?: string; done?: AutopilotRequest['action'];
+  checks?: { name: string; items: import('../../desktop/src/remote/autopilot-policy.js').ReadinessCheck[] }; draft?: import('../../desktop/src/remote/autopilot-policy.js').AutopilotDraft;
+  preview?: import('../../desktop/src/remote/autopilot-policy.js').RoadmapPreview };
+const agentId = z.enum(['claude', 'codex', 'gemini']);
+const ruleAction = z.enum(['auto', 'notify', 'ask', 'stop']);
+const command = z.string().max(300).refine(value => !/[\0\r\n]/.test(value), 'One line only');
+export const AutopilotSpecSchema = z.object({
+  name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,27}$/), repository: z.string().min(1).max(50), endpoint: z.string().min(1).max(2000),
+  acceptance: z.array(z.string().min(1).max(300)).max(10), doneWhen: command.optional(), roadmapFile: z.string().max(200).optional(), roadmapSection: z.string().max(120).optional(), roadmap: z.string().max(20_000).optional(),
+  playbook: z.string().max(4000), agent: agentId, fallbacks: z.array(agentId).max(2), reviewer: agentId.optional(), mode: z.enum(['ask', 'auto', 'full']),
+  rules: z.object({ plan: ruleAction, checkpoint: ruleAction, failure: ruleAction, blocked: ruleAction, restart: ruleAction, budget: ruleAction, roadmap: ruleAction, review: ruleAction, endpoint: ruleAction, quota: ruleAction, item: ruleAction }),
+  answerWithinHours: z.number().int().min(0).max(168), whileWaiting: z.enum(['continue', 'hold']), digestHours: z.number().int().min(0).max(72),
+  destinations: z.array(z.string().min(1).max(260)).min(1).max(6), commit: z.boolean(), branch: z.string().max(100).optional(), afterItem: command.optional(),
+  limits: z.object({ itemMinutes: z.number().int().min(10).max(480), hours: z.number().int().min(1).max(336), retries: z.number().int().min(0).max(5), endpointRounds: z.number().int().min(0).max(5), reserve: z.number().int().min(0).max(50) }),
+});
+/** The Autopilot view's requests. check: readiness without starting. draft: define the workflow together with an agent. */
+export const AutopilotRequestSchema = z.object({
+  type: z.literal('autopilot'),
+  action: z.enum(['status', 'save', 'check', 'start', 'pause', 'resume', 'stop', 'remove', 'decide', 'item', 'draft', 'preview', 'ping', 'allowAuto']),
+  name: z.string().min(1).max(28).optional(), spec: AutopilotSpecSchema.optional(),
+  decision: z.string().max(20).optional(), option: z.enum(['approve', 'replan', 'continue', 'retry', 'skip', 'abort', 'extend', 'done', 'apply', 'ignore', 'fix', 'finish']).optional(),
+  item: z.string().max(20).optional(), itemAction: z.enum(['skip', 'retry']).optional(),
+  draft: z.object({ repository: z.string().min(1).max(50), agent: agentId, endpoint: z.string().max(2000).optional(), notes: z.string().max(3000).optional(),
+    roadmapFile: z.string().max(200).optional(), roadmapSection: z.string().max(120).optional(), current: z.string().max(6000).optional() }).optional(),
+  preview: z.object({ repository: z.string().min(1).max(50), roadmapFile: z.string().min(1).max(200), roadmapSection: z.string().max(120).optional() }).optional(),
+});
+export type AutopilotRequest = z.infer<typeof AutopilotRequestSchema>;
 /** Only the desktop app sends these: VS Code provides a quick pick and a settings editor itself. */
 export type DesktopHostMessage =
   | { type: 'awayForm'; away: AwaySnapshot }
@@ -226,6 +286,7 @@ export type ClientMessage = z.infer<typeof ClientMessageSchema>;
 export const WorkspaceClientSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('away'), action: z.enum(['status', 'start', 'stop', 'summary']), reviewed: z.boolean().optional() }),
   z.object({ type: z.literal('routines'), action: z.literal('status') }),
+  AutopilotRequestSchema,
   CatchupRequestSchema,
   z.object({ type: z.literal('connections') }),
   z.object({ type: z.literal('workspaceReady') }),
@@ -243,6 +304,7 @@ export type WorkspaceHostMessage =
   | { type: 'pane'; id: string; message: HostMessage }
   | { type: 'workspaceToast'; text: string }
   | CatchupHostMessage
+  | AutopilotHostMessage
   /** Desktop only: the phone remote's state, for the indicator in the workspace bar and any open settings sheet. */
   | { type: 'remoteStatus'; remote: RemoteSheet };
 
@@ -263,5 +325,6 @@ export const DesktopClientMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('remoteRevokeFolder'), name: z.string().min(1).max(50) }),
   RoutineRequestSchema,
   MissionRequestSchema,
+  AutopilotRequestSchema,
 ]);
 export type DesktopClientMessage = z.infer<typeof DesktopClientMessageSchema>;
