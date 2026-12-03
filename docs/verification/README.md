@@ -38,6 +38,8 @@ Basic Telegram text, voice input and repaired connectivity were previously user-
 
 ## Maintenance and release boundaries
 
+The [Autopilot 0.14.0 checkpoint record](autopilot-checkpoint.md) separates the release checkpoint's observed automated and packaging checks from the remaining live and remote checks.
+
 Keep dependency reports and source guards current using [development checks](../development/README.md). The packaging-glob mitigation/exception expires **18 December 2026** if the advisory is still reported; inspect the current audit rather than repeating an old vulnerability count. Restore/profile-recovery instructions belong in the development guide.
 
 Record date, source/release version, OS, provider/CLI version, check, result and artifact path. Omit credentials, active pairing codes and private transcript contents. Historical `.tmp` logs are local evidence and may not exist in another checkout. Packages remain unsigned unless a later release explicitly records signing. Do not mark a feature deployed because an archive exists.
