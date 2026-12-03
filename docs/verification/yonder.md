@@ -20,14 +20,25 @@ The bridge was rebuilt and installed into `~/.local/lib/jarvis-acp`, and the loc
 | Hub restart and native Codex continuation | Restarted the service after test threads were idle; reopened the same Jarvis thread and Codex native conversation; it recalled `JARVIS_HUB_OK`. Provider and enhancement settings persisted. |
 | Real Gemini through Jarvis and the hub | Returned `JARVIS_GEMINI_OK`; hub listing showed idle state. |
 | Dispatch | Correctly reported the matching Jarvis thread's latest reply as `JARVIS_HUB_OK` and its state as idle. |
-| Listener and token | Service active; listener at `100.83.195.54:7766`; invalid-token WebSocket request returned HTTP 401. No HTTPS listener on 8443. |
+| Listener and token (initial bridge check) | Service active; listener at `100.83.195.54:7766`; invalid-token WebSocket request returned HTTP 401. HTTPS was subsequently enabled as recorded below. |
 
 The live Codex and Gemini marker tests disabled enhancement to isolate execution from Claude's quota. The interrupted thread's saved log contains a successful earlier Claude enhancement, but this task did not rerun successful live enhancement after the account limit. Automated enhancement checks passed.
 
 Local evidence: `.tmp/yonder-final-check.log`, `.tmp/yonder-regression-before.log`, `.tmp/yonder-live-cancel.log`, `.tmp/yonder-live-codex.log`, `.tmp/yonder-live-gemini.log`, `.tmp/yonder-live-resume.log` and `.tmp/yonder-live-dispatch.log`. Generated logs are not committed and may not exist in another checkout.
 
+## HTTPS activation
+
+After the user enabled HTTPS Certificates in the tailnet console, local configuration was applied on 3 December 2026:
+
+- Issued a certificate for `loq.tail39a90f.ts.net`, expiring **3 March 2027 at 19:34:48 UTC**.
+- Created the private `~/.config/yonder/dispatch-tls` directory (0700), with user-owned `cert.pem`, `key.pem` and a separate `pairing-code` (0600). Secret contents were omitted from logs and repository files.
+- Added `~/.config/systemd/user/yonder-hub.service.d/dispatch-https.conf`, preserving the existing base service, hub address and Codex Dispatch launcher. The override adds the HTTPS listener on `100.83.195.54:8443`, origin `https://loq.tail39a90f.ts.net:8443` and TLS directory.
+- Validated the systemd configuration, confirmed all hub threads were idle, reloaded user units and restarted the service. It remains active; both ports 7766 and 8443 bind only to this laptop's Tailscale IP. Saved threads remained listed and a Jarvis status command succeeded after restart.
+
+Local HTTPS integration checks used Python's default certificate trust and hostname verification: TLS 1.3 succeeded; `/dispatch` returned 200; unauthenticated thread listing and an incorrect pairing code returned 401; an incorrect pairing origin returned 403; correct pairing returned 204 with Secure/HttpOnly/SameSite=Strict cookie flags; authenticated thread listing returned 200. Private file ownership and modes passed. The pairing cookie remained in the Python client's memory only. Sanitized results are in `.tmp/yonder-https-verification.json`.
+
 ## Remaining boundaries
 
-Phone-browser pairing, microphone/voice and HTTPS are unverified. The current service has no Dispatch TLS flags; MagicDNS is enabled, but no certificate was issued by this task. Follow the [Yonder HTTPS guide](../guides/yonder.md#enable-https-for-phone-dispatch) after enabling HTTPS Certificates in the tailnet console. Certificate renewal and native phone acceptance remain necessary.
+HTTPS and HTTP pairing are verified from the laptop. Actual phone-browser pairing, microphone/voice and phone-to-laptop network-policy acceptance remain unverified. Renew the certificate before expiry and restart the hub when idle, following the [Yonder HTTPS guide](../guides/yonder.md#enable-https-for-phone-dispatch). No SSH machines or shared tailnet policy were changed.
 
 Hosted CI for the Autopilot checkpoint is failing separately, as recorded in the [checkpoint record](autopilot-checkpoint.md). This local bridge verification does not establish passing Linux/Windows GitHub Actions or a new desktop/extension installation.

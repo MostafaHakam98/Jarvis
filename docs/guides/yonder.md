@@ -41,7 +41,7 @@ Each thread owns its provider adapters, including threads sharing a folder. For 
 
 ## Enable HTTPS for phone Dispatch
 
-The installed Yonder version uses a separate native HTTPS listener for phone Dispatch. The editor's hub transport on port 7766 stays separate; changing its address to an HTTPS URL does not enable the phone page. The current service has no phone listener or TLS directory configured.
+The installed Yonder version uses a separate native HTTPS listener for phone Dispatch. The editor's hub transport on port 7766 stays separate; changing its address to an HTTPS URL does not enable the phone page. HTTPS was activated on this laptop on 3 December 2026 using `~/.config/yonder/dispatch-tls` and the systemd drop-in `~/.config/systemd/user/yonder-hub.service.d/dispatch-https.conf`. The following steps document the setup and certificate renewal.
 
 1. Open the Tailscale admin console's [DNS page](https://login.tailscale.com/admin/dns). MagicDNS is already enabled on this tailnet. Under **HTTPS Certificates**, choose **Enable HTTPS** and review the consent prompt. Issued certificate hostnames appear in the public Certificate Transparency ledger. See [Tailscale's HTTPS instructions](https://tailscale.com/docs/how-to/set-up-https-certificates).
 2. On this laptop, create private Dispatch files and obtain a certificate for its full MagicDNS hostname. The account currently has no unprivileged Tailscale operator configured, so certificate issuance may need `sudo`:
@@ -76,4 +76,4 @@ systemctl --user status yonder-hub --no-pager
 
 The listener binds to this laptop's Tailscale IP. Public internet sharing is a separate Tailscale Funnel feature and is unnecessary here. Certificates obtained with `tailscale cert` need renewal: rerun the certificate command before expiry, restore user ownership/private permissions, then restart the hub when idle. Keep the pairing code across renewals; replacing it revokes existing browser pairings.
 
-These are setup instructions. This task did not enable HTTPS in the tailnet, issue certificates, change the service's TLS flags or verify a phone browser.
+Local activation checks passed: trusted TLS 1.3, page loading, rejection of unpaired access and incorrect codes/origins, successful pairing, and authenticated thread listing. The current certificate expires on **3 March 2027 at 19:34:48 UTC**; renew it before then. Phone-browser microphone/voice and phone-to-laptop connectivity still need acceptance on the actual phone. See the [activation record](../verification/yonder.md#https-activation).
