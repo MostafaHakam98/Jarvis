@@ -140,9 +140,54 @@ test('unusable plans ask to retry, and limits keep the queue bounded', async con
   await assert.rejects(f.create({ name: 'Bad Name' }), /lowercase/);
   assert.equal(f.missions.decisions().length, 1);
   await f.missions.abort('second'); assert.equal(f.missions.find('second').state, 'aborted');
-  assert.throws(() => parsePlan(plan([{ title: 'x', instructions: 'y', verify: 'a\nrm -rf /' }])), /invalid verification/);
-  assert.throws(() => parsePlan(plan([{ title: 'x', instructions: 'y', dependsOn: [1] }])), /earlier steps/);
+  assert.throws(() => parsePlan(plan([{ title: 'x', instructions: '' }])), /needs a title and instructions/);
+  assert.throws(() => parsePlan(plan([])), /1 to 12 steps/);
   assert.equal(parsePlan(`{"steps":[{"title":"t","instructions":"i"}]}`).steps.length, 1);
+});
+
+test('a field that breaks a plan limit is dropped with a warning instead of rejecting the whole plan', async context => {
+  // The plan that ended a real mission in planning-failed: step 1 fine, step 2's chained check 436 characters long.
+  const long = (length: number) => `npx stylelint ${'src/views/forms/shared/FormTabs.module.css '.repeat(12)}`.slice(0, length);
+  assert.equal(long(436).length, 436);
+  const parsed = parsePlan(plan([
+    { title: 'Commit', instructions: 'Commit the Forms files.', verify: 'npm test -- forms' },
+    { title: 'Lint', instructions: 'Lint the styles.', verify: long(436) },
+    { title: 'Multi', instructions: 'Run two checks.', verify: 'npm test\nrm -rf /' },
+    { title: 'List', instructions: 'Check twice.', verify: ['npm test', 'npm run build'], dependsOn: [1, 4, 9, 'x'] },
+    { title: 'T'.repeat(200), instructions: 'i'.repeat(4500), verify: '   ' },
+  ], { finalVerify: long(346) }));
+  assert.equal(parsed.steps.length, 5, 'no step is lost');
+  assert.equal(parsed.steps[0]!.verify, 'npm test -- forms', 'a usable command is kept');
+  assert.deepEqual(parsed.steps.slice(1).map(step => step.verify), [undefined, undefined, undefined, undefined]);
+  assert.deepEqual(parsed.steps[3]!.dependsOn, [1]);
+  assert.equal(parsed.steps[4]!.title.length, 160); assert.equal(parsed.steps[4]!.instructions.length, 4000);
+  assert.equal(parsed.finalVerify, undefined);
+  assert.deepEqual(parsed.warnings, [
+    'Step 2: its verification command was dropped because it had 436 characters, over the 300 limit, so the step runs without automatic verification.',
+    'Step 3: its verification command was dropped because it spanned more than one line, so the step runs without automatic verification.',
+    'Step 4: its verification command was dropped because it was a list, not one command, so the step runs without automatic verification, and dependencies that were not earlier steps were removed.',
+    'Step 5: its instructions were cut from 4500 to 4000 characters.',
+    'The final verification command was dropped because it had 346 characters, over the 300 limit.',
+  ]);
+
+  // The same plan numbered its dependencies from 0 ("step 2 after [0]"), which is never a valid step number.
+  const zeroBased = parsePlan(plan([{ title: 'a', instructions: 'i', dependsOn: [] }, { title: 'b', instructions: 'i', dependsOn: [0] }, { title: 'c', instructions: 'i', dependsOn: [1] }]));
+  assert.deepEqual(zeroBased.steps.map(step => step.dependsOn), [[], [1], [2]]);
+  assert.deepEqual(zeroBased.warnings, ['Step dependencies were numbered from 0, so Jarvis renumbered them from 1.']);
+  assert.deepEqual(parsePlan(plan([{ title: 'a', instructions: 'i' }, { title: 'b', instructions: 'i', dependsOn: [1] }])).steps[1]!.dependsOn, [1], 'numbering from 1 is untouched');
+
+  // End to end: the mission reaches plan approval, and the owner sees what changed.
+  const f = await fixture(context); await f.create();
+  f.reply(plan([{ title: 'Commit', instructions: 'Commit.', verify: 'npm test -- forms', dependsOn: [] }, { title: 'Lint', instructions: 'Lint.', verify: long(436), dependsOn: [0] }], { finalVerify: long(346), risks: ['Rebase conflicts'] }));
+  await f.missions.tick();
+  assert.match(f.specs[0]!.prompt, /single line of at most 300 characters/, 'the planner is told the limit');
+  const mission = f.missions.find('fix-bug');
+  assert.equal(mission.decision!.kind, 'plan');
+  assert.equal(mission.steps[1]!.verify, undefined); assert.equal(mission.finalVerify, undefined);
+  assert.match(mission.decision!.text, /Verify: none \(agent claim only\)/);
+  assert.deepEqual(mission.steps[1]!.dependsOn, [1]);
+  assert.match(mission.decision!.text, /Risks: Rebase conflicts; Step dependencies were numbered from 0, so Jarvis renumbered them from 1\.; Step 2: its verification command was dropped because it had 436 characters/);
+  assert.ok(mission.log.some(entry => /^Plan adjusted: Step dependencies/.test(entry.text)), 'the change is in the mission log');
 });
 
 test('verification commands run in the repository with a time limit and without Jarvis secrets', async () => {

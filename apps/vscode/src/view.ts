@@ -42,6 +42,7 @@ export const icons = {
   sliders: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
   message: '<path d="M20 12a8 8 0 0 1-11.8 7L4 20l1-4.2A8 8 0 1 1 20 12Z"/><path d="M8.5 12h.01M12 12h.01M15.5 12h.01"/>',
   arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+  autopilot: '<path d="M12 3 4 20l8-4 8 4-8-17Z"/><path d="M12 9v4"/>',
   sunrise: '<path d="M3 18h18M7 18a5 5 0 0 1 10 0"/><path d="M12 4v4M4.9 9.9l1.8 1.8M19.1 9.9l-1.8 1.8M8.5 6.5 12 4l3.5 2.5"/>',
   pin: '<path d="M9 4h6l-1 6 3 3H7l3-3Z"/><path d="M12 13v7"/>',
   moon: '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/>',
@@ -92,6 +93,7 @@ ${options.theme ? `<link rel="stylesheet" href="${options.theme}">` : ''}<link r
 <div class="chatPicker"><label class="chatSwitchLabel" for="chatSwitch">Chats <span id="chatCount" class="chatCount">1</span></label><div class="chatSwitchField"><button id="chatSwitch" type="button" aria-label="Open chats" aria-haspopup="listbox" aria-expanded="false" aria-controls="chatChoices"><span>Open chats</span>${icon('chevron')}</button><div id="chatChoices" class="chatChoices" role="listbox" aria-label="Open chats" hidden></div></div></div>
 <div class="chatWorkspaceActions">
 <button id="catchupButton" class="workspaceAction catchupAction" aria-label="Catch-up" aria-pressed="false" aria-controls="catchupPane" title="Show Catch-up: what changed across the projects you follow, and where to resume">${icon('sunrise')}<span>Catch-up</span></button>
+<button id="autopilotButton" class="workspaceAction autopilotAction" aria-label="Autopilot" aria-pressed="false" aria-controls="autopilotPane" title="Autopilot: carry a project through its roadmap to an endpoint while you are away">${icon('autopilot')}<span>Autopilot</span><span id="autopilotBadge" class="autopilotBadge" hidden></span></button>
 <button id="connections" class="workspaceAction" aria-label="Connections" title="Connections: Telegram pairing, this chat and agent tools">${icon('link')}<span class="connectionButtonLabel">Connections</span><span id="remoteIndicator" class="connectionSignal" role="status" hidden></span></button>
 <button id="awayButton" class="workspaceAction" aria-label="Away mode" aria-pressed="false" title="Away mode: readiness and live work">${icon('shield')}<span>Away</span></button>
 <button id="routinesButton" class="workspaceAction" aria-label="Routines" title="Routines: scheduled repository tasks">${icon('clock')}<span>Routines</span></button>
@@ -100,7 +102,7 @@ ${options.theme ? `<link rel="stylesheet" href="${options.theme}">` : ''}<link r
 <button id="closeChat" class="icon" aria-label="Close current chat" title="Close current chat">${icon('x')}</button></div></header>
 <aside id="workspaceAttention" class="workspaceAttention" aria-label="Chats waiting for you" hidden><span class="attentionIcon">${icon('message')}</span><div class="attentionText" role="status" aria-live="polite"><strong id="attentionSummary"></strong><span id="attentionDetail"></span></div><button id="nextWaiting" class="primary attentionAction" aria-label="Review the next chat waiting for your answer">Review chat${icon('arrow')}</button></aside>
 <div id="workspaceNotice" class="workspaceNotice" role="status" hidden></div>
-<div id="workspaceBody" class="workspaceBody"><main id="chatPanes" class="chatPanes"></main><aside id="catchupPane" class="catchupPane" aria-label="Catch-up" hidden><header class="catchupPaneHead"><span class="catchupPaneTitle">${icon('sunrise')}<strong>Catch-up</strong></span><button id="catchupClose" class="icon" type="button" aria-label="Hide Catch-up" title="Hide Catch-up (it keeps your place)">${icon('x')}</button></header></aside></div>
+<div id="workspaceBody" class="workspaceBody"><main id="chatPanes" class="chatPanes"></main><aside id="catchupPane" class="catchupPane" aria-label="Catch-up" hidden><header class="catchupPaneHead"><span class="catchupPaneTitle">${icon('sunrise')}<strong>Catch-up</strong></span><button id="catchupClose" class="icon" type="button" aria-label="Hide Catch-up" title="Hide Catch-up (it keeps your place)">${icon('x')}</button></header></aside><aside id="autopilotPane" class="autopilotPane" aria-label="Autopilot" hidden><header class="catchupPaneHead"><span class="catchupPaneTitle autopilotPaneTitle">${icon('autopilot')}<strong>Autopilot</strong></span><button id="autopilotClose" class="icon" type="button" aria-label="Hide Autopilot" title="Hide Autopilot (work continues)">${icon('x')}</button></header></aside></div>
 <template id="chatTemplate">${escaped}</template><script nonce="${options.nonce}" src="${options.script}"></script></body></html>`;
 }
 

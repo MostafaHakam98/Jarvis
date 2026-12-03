@@ -66,6 +66,16 @@ export async function runSmokeTest(win: BrowserWindow, current: () => ChatWorksp
     log('PASS native Away readiness dashboard blocks an unpaired host');
     await page("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))");
 
+    // Autopilot: the workspace pane asks the real host (main process, remote controller) and renders its answer.
+    const top = <T>(script: string) => win.webContents.executeJavaScript(script) as Promise<T>;
+    await top("document.getElementById('autopilotButton').click()");
+    await wait(() => top<boolean>("!document.getElementById('autopilotPane').hidden && !!document.querySelector('#autopilotPane .apHeroText')?.textContent"), 15_000, 'the Autopilot pane opens with the host snapshot');
+    const hero = await top<string>("document.querySelector('#autopilotPane .apHeroText').textContent");
+    if (!/Pair Telegram in Connections first/.test(hero) || !await top<boolean>("document.querySelector('#autopilotPane .apHero button').disabled")) throw new Error(`Autopilot must explain pairing on an unpaired smoke host: ${hero}`);
+    await shot('1b-autopilot');
+    await top("document.getElementById('autopilotClose').click()");
+    log('PASS Autopilot pane round-trips through the desktop host and explains pairing first');
+
     await panel.handle({ type: 'settings' });
     await wait(() => page<boolean>(`!document.querySelector('#modal').hidden && document.querySelectorAll('.setting').length > 10`), 5_000, 'settings sheet opens');
     log(`PASS settings sheet shows ${await page<number>(`document.querySelectorAll('.setting').length`)} settings`);

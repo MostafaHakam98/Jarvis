@@ -1,0 +1,159 @@
+# Autopilot
+
+Autopilot carries a repository through a roadmap to an endpoint you define, for hours or days, while you do something else. Before starting, you decide which situations Jarvis handles by itself, which it reports, which it asks you about, and which stop everything. Each roadmap item runs as a [mission](missions.md): a read-only plan, then one step at a time, with checks Jarvis runs itself. Autopilot answers or escalates each mission's decisions by your rules. It refers to the roadmap and keeps it current, paces work against your plan quota, asks a second model to review each item, commits finished items, waits at the gates you set, and finishes when the endpoint check passes.
+
+Autopilot runs in the desktop app, the VS Code extension and the [server executor](server.md). It needs a paired Telegram account, which is where it asks and reports, and an approved repository. Open it with **Autopilot** in the workspace bar. The pane docks beside your chats; closing it never affects running work.
+
+## Define it with Jarvis
+
+**New Autopilot** asks one question: what do you want done? **Suggest everything** has an agent read the repository (read-only, with your own sign-in) and suggest every field of the form:
+- **What it fills in:** the endpoint, your existing roadmap file and the one section to work on (or a written roadmap with gates), the done-when command it finds in `package.json`, the Makefile or CI, the endpoint criteria, standing instructions with interruption handling, the rules (a preset plus changes, each with a reason), the reviewer and fallbacks, a branch that follows your repository's naming, and the limits.
+- **Editing:** suggested fields are marked in violet until you change them. Edit anything.
+- **Questions:** Jarvis lists the questions it would ask. Answer them in the box and choose **Suggest again**. Fields you edited stay as you wrote them.
+- **Fill it in myself:** skips the suggestion. The templates are **Work through a roadmap**, **Reach an endpoint at work** and **Make it green**.
+- **From the phone:** `/autopilot draft <repository> -- <what you want done>` saves the suggestion as a draft (not started) for you to review in the pane or start with `/autopilot start`.
+
+The editor has six short sections:
+
+1. **Endpoint.** What finished looks like, optional endpoint criteria, and a **done-when command** (for example `npm test && npm run build`). Jarvis runs the command itself after every item has run. While it fails, Jarvis adds fix items, up to the round limit.
+2. **Roadmap.** Write it in the editor (**+ Gate** buttons insert gate lines), or point to a file in the repository and, optionally, one **section** (heading) of it. A file is the source of truth: Jarvis re-reads it before every item, so your own edits steer the run, and it ticks items off and inserts the items it adds inside that section. The preview under the fields shows exactly what Autopilot will treat as work and as criteria.
+3. **Standing instructions.** Sent with every step: conventions, things to avoid, and how to handle interruptions while you are away (login or VPN prompts, flaky tests, missing access).
+4. **Agents.** The provider that does the work; fallbacks for when its quota runs out; a reviewer (a different provider) that checks each item read-only; **edits and commands**; how much of each plan window to leave for you.
+   - **Edit and run commands without asking (unattended).** The default once Auto is allowed, and the setting a multi-day run needs. Jarvis approves the agent's own requests (tests, builds, reading files), so nothing waits for your phone. It refuses, every time:
+     - pushing, merging and rewriting history;
+     - closing or merging MRs and PRs, and publishing;
+     - deployments and `sudo`;
+     - deletes outside the work, and piping downloads into a shell;
+     - remote shells, and changes to your account files;
+     - any path outside the repository (temporary folders aside).
+
+     The agent sees the refusal and works around it or reports it. Codex keeps its own workspace sandbox (commands run without asking, no network); Gemini stays in its edits-only mode. Only the pane can choose this level: the phone and `/autopilot draft` never grant it.
+   - **Edit without asking; ask before commands.** Claude steps wait for your phone at every shell command.
+   - **Ask my phone before each edit and command.**
+5. **When Jarvis comes back to you.** A preset (**Hands-off**, **Balanced**, **Close watch**) or a choice per situation; what happens when you do not answer; digests; destinations.
+6. **Delivery and limits.** Commit each finished item (needs a clean working tree), the branch, an optional after-item command, and the time, retry and fix-round limits.
+
+**Check readiness** shows what would block a start without changing anything. **Save and start** saves, then starts.
+
+### Long design documents (for example the HIVE frontend roadmap)
+
+Point Autopilot at the document and name the milestone heading, for example `docs/architecture/frontend-roadmap.md` with section `M5`. The match ignores case and punctuation, so `m5` finds the M5 milestone heading whatever dashes or emphasis surround it.
+- Unchecked items are the work. `[~]` (partly done) is still work, and stays `[~]` until finished.
+- A checklist under **Acceptance criteria** (or "Definition of done") is not work. Every step sees it as the section's criteria.
+- Pointers (`[→]`, `[>]`) and items handed to other work ("Split to #113", "Owned by M2", "Moved to", "Tracked in") are skipped.
+- Struck-through items (including `~~old wording~~: withdrawn`) are treated as dropped.
+- An item's indented paragraphs go to the agent with it.
+
+### Roadmap syntax
+
+~~~markdown
+- [x] Router and layout shell             done
+- [ ] Settings page                       to do
+- [-] Old carousel idea                   dropped
+- [ ] Gate: Merge the settings MR on GitLab (until `git fetch -q origin && git merge-base --is-ancestor HEAD origin/devel`)
+- [ ] Dashboard widgets
+~~~
+
+A **gate** is where you act outside the repository: merge on GitLab, get an approval, rotate a key. Nothing after a gate starts until it opens. Jarvis messages you when a gate is reached. If the gate has an `until` command, Jarvis runs it every 5 minutes and continues by itself once it passes. Otherwise, answer **Done, continue** or **Skip it** in Telegram or in the pane.
+
+While working, an agent can propose roadmap changes by adding `ROADMAP+ <new item>` or `ROADMAP- <existing item>` lines to its reply. Your roadmap rule decides whether they are applied (at most five per item).
+
+## When Jarvis comes back to you
+
+| Situation | "Handle it" means |
+| --- | --- |
+| A roadmap item has a plan | Approve it and start. |
+| A risky step finished (checkpoint) | Continue to the next step. |
+| A step keeps failing its check | Retry with the failure output, then set the item aside and move on. Set-aside items get a second pass at the end. |
+| The agent needs information or access | Retry once, telling it to choose the most reasonable assumption and record it; then set the item aside. |
+| Jarvis restarted during a step | Run the interrupted step again. |
+| An item runs past its time budget | Extend once, then set the item aside. |
+| The agent proposes roadmap changes | Apply them. |
+| The reviewer asks for changes | Add a fix item right after it (one review round). |
+| The endpoint check fails at the end | Add a fix item, up to the round limit; then finish and report. |
+| A provider runs out of quota | Switch to a fallback, or wait for the reset. |
+| A roadmap item finishes | Go on to the next item. |
+
+For each situation choose **Handle it** (it appears in the next digest), **Handle and tell me** (a message right away), **Ask me** (that item waits; other items continue unless you choose to hold everything), or **Stop and ask** (the whole Autopilot waits).
+
+- **If I do not answer within N hours.** After that time Jarvis takes the default above and tells you. With 0 it keeps waiting. Reminders repeat every half of that time, or every 4 hours when it waits indefinitely. Gates never time out.
+- **Where questions go.** Questions arrive in Telegram with one button per answer (`/decisions` resends them; `/decide <id> <option>` answers by text). A chosen email address gets a copy.
+- **Digests.** Every N hours, a digest summarizes progress and what is waiting, but only when something changed. Quiet hours (`/routine quiet`) hold reports.
+
+| Preset | Behaviour |
+| --- | --- |
+| Hands-off | Handles everything; waits only at gates. |
+| Balanced (default) | Handles routine problems, tells you about failures and roadmap changes, asks when the agent needs information or the endpoint is not reached. |
+| Close watch | You approve each plan, checkpoint, roadmap change and finished item. |
+
+## The two shapes of work it was built for
+
+**A frontend roadmap (for example HIVE).**
+- **Setup:** choose *Work through a roadmap*, point it at `docs/roadmap.md`, add a done-when check, choose a reviewer and Balanced.
+- **What Jarvis does:** each item sees the roadmap with its own position marked. Jarvis ticks items in the file, inserts the agent's additions after the item that revealed them, commits each item on your feature branch, and follows edits you make to the file mid-run.
+
+**An endpoint at work with interruptions (for example at Aramco).**
+- **Setup:** choose *Reach an endpoint at work* and draft the workflow together with Jarvis. Put gates where you must act, such as merging on GitLab or an approval, and write in the standing instructions how to handle pop-ups, logins and flaky checks. Choose what stops the run, and how long Jarvis waits for your answer before taking the default.
+- **Starting:** once started, it runs until the endpoint check passes, the time limit is reached, or a stop rule needs you.
+
+## Before a real run
+
+The **Ready for a real run** strip at the top of the pane shows what is missing, with the fix one click away:
+- **Telegram in this window.** Autopilot runs in the window that holds the Telegram connection (Connections, then "Connect this chat"). In VS Code each folder window keeps its own Autopilots, so define the HIVE Autopilot in the HIVE window.
+- **Your phone answers.** **Test my phone** sends a real question with a button; tap it in Telegram.
+- **Edits without asking.** **Allow** sets "Phone requests may" to Auto. Without it, agents ask your phone before every edit and a run stalls while you are away.
+- **Stays awake.** VS Code on Linux and the desktop app hold a sleep inhibitor while an Autopilot runs. Keep the laptop plugged in and the lid open; lid closure, manual suspend, shutdown, and closing or reloading the VS Code window still stop work. Nothing reruns by itself after a reload: the interrupted step follows the restart rule.
+
+**Check readiness** in the editor (or **Start** on a card) also checks:
+- **Providers:** that the providers you chose are signed in.
+- **Power:** the power and automatic-sleep settings.
+- **Working tree:** that it is clean when items are committed.
+- **Branch:** that the branch is not a protected one.
+
+## Quota
+
+Every background turn reports the provider's plan windows. Before each unit of work, Jarvis checks them:
+- **Reserve:** a provider at or above (100 minus your reserve) percent of any window is not used, so part of your plan stays yours.
+- **Refusals:** a usage limit that refuses a turn never counts as a failed attempt. The step returns to pending, and Jarvis continues at once on a fallback provider. If every provider is out, it waits for the earliest reset (unknown resets back off from 20 minutes up to 4 hours).
+- **Switching back:** it returns to your primary provider as soon as that provider has quota again. Each step is briefed from the durable mission record, so changing provider loses no context.
+
+Plain missions also stop failing on usage limits now: they wait for the reset.
+
+## Safety
+
+- **Pushing and merging:** Autopilot never pushes or merges by itself. Your after-item command may (for example `git push -u origin HEAD`), and gates are where merges happen.
+- **Branches:** it never commits to `main`, `master`, `devel`, `develop`, `staging`, `production` or `release`. With commits on, it refuses to start on a dirty working tree, so its commits contain only its own work.
+- **Edits and tools:** it stays within your phone permission ceiling: anything beyond "Ask" requires "Phone requests may: Auto" in settings. Unattended runs are approved by Jarvis within the refusal list above. Agents run in the approved repository and are told not to push, merge, deploy or contact anyone.
+- **Commands:** done-when, gate and after-item commands run like verification commands: in the repository, with a time limit, and without `JARVIS_*` variables (the bot token and SMTP credentials).
+- **Untrusted text:** text from the repository or an agent cannot change your rules. Roadmap proposals and review findings become items only by your rules, and every answer Jarvis takes for you is logged and reported.
+- **One per checkout:** only one Autopilot can run in a checkout at a time.
+- **Stopping:** **Stop** aborts the open missions; changes already made stay in the repository. **Pause** lets the current step finish and starts nothing new.
+
+## From the phone
+
+~~~text
+/autopilot list | show <name> | start <name> | pause <name> | resume <name> | stop <name>
+/autopilot new <name> <repository> -- <endpoint>
+- [ ] first item
+- [ ] Gate: merge on GitLab
+/decisions        everything waiting for you, with buttons
+/decide <id> <option>
+/agenda           includes running Autopilots
+~~~
+
+`/autopilot new` uses the Balanced rules without commits; the full options are in the pane.
+
+## Is a web UI the right surface?
+
+For now the Autopilot pane in the desktop app and VS Code is where you define and watch work, and Telegram is the remote surface: questions with buttons, digests, and every control. A connected web or phone app would need Jarvis to accept connections from outside. Jarvis deliberately has no public listener, and the executor starts none. Doing it safely requires device pairing and revocation, transport security, and protection against stale approvals ([roadmap item 5](../product/roadmap.md#5-first-party-companion-app-and-device-handoff)). The recommended next step is a read-and-answer companion page served by the executor on a private network (for example Tailscale), built on the same snapshot the pane renders.
+
+## Proving it with your own accounts
+
+`node --import tsx scripts/autopilot-live.ts` runs a real Autopilot with your Claude login doing the work and Codex reviewing (`... codex` swaps them). It runs in a throwaway Git repository under `.tmp/autopilot-live/`, with a sectioned roadmap, a gate with a check, a done-when command, per-item commits and the endpoint check. It uses a small amount of plan quota and writes `result.json` next to the repository.
+
+## Limitations
+
+- **One item at a time:** one item runs at a time per host. Parallel items in isolated worktrees are future work.
+- **Reviews:** a review covers the item's diff (truncated at 24,000 characters) and new file names, not the whole project.
+- **Real-account proof:** proving Autopilot with real provider accounts, a real phone and a multi-day unattended run is listed in the [verification register](../verification/README.md).
+- **Host must stay up:** the host must stay on and awake. Use the [server executor](server.md) to work with the laptop off.

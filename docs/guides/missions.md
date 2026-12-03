@@ -64,6 +64,10 @@ Default budget: 120 minutes of agent and verification time and 30 minutes per st
 - Verification commands run with the repository as working directory, `CI=1`, a time limit, and without `JARVIS_*` variables, so the Telegram token and SMTP credentials are not visible to them. Other environment variables are inherited, so treat an approved command like one you run yourself.
 - Approvals requested by the agent during a step reach Telegram labelled with the mission and step.
 
+## Usage limits and Telegram outages
+
+A usage limit that refuses a turn does not fail the step or count as an attempt: the step returns to pending and the mission waits for the reported reset (20 minutes when the reset is unknown). Missions that belong to an [Autopilot](autopilot.md) continue on a fallback provider instead. While the phone remote is on, missions keep working through a temporary Telegram outage; decisions raised meanwhile are sent when it reconnects.
+
 ## Not yet included
 
 Parallel steps, specialist roles, isolated worktrees, measured token budgets and automatic plan rewrites are future work. See the [roadmap](../product/roadmap.md).

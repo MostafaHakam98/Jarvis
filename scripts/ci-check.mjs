@@ -8,5 +8,6 @@ run(process.execPath, ['scripts/dependency-check.mjs']);
 if (!process.argv.includes('--unit-only')) {
   run(process.execPath, ['--import','tsx','scripts/ui-test.ts']);
   run(process.execPath, ['--import','tsx','scripts/workspace-ui-test.ts']);
+  run(process.execPath, ['--import','tsx','scripts/autopilot-ui-test.ts']);
   run(process.execPath, ['scripts/package.mjs']);
 }

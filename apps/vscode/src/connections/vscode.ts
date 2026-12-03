@@ -1,6 +1,7 @@
 import { nativePowerProbe, powerReadiness } from '../power-readiness.js';
 import * as vscode from 'vscode';
 import { createHash } from 'node:crypto';
+import { SleepInhibitor } from '../sleep-inhibitor.js';
 import { basename, join } from 'node:path';
 import { TelegramConnection } from './telegram.js';
 import { JsonFile, memento } from '../../../desktop/src/store.js';
@@ -40,12 +41,18 @@ export class ExtensionTelegram {
     this.replies = new RemoteReplies(() => new Speaker(new NaturalVoice(base.storage, base.resource('voice-worker.py')), new SystemSpeech(base.resource('speak.py')),
       () => settings.get<ReplyVoice>('replyVoice', 'natural'), true, () => settings.get('kokoroVoice', 'af_heart')),
       (wav, signal) => encodeVoice(wav, base.storage, base.resource('encode-voice.py'), signal), () => settings.get('speechLanguage', ''));
+    // Away and running Autopilots hold this inhibitor, so the host does not idle to sleep during unattended work.
+    const inhibitor = new SleepInhibitor();
+    this.subscriptions.push(inhibitor);
     this.connection = new TelegramConnection({
       awayHost: { label: vscode.env.remoteName ? 'VS Code remote host' : 'VS Code',
-        inspect: () => powerReadiness(nativePowerProbe({ remote: base.remote, desktop: false, inhibited: false })),
-        lifecycle: () => ({ id: 'lifecycle', label: 'VS Code window', level: 'warning', detail: 'Keep this VS Code window and its extension host running. Hiding Jarvis is fine; closing the window stops phone work.' }) },
+        keepAwake: on => inhibitor.set(on), keepsAwake: () => inhibitor.active,
+        inspect: async () => (await powerReadiness(nativePowerProbe({ remote: base.remote, desktop: false, inhibited: inhibitor.active }))).map(check => check.id === 'sleep' && inhibitor.available && !inhibitor.active
+          ? { ...check, level: 'ok' as const, detail: 'Jarvis holds a sleep inhibitor while an Autopilot runs. Keep the laptop plugged in and the lid open: lid closure, manual suspend and shutdown still stop work.' } : check),
+        lifecycle: () => ({ id: 'lifecycle', label: 'VS Code window', level: 'warning', detail: 'Keep this VS Code window open for the whole run (minimizing is fine). Closing it, or reloading VS Code, pauses Autopilot until the window is back; nothing reruns by itself.' }) },
       awayChanged: away => this.post({ type: 'awayStatus', away }),
       routinesChanged: routines => this.post({ type: 'routinesStatus', routines }),
+      autopilotChanged: message => this.post(message),
       settings, secrets: context.secrets, state, userData: base.storage, speech: this.speech, replies: this.replies,
       changed: () => this.publish(),
       openRepository: async path => {
@@ -100,6 +107,13 @@ export class ExtensionTelegram {
           if (!vscode.workspace.isTrusted) throw new Error('Trust this workspace before using missions.');
           const { type: _type, ...request } = message;
           this.post({ type: 'routinesForm', routines: await remote.missionAction(request) });
+          return;
+        }
+        case 'autopilot': {
+          const { type: _type, ...request } = message;
+          if (!vscode.workspace.isTrusted) { this.post({ type: 'autopilot', snapshot: remote.autopilotSnapshot(), done: request.action, problem: 'Trust this workspace before using Autopilot.' }); return; }
+          try { this.post(await remote.autopilotAction(request)); }
+          catch (error) { this.post({ type: 'autopilot', snapshot: remote.autopilotSnapshot(), done: request.action, problem: error instanceof Error ? error.message : String(error) }); }
           return;
         }
         case 'saveRemoteToken': await remote.saveToken(message.key); if (message.key) await this.connect(this.workspace.activeChatId); break;

@@ -20,6 +20,8 @@ Desktop (`apps/desktop/src/main.ts`), VS Code (`apps/vscode/src/extension.ts`) a
 | Telegram transport and host connection ownership | `remote/telegram.ts`, `apps/vscode/src/connections/` |
 | Scheduled interval tasks and durable reports | `remote/routines.ts`, `routine-session.ts` |
 | Host readiness and current-session oversight | `apps/vscode/src/away.ts`, `away-view.ts`, `power-readiness.ts` |
+| Missions: plan, verified steps, decision queue, usage-limit waits | `apps/desktop/src/remote/missions.ts` |
+| Autopilot: roadmap to endpoint, rules, gates, review, commits | `remote/autopilot.ts`, browser-safe `autopilot-policy.ts`, `roadmap.ts`, `quota.ts`; pane `apps/vscode/src/autopilot-view.ts` |
 
 Telegram uses outbound long polling, paired private-sender authorization and an Ask/Auto ceiling. Only one host owns a bot locally; authenticated OS-socket handoff transfers secrets directly to the receiver's secret store. That local ownership mechanism does not coordinate different machines. Use a separate server bot initially.
 

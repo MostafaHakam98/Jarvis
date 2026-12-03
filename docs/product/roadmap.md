@@ -34,6 +34,18 @@ Still required: real provider runs on a disposable repository, measured token co
 
 **Catch-up (slices 1 to 3) implemented after 0.12.0:** see the [Catch-up guide](../guides/catch-up.md). An evidence-backed review across followed projects with explicit seen state, parking, a purpose note and a reviewed resume draft; task receipts render as cards. Model summaries, digests and phone review remain proposals in the [Catch-up plan](catch-up.md). This does not reprioritize the numbered roadmap.
 
+**Autopilot implemented after 0.13.1:** see the [Autopilot guide](../guides/autopilot.md). It builds on single-executor missions to carry a repository through a roadmap (a file in the repository or a list in Jarvis) to an endpoint with a done-when check. You choose per situation whether Jarvis handles it, tells you, asks you or stops everything, and what happens when a question goes unanswered. It adds gates where you act (with optional checks that open them by themselves), roadmap proposals applied by rule, cross-provider review with fix items, per-item commits on a feature branch, an after-item command, quota pacing with provider fallback and a kept reserve, digests, a dedicated workspace pane with drafting together with an agent, and `/autopilot` in Telegram. A usage limit no longer fails any mission step.
+
+Still required for Autopilot: real multi-day runs on a disposable repository with each provider, phone acceptance of gates, timeouts and stop rules, and token cost per accepted item. Proposed next increments, ordered by expected value:
+1. **Parallel items:** isolated worktrees for independent items, with a merge step Jarvis verifies.
+2. **A validation contract:** testable assertions written before implementation, which items claim and a fresh validator checks at milestones (after Factory Missions).
+3. **GitLab and GitHub integration:** open a draft MR per milestone, turn review threads from people with write access into fix items, and open merge gates from the platform state.
+4. **Schema-validated step results:** use JSON output modes where providers offer them, instead of parsing text markers.
+5. **A private companion page:** a page on the executor for reading and answering, over a private network.
+6. **More channels:** Discord and push channels with acknowledgement (for example Pushover emergency priority), and a phone call only for stop rules.
+7. **Best-of-N for risky items:** the reviewer chooses between attempts.
+8. **Cost reports:** an outcome ledger that measures tokens and wall time per accepted item.
+
 ## 3: Personal memory vault and portable context packs
 
 Store approved facts and decisions with source, owner, workspace/domain, confidence, expiry, last verification and deletion controls. Begin with manual save/search/edit/delete and a reviewable continuity capsule. Retrieve under a context budget and expose every included memory. Keep personal and employer/project data isolated.

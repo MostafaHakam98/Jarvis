@@ -181,6 +181,7 @@ function start() {
       lifecycle: () => ({ id: 'lifecycle', label: 'Background host', level: tray ? 'ok' : 'warning', detail: tray ? 'Telegram keeps the window in the tray when closed. Quit still stops all work.' : 'No tray is available. Keep this window open; closing it stops work.' }) },
     awayChanged: away => { if (!win.isDestroyed()) win.webContents.send('jarvis', { type: 'awayStatus', away }); },
     routinesChanged: routines => { if (!win.isDestroyed()) win.webContents.send('jarvis', { type: 'routinesStatus', routines }); },
+    autopilotChanged: message => { if (!win.isDestroyed()) win.webContents.send('jarvis', message); },
     settings, secrets, state, userData, speech: remoteSpeech, replies: remoteReplies,
     openRepository: path => { if (panel?.busy || panel?.queued) throw new Error('Stop the current request and clear queued work before switching repository.'); open(path); },
     routineSession: (task, path) => {
@@ -263,7 +264,10 @@ function start() {
     const platform = desktopPlatform({ window: win, folder: path, storage, workStorage: userData, resources: join(dist, 'resources'), settings, state, secrets, openFolder: chooseFolder,
       // Catch-up's "Open project": the same guard as the folder button, so running or queued work is never dropped.
       openProject: next => { if (panel && !panel.prepareFolderChange()) return; open(next); },
-      remote: { away: (action, reviewed) => remote.awayAction(action, reviewed), routines: request => remote.routineAction(request), missions: request => remote.missionAction(request), routinesSnapshot: () => remote.routinesSnapshot(), sheet: () => remote.sheet(), saveToken: async token => { await remote.saveToken(token); if (token && panel) await connection.connect(panel.activeChatId); }, pair: () => remote.pair(), unpair: () => connection.unpair(), connect: async paneId => { if (!panel) throw new Error('Open a chat first.'); await connection.connect(paneId ?? panel.activeChatId); if (!remote.bridge.pairing) win.webContents.send('jarvis', { type: 'connectionsForm', remote: await remote.sheet() }); }, disconnect: () => connection.disconnect(),
+      remote: { away: (action, reviewed) => remote.awayAction(action, reviewed), routines: request => remote.routineAction(request), missions: request => remote.missionAction(request),
+        autopilot: request => { void remote.autopilotAction(request).then(message => { if (!win.isDestroyed()) win.webContents.send('jarvis', message); },
+          error => { if (!win.isDestroyed()) win.webContents.send('jarvis', { type: 'autopilot', snapshot: remote.autopilotSnapshot(), done: request.action, problem: error instanceof Error ? error.message : String(error) }); }); },
+        routinesSnapshot: () => remote.routinesSnapshot(), sheet: () => remote.sheet(), saveToken: async token => { await remote.saveToken(token); if (token && panel) await connection.connect(panel.activeChatId); }, pair: () => remote.pair(), unpair: () => connection.unpair(), connect: async paneId => { if (!panel) throw new Error('Open a chat first.'); await connection.connect(paneId ?? panel.activeChatId); if (!remote.bridge.pairing) win.webContents.send('jarvis', { type: 'connectionsForm', remote: await remote.sheet() }); }, disconnect: () => connection.disconnect(),
         allowFolder: () => remote.allowCurrentFolder(), revokeFolder: name => remote.revokeRepository(name) } });
     const workspace = new ChatWorkspace(platform, message => {
       if (win.isDestroyed()) return;

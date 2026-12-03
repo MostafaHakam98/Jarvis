@@ -16,7 +16,7 @@ At the end of the day, see outcomes and exceptions rather than a wall of transcr
 
 | Area | Intended role | Present foundation / missing increment |
 | --- | --- | --- |
-| Mission control | Goals, steps, dependencies, budgets, verification and a decision queue | 0.12.0: durable single-executor missions with approved plans, Jarvis-run verification, checkpoints, budgets and a Telegram/dialog decision queue. Parallel steps and specialist roles remain future work. |
+| Mission control | Goals, steps, dependencies, budgets, verification and a decision queue | 0.12.0: durable single-executor missions with approved plans, Jarvis-run verification, checkpoints, budgets and a Telegram/dialog decision queue. Autopilot (after 0.13.1) runs a whole roadmap to an endpoint with configured stop rules, gates, review, commits and quota fallback. Parallel items and specialist roles remain future work. |
 | Personal memory vault | Approved facts, decisions, preferences and compact continuity capsules with provenance, scope, expiry and deletion | Archives and bounded agent handoff exist; curated memory and retrieval do not. |
 | Life inbox | Capture once, classify, propose a next action and track its outcome | Telegram text/voice/files exist; a unified inbox and promotion flow do not. |
 | Jobs and routines | Daily, weekly, monthly, interval and event-driven work with reliable reports | 0.12.0: timezone-aware calendar jobs, run history, catch-up policy, change-aware reports, quiet-hour digests and a durable Telegram/email outbox with receipts. Event-driven triggers do not exist yet. |

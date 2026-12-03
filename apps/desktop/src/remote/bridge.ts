@@ -238,6 +238,7 @@ export class RemoteBridge {
       '/away: readiness/dashboard summary; /away on, on-reviewed, off, summary',
       '/routine: scheduled jobs (daily@08:00, weekdays@09:00, 1h…); /agenda: what runs next',
       '/mission new <name> <repository> -- <objective>: plan, approve and run verified steps',
+      '/autopilot: carry a repository through a roadmap to an endpoint while you are away (list, show, start, pause, resume, stop)',
       '/decisions: everything waiting for you; /email: email reports',
       '/checkpoints: list snapshots; /changes <id>: review changes; /restore <id> <file numbers>: prepare a restore',
     ].join('\n');
