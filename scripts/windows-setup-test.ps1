@@ -30,7 +30,7 @@ try {
     Write-Output 'PASS setup selections: empty, native, npm dependencies, duplicates, agreements, no side effects and invalid input'
 
     $fixture = Join-Path $work 'download.bin'; Set-Content -LiteralPath $fixture -Value 'original'
-    $sha = (Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash
+    $sha = Get-Sha256 $fixture
     Assert-DownloadHash $fixture $sha
     Add-Content -LiteralPath $fixture -Value 'changed'
     $rejected = $false
