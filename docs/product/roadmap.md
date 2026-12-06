@@ -46,6 +46,8 @@ Still required for Autopilot: real multi-day runs on a disposable repository wit
 7. **Best-of-N for risky items:** the reviewer chooses between attempts.
 8. **Cost reports:** an outcome ledger that measures tokens and wall time per accepted item.
 
+**Runnable plan (6 December 2026):** the [next-level Autopilot roadmap](autopilot-roadmap.md) turns increments 1, 2, 4, 5 and 8 above, repository identity that survives folder moves, and the first slice of item 3 into milestones J1 to J8 that Autopilot can run on Jarvis itself, one milestone per run with a review gate at the end of each.
+
 ## 3: Personal memory vault and portable context packs
 
 Store approved facts and decisions with source, owner, workspace/domain, confidence, expiry, last verification and deletion controls. Begin with manual save/search/edit/delete and a reviewable continuity capsule. Retrieve under a context budget and expose every included memory. Keep personal and employer/project data isolated.

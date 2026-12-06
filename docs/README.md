@@ -9,6 +9,7 @@ Start with the [product vision](product/vision.md) and [ordered roadmap](product
 | Schedule daily/weekly jobs and email reports | [Scheduled jobs and reports](guides/jobs.md) |
 | Delegate a multi-step objective with verified steps | [Mission control](guides/missions.md) |
 | Carry a project through its roadmap to an endpoint while you are away | [Autopilot](guides/autopilot.md) |
+| Run Jarvis's own next milestones with Autopilot | [Next-level Autopilot roadmap](product/autopilot-roadmap.md) |
 | Review updates across selected coding projects | [Project update-card skill](guides/project-catchup.md) |
 | Catch up across the projects you follow, in Jarvis | [Catch-up guide](guides/catch-up.md) |
 | Read the Catch-up design and its evidence rules | [Catch-up plan](product/catch-up.md) |
