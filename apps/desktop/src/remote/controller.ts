@@ -492,7 +492,7 @@ export class RemoteControl {
     if (repo.path !== scope.repositoryPath) throw new Error('The repository approval changed. Recreate the job for the approved folder.');
     if (!this.options.routineSession) throw new Error('Background execution is unavailable in this Jarvis build.');
     // Unattended Autopilot turns: Claude and Codex run with Jarvis answering their requests within the refusal list (Codex
-    // in a workspace sandbox with network access). Gemini's full mode cannot ask Jarvis, so it keeps Auto, which asks your
+    // in a workspace sandbox without network access, so network commands ask Jarvis). Gemini's full mode cannot ask Jarvis, so it keeps Auto, which asks your
     // phone before commands. Never above the ceiling.
     const allowed = this.options.settings.get<string>('remoteModeCeiling', 'ask') === 'auto';
     const mode = (task.mode === 'auto' || task.mode === 'full') && !allowed ? 'ask' : task.mode === 'full' && task.agent === 'gemini' ? 'auto' : task.mode;

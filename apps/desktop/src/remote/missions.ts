@@ -199,6 +199,8 @@ export class Missions {
    * the owner's answer holds nothing, so it does not count; otherwise a few unanswered questions overnight stop all work.
    */
   openCount(): number { return this.all().filter(item => !['done', 'failed', 'aborted', 'awaiting'].includes(item.state)).length; }
+  /** Whether create() would accept one more mission now: room among the active ones and among all unfinished ones. */
+  canCreate(): boolean { return this.openCount() < MAX_ACTIVE && this.unfinished() < MAX_MISSIONS; }
   /** Every unfinished mission, waiting ones included: bounded separately so unanswered missions cannot pile up. */
   private unfinished(): number { return this.all().filter(item => !['done', 'failed', 'aborted'].includes(item.state)).length; }
   find(name: string): Mission { const mission = this.list().find(item => item.name === name || item.id === name); if (!mission) throw new Error('No such mission. Use /mission list.'); return mission; }

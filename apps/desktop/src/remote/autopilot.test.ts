@@ -56,6 +56,7 @@ async function fixture(context: { after(action: () => Promise<void>): void }, op
       if (args[0] === 'rev-parse' && args.includes('--verify')) throw new Error('missing');
       if (args[0] === 'rev-parse') return `${head}\n`;
       if (args[0] === 'commit') { dirty = false; head = `c${git.filter(call => call[0] === 'commit').length}`; return ''; }
+      if (args[0] === 'diff' && args.includes('--name-only')) return dirty ? 'src/settings.ts\0' : '';
       if (args[0] === 'diff') return args.includes('--stat') ? ' src/settings.ts | 4 +++-' : '+ const settings = load();';
       return '';
     },
@@ -338,7 +339,7 @@ test('work in a worktree is reviewed and committed there; the main checkout and 
   await f.until(() => f.autopilots.find('hive-fe').state === 'done', 'done');
   const autopilot = f.autopilots.find('hive-fe');
   assert.ok(!f.git.some(call => call[0] === 'checkout'), 'the main checkout is never switched to the worktree\'s branch');
-  assert.ok(w.calls.includes('forms: commit -q -m Forms finish\n\nAutopilot hive-fe: roadmap item (verified)'), 'the commit is made in the worktree');
+  assert.ok(w.calls.some(call => call.startsWith('forms: commit -q -m Forms finish\n\nAutopilot hive-fe: roadmap item (verified) --pathspec-from-file=')), 'the commit is made in the worktree, limited to the item\'s paths');
   assert.ok(!w.calls.some(call => call.startsWith('main: add') || call.startsWith('main: commit')), 'nothing is staged or committed in the main checkout');
   assert.equal(autopilot.items[0]!.commit, 'f1c');
   assert.equal(w.tree['/repos/hive']!.dirty, ' D services/uploads/x.pdf\n', 'the change from before the run is untouched');
@@ -441,4 +442,53 @@ test('Autopilot missions carry the push opt-in, and only when it is on', async c
   assert.deepEqual(f.specs.find(spec => spec.id.includes('-step-'))!.allow, { branches: true });
   assert.match(f.specs.find(spec => spec.id.includes('-plan'))!.prompt, /Do not merge or deploy\. Push only when/);
   assert.equal(f.specs.find(spec => spec.id.includes('-plan'))!.allow, undefined, 'planning is read-only and gets nothing extra');
+});
+
+test('with real Git, the commit holds only the item\'s own paths: what you had staged or changed before stays out of it', async context => {
+  const { execFileSync } = await import('node:child_process'); const { writeFile: write } = await import('node:fs/promises');
+  const real = await mkdtemp(join(tmpdir(), 'jarvis-autopilot-git-')); context.after(() => rm(real, { recursive: true, force: true }));
+  const run = (...args: string[]) => execFileSync('git', args, { cwd: real, encoding: 'utf8' });
+  run('init', '-q', '-b', 'FT-x-HA'); run('config', 'user.email', 'test@example.com'); run('config', 'user.name', 'Test');
+  await write(join(real, 'old.ts'), 'export const old = 1;\n'); await write(join(real, 'café.md'), 'menu\n'); run('add', '-A'); run('commit', '-q', '-m', 'base');
+  await write(join(real, 'café.md'), 'menu, changed by you\n');
+  await write(join(real, 'user.txt'), 'yours\n'); run('add', 'user.txt');
+  const f = await fixture(context, { git: (args, cwd) => cwd === '/repos/hive'
+    ? execFileSync('git', args, { cwd: real, encoding: 'utf8' }).split(real).join('/repos/hive') : undefined });
+  await f.autopilots.define(f.spec({ roadmap: '- [ ] Agent work', branch: 'FT-x-HA' }), '/repos/hive');
+  f.override(spec => spec.id.includes('-step-') ? (execFileSync('sh', ['-c', 'printf agent > agent.txt && git mv old.ts new.ts'], { cwd: real }), 'Done.\nSTEP RESULT: done') : '');
+  await f.autopilots.start('hive-fe');
+  await f.until(() => f.autopilots.find('hive-fe').state === 'done', 'done');
+  assert.deepEqual(run('show', '--name-status', '--format=', 'HEAD').trim().split('\n').sort(), ['A\tagent.txt', 'R100\told.ts\tnew.ts']);
+  assert.equal(run('diff', '--cached', '--name-only').trim(), 'user.txt', 'your staged file stays staged and out of the commit');
+  assert.match(run('status', '--porcelain'), /^ M "?caf/m, 'your earlier change to café.md stays uncommitted');
+  assert.equal(run('log', '--format=%s').trim().split('\n')[0], 'Agent work');
+});
+
+test('retrying a set-aside item from its menu answers the order question, so the run continues', async context => {
+  const f = await fixture(context);
+  await f.autopilots.define(f.spec({ whileWaiting: 'hold' }), '/repos/hive');
+  f.override(
+    spec => spec.name.startsWith('hive-fe-1') && spec.id.includes('-step-') ? 'No password.\nSTEP RESULT: blocked - E2E_PASSWORD is not set in the environment' : '',
+    spec => spec.name.startsWith('hive-fe-1') && spec.id.includes('-step-') ? 'Still none.\nSTEP RESULT: blocked - E2E_PASSWORD is not set; the owner must export it' : '');
+  await f.autopilots.start('hive-fe');
+  await f.until(() => f.asked.some(decision => decision.kind === 'order'), 'order question');
+  const first = f.autopilots.find('hive-fe').items[0]!;
+  await f.autopilots.itemAction('hive-fe', first.id, 'retry');
+  assert.ok(!f.autopilots.find('hive-fe').decisions.some(decision => decision.kind === 'order'), 'the question is withdrawn');
+  assert.equal(f.autopilots.find('hive-fe').items[0]!.blocked, undefined, 'the repeated-block count starts again');
+  await f.until(() => f.autopilots.find('hive-fe').state === 'done', 'done');
+  assert.deepEqual(items(f.autopilots.find('hive-fe')), ['Settings page:done', 'Dashboard widgets:done']);
+});
+
+test('when the unfinished-mission limit is full, the next item waits instead of being set aside', async context => {
+  const f = await fixture(context);
+  await f.autopilots.define(f.spec(), '/repos/hive');
+  const missions = f.missions as unknown as { unfinished(): number }; const real = missions.unfinished.bind(missions);
+  missions.unfinished = () => 10;
+  assert.equal(f.missions.canCreate(), false);
+  await f.autopilots.start('hive-fe'); await f.cycle(4);
+  assert.deepEqual(items(f.autopilots.find('hive-fe')), ['Settings page:todo', 'Dashboard widgets:todo'], 'nothing failed while there was no room');
+  missions.unfinished = real;
+  await f.until(() => f.autopilots.find('hive-fe').state === 'done', 'done');
+  assert.deepEqual(items(f.autopilots.find('hive-fe')), ['Settings page:done', 'Dashboard widgets:done']);
 });
