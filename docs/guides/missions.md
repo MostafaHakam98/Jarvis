@@ -5,7 +5,7 @@ Available from 0.12.0. A mission turns an objective into an approved plan, then 
 ## Start a mission
 
 ~~~text
-/mission new fix-paging saycraft -- Fix the off-by-one on the last page of search results.
+/mission new fix-paging jarvis -- Fix the off-by-one on the last page of search results.
 - Pagination tests pass
 - No API changes
 ~~~

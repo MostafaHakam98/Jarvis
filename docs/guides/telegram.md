@@ -4,7 +4,7 @@ Both Jarvis desktop and the VS Code extension include Telegram text, voice notes
 
 ## Install or upgrade
 
-Build and install the extension from the Saycraft checkout:
+Build and install the extension from the Jarvis checkout:
 
 ```bash
 npm run package:extension

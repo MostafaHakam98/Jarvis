@@ -8,7 +8,7 @@
 
 - `npm run verify:ci` passed: typecheck, **461 unit tests**, three builds, dependency audit, source guard, 8 browser UI cases, VSIX packaging. New tests cover full-transcript receipt scans past screenshots, prompts after a receipt, receipts surviving newer conversations, done and undo, action priority, board placement and the Done drop.
 - `scripts/catchup-ui-test.ts` passed in both themes, including real mouse drags between lanes, onto the Done bar and within a lane, keyboard moves, ticking and reordering actions, project filters and standup copy.
-- On this laptop's real Saycraft history the collector found all four receipts of a 17 MB conversation in about 360 ms (the old tail-only read found none), and Mark done cleared the outstanding decision.
+- On this laptop's real Jarvis project history the collector found all four receipts of a 17 MB conversation in about 360 ms (the old tail-only read found none), and Mark done cleared the outstanding decision.
 - Installed: `jarvis_0.13.1_amd64.deb` (`dpkg -l` 0.13.1) and `saycraft-vscode@0.13.1`; installed bundles match the build. The installed-desktop smoke and the VS Code smoke passed with live Claude and Codex answers. Executor 0.13.1 staged with `current` moved and the unit regenerated, still disabled. The desktop window that was already running was not restarted.
 
 ## Automated evidence

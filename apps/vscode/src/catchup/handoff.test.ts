@@ -8,7 +8,7 @@ const v2 = `Implemented the parser.
 
 ---
 
-**Handoff · Saycraft** · ✅ Completed
+**Handoff · Jarvis** · ✅ Completed
 
 - **Changed:** Parser and card renderer
 - **Checks:** \`npm test\` passed (observed); live scan (reported)
@@ -21,7 +21,7 @@ const v1 = `Done.
 
 \`\`\`text
 Task handoff v1
-Project: Saycraft /home/me/Saycraft
+Project: Jarvis /home/me/Jarvis
 Outcome: partial; installed the skill
 Checks: 17 tests passed
 State: branch FT-x, uncommitted
@@ -35,7 +35,7 @@ test('version 2 receipts parse with status, every field and their position', () 
   const [match] = findHandoffs(v2);
   assert.ok(match);
   assert.equal(match.handoff.version, 2);
-  assert.equal(match.handoff.project, 'Saycraft');
+  assert.equal(match.handoff.project, 'Jarvis');
   assert.equal(match.handoff.outcome, 'completed');
   assert.equal(match.handoff.next, 'Run Catch-up on two projects');
   assert.equal(match.handoff.checks, '`npm test` passed (observed); live scan (reported)');
@@ -46,7 +46,7 @@ test('version 2 receipts parse with status, every field and their position', () 
 test('fenced version 1 receipts still parse; the outcome splits into status and summary', () => {
   const handoff = lastHandoff(v1)!;
   assert.equal(handoff.version, 1);
-  assert.equal(handoff.project, 'Saycraft');
+  assert.equal(handoff.project, 'Jarvis');
   assert.equal(handoff.outcome, 'partial');
   assert.equal(handoff.changed, 'installed the skill');
   assert.equal(meaningful(handoff.open), false);

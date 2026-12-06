@@ -548,7 +548,7 @@ export class RemoteControl {
     if (action === 'list') return this.routines.list().map(task => routineLine(task, now)).join('\n') || 'No routines. Use /routine help to create one.';
     if (action === 'help') return ['Create: /routine create <name> <schedule> <repository> -- <task>',
       'Schedules: 30m, 1h, 1d (intervals) or daily@08:00, weekdays@09:00, mon,thu@18:30, monthly@1@09:00, monthly@last@18:00, once@2026-12-01@09:00. Add @Area/City for a timezone.',
-      `Example: /routine create standup weekdays@08:30 saycraft -- Summarize yesterday's commits and open CI failures. Make no changes.`,
+      `Example: /routine create standup weekdays@08:30 jarvis -- Summarize yesterday's commits and open CI failures. Make no changes.`,
       '/routine list | show <name> | history <name> | pause | resume | run | stop | remove <name>',
       '/routine at <name> <schedule> (e.g. /routine at standup weekdays 08:30 Africa/Cairo)',
       '/routine notify <name> always|changes|failures: changes sends only meaningful differences',

@@ -14,7 +14,7 @@ Use a separate Telegram bot for the server initially. If reusing the laptop's bo
 
 ## Build and package
 
-From the Saycraft checkout:
+From the Jarvis checkout:
 
 ~~~bash
 npm ci

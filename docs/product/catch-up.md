@@ -31,7 +31,7 @@ Evidence: local check at abc123; agent report is separately labelled.
 [Review the choice]   [Later]   [Why this first?]
 
 ALSO CHANGED
-Saycraft     Speech reply work is ready for a targeted check. [Open]
+Jarvis       Speech reply work is ready for a targeted check. [Open]
 
 WAITING / QUIET
 OrderQ: waiting for review. MusicP2P and IDE: no changes found.
@@ -170,9 +170,9 @@ Product gate: the user can name the next action and the reason, find supporting 
 
 ## Prototype evidence from this change
 
-The isolated collector/installer checks passed, and a local first-look scan selected Saycraft and Bespoke. Real session records exposed two useful issues during development: unselected projects could consume the transcript budget, and native sessions could duplicate their Jarvis archives. The prototype now checks workspace metadata before full native reads and groups matching provider/session IDs with alias links. The live scan completed in under one second on this laptop; that is one observed run, not a performance guarantee. Some oversized/older sources remained excluded and coverage was labelled incomplete. No project was acknowledged or modified by collection.
+The isolated collector/installer checks passed, and a local first-look scan selected Jarvis (then named Saycraft) and Bespoke. Real session records exposed two useful issues during development: unselected projects could consume the transcript budget, and native sessions could duplicate their Jarvis archives. The prototype now checks workspace metadata before full native reads and groups matching provider/session IDs with alias links. The live scan completed in under one second on this laptop; that is one observed run, not a performance guarantee. Some oversized/older sources remained excluded and coverage was labelled incomplete. No project was acknowledged or modified by collection.
 
-Bespoke's current workstream document supplies a practical card candidate: agree the supported finance cases and acceptance reviewer, rather than creating urgency from its dirty-file count. Saycraft's receipt must distinguish current uncommitted provider/speech work from historical 0.12.0 release claims. These observations validate collection and a candidate summary, not the user's emotional experience or a successful production Catch-up feature. Human review remains the gate.
+Bespoke's current workstream document supplies a practical card candidate: agree the supported finance cases and acceptance reviewer, rather than creating urgency from its dirty-file count. Jarvis's receipt must distinguish current uncommitted provider/speech work from historical 0.12.0 release claims. These observations validate collection and a candidate summary, not the user's emotional experience or a successful production Catch-up feature. Human review remains the gate.
 
 ## What shipped
 

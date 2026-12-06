@@ -24,7 +24,7 @@ const session = (id: string, minutes: number, fields: Record<string, any>) => ({
 const observations: ProjectObservation[] = [
   { id: ID[0]!, path: '/home/me/Projects/Bespoke', problems: [], git: { branch: 'FT-checkout-HA', head: 'abc1234def', dirty: [{ path: 'src/pay.ts', status: ' M', content: '1' }], commits: [{ hash: 'abc1234', date: '2026-11-20', subject: 'Add checkout flow' }] },
     sessions: [session('b1', 95, { ask: 'Build the checkout flow end to end', handoff: receipt({ changed: 'Checkout works locally with a stub payment provider', checks: '`npm test` 42 passed (reported)', open: 'You choose sandbox or live payments before shipping', next: 'Choose the payment mode, then let the agent wire it' }) })] },
-  { id: ID[1]!, path: '/home/me/Desktop/Personal/Saycraft', problems: [], git: { branch: 'FT-catch-up-HA', head: 'def5678abc', dirty: [{ path: 'apps/vscode/src/catchup/service.ts', status: '??', content: '1' }, { path: 'apps/vscode/media/style.css', status: ' M', content: '1' }], commits: [] },
+  { id: ID[1]!, path: '/home/me/Desktop/Personal/Jarvis', problems: [], git: { branch: 'FT-catch-up-HA', head: 'def5678abc', dirty: [{ path: 'apps/vscode/src/catchup/service.ts', status: '??', content: '1' }, { path: 'apps/vscode/media/style.css', status: ' M', content: '1' }], commits: [] },
     sessions: [session('s1', 30, { source: 'claude', provider: 'claude', ask: 'Implement Jarvis Catch-up end to end', promptsAfter: 2,
       earlier: [receipt({ changed: 'Installed the handoff convention and project-card skill', outcome: 'completed', next: 'Use project-catchup on your active projects' })],
       handoff: receipt({ changed: 'Catch-up review, ledger and receipt cards', checks: '451 tests passed (observed)', next: 'Try Catch-up on three real projects' }) })] },
@@ -35,17 +35,17 @@ const observations: ProjectObservation[] = [
   { id: ID[5]!, path: '/home/me/Projects/Portfolio', problems: [], git: { branch: 'redesign', head: '2c2c2c2c2c', dirty: [{ path: 'index.html', status: ' M', content: '1' }], commits: [] },
     sessions: [session('p1', 2000, { ask: 'Try a darker hero section' })] },
 ];
-const ledger: Ledger = { ...emptyLedger(), projects: observations.map((item, index) => ({ id: item.id, path: item.path, name: ['Bespoke', 'Saycraft', 'OrderQ', 'MusicP2P', 'FinTrack', 'Portfolio'][index]!, addedAt: 0 })),
+const ledger: Ledger = { ...emptyLedger(), projects: observations.map((item, index) => ({ id: item.id, path: item.path, name: ['Bespoke', 'Jarvis', 'OrderQ', 'MusicP2P', 'FinTrack', 'Portfolio'][index]!, addedAt: 0 })),
   reviews: [{ at: NOW - 26 * 3_600_000, snapshot: 'old', acknowledged: [] }] };
 ledger.projects[0]!.purpose = 'Ship the bespoke tailoring shop: checkout, payments and order tracking.';
 ledger.seen[ID[3]!] = seenRecord(observations[3]!, NOW - 86_400_000);
 ledger.attention[ID[5]!] = { parked: { until: 'manual', at: NOW - 1000, fingerprint: 'x' } };
-const snapshot: CatchupSnapshot = { ...reduce(observations, ledger, { now: NOW, owners: ['Mostafa'], days: 14, host: 'laptop', id: '77777777-7777-4777-8777-777777777777', canOpenOther: true, today: new Date().toISOString().slice(0, 10), folder: '/home/me/Desktop/Personal/Saycraft', home: '/home/me' }),
+const snapshot: CatchupSnapshot = { ...reduce(observations, ledger, { now: NOW, owners: ['Mostafa'], days: 14, host: 'laptop', id: '77777777-7777-4777-8777-777777777777', canOpenOther: true, today: new Date().toISOString().slice(0, 10), folder: '/home/me/Desktop/Personal/Jarvis', home: '/home/me' }),
   coverage: [{ source: 'Git', status: 'ok', detail: 'Read-only status.' }, { source: 'Jarvis chats', status: 'ok', detail: 'This installation.' }, { source: 'Claude sessions', status: 'ok', detail: 'Last 14 days.' }, { source: 'Codex sessions', status: 'partial', detail: 'Only the newest 500 Codex sessions were indexed.' }] };
 
-const state: ViewState = { workspace: 'Saycraft', autoSend: true, refine: { mode: 'off', by: 'Claude' }, agents: { gemini: { ready: true }, claude: { ready: true }, codex: { ready: true } },
+const state: ViewState = { workspace: 'Jarvis', autoSend: true, refine: { mode: 'off', by: 'Claude' }, agents: { gemini: { ready: true }, claude: { ready: true }, codex: { ready: true } },
   voice: { phase: 'idle', hasKey: true, stopsOnSilence: true }, chat: { agent: 'codex', mode: 'ask', busy: false, attachments: [] } };
-const reply = `The proposed **Catch-up** experience is implemented and verified.\n\n---\n\n**Handoff · Saycraft** · ✅ Completed\n\n- **Changed:** Catch-up review, private ledger and receipt cards in Jarvis\n- **Checks:** \`npm test\` 451 passed (observed); live scan under a second (reported)\n- **State:** \`FT-server-jobs-and-missions-HA\` @ \`9efeee6\`, uncommitted\n- **Open:** You decide which projects to follow first\n- **Next:** Open Catch-up and follow three active projects\n- **Evidence:** \`apps/vscode/src/catchup/\`; \`docs/product/catch-up.md\``;
+const reply = `The proposed **Catch-up** experience is implemented and verified.\n\n---\n\n**Handoff · Jarvis** · ✅ Completed\n\n- **Changed:** Catch-up review, private ledger and receipt cards in Jarvis\n- **Checks:** \`npm test\` 451 passed (observed); live scan under a second (reported)\n- **State:** \`FT-server-jobs-and-missions-HA\` @ \`9efeee6\`, uncommitted\n- **Open:** You decide which projects to follow first\n- **Next:** Open Catch-up and follow three active projects\n- **Evidence:** \`apps/vscode/src/catchup/\`; \`docs/product/catch-up.md\``;
 const entries = [{ kind: 'user', id: 'u', text: 'Continue', attachments: [] }, { kind: 'assistant', id: 'a', text: reply }];
 
 /** The workspace page with a fake host: one chat, and Catch-up "open" answered with the fixture snapshot. */
@@ -107,7 +107,7 @@ try {
     assert.equal(await card.locator('.handoffStatus').textContent(), 'Completed');
     await card.screenshot({ path: `.tmp/ui/catchup-receipt-${name}.png` });
     await card.locator('[data-handoff-copy]').click();
-    assert.match(String((await posted(page)).at(-1)!.message.text), /^\*\*Handoff · Saycraft\*\* · ✅ Completed/);
+    assert.match(String((await posted(page)).at(-1)!.message.text), /^\*\*Handoff · Jarvis\*\* · ✅ Completed/);
 
     // Off by default: the workspace is just chats.
     const toggle = page.locator('#catchupButton');
@@ -163,7 +163,7 @@ try {
       assert.ok(await pane.isVisible(), 'wide: Catch-up stays open beside the resumed chat');
       // Finish: the recap's Close hides the panel.
       await pane.locator('.cuFooter .primary').click();
-      assert.match((await pane.locator('.cuRecap').textContent())!, /Still new.*Saycraft/s);
+      assert.match((await pane.locator('.cuRecap').textContent())!, /Still new.*Jarvis/s);
       await page.screenshot({ path: '.tmp/ui/catchup-recap.png' });
       await pane.locator('.cuRecap .primary').click();
       assert.ok(await pane.isHidden());
@@ -195,19 +195,19 @@ try {
     await pane.locator('.cuCard.lead .cuDecision .cuDone').click();
     assert.deepEqual(await last(), { type: 'catchup', action: 'done', snapshot: snapshot.id, keys: [`${key('b1', 0)}:open`] });
     // One-line updates, expandable; later prompts are visible on the next step; older receipts can be resumed.
-    const saycraft = pane.locator(`.cuCard[data-card="${ID[1]}"]`);
-    assert.equal(await saycraft.locator('.cuAgingTag').textContent(), '2 prompts since');
-    await saycraft.locator('summary', { hasText: 'Updates (2)' }).click();
-    assert.equal(await saycraft.locator('.cuUpdate').count(), 2);
-    assert.match((await saycraft.locator('.cuUpdate.current .cuUpdateMeta').textContent())!, /2 prompts since/);
-    await saycraft.locator('.cuUpdate.superseded summary').click();
-    assert.ok(await saycraft.locator('.cuUpdate.superseded .cuReceipt').isVisible());
-    if (name === 'dark') await saycraft.screenshot({ path: '.tmp/ui/catchup-updates.png' });
-    await saycraft.locator('.cuUpdate.superseded .cuReceipt button', { hasText: 'Resume from here' }).click();
+    const jarvis = pane.locator(`.cuCard[data-card="${ID[1]}"]`);
+    assert.equal(await jarvis.locator('.cuAgingTag').textContent(), '2 prompts since');
+    await jarvis.locator('summary', { hasText: 'Updates (2)' }).click();
+    assert.equal(await jarvis.locator('.cuUpdate').count(), 2);
+    assert.match((await jarvis.locator('.cuUpdate.current .cuUpdateMeta').textContent())!, /2 prompts since/);
+    await jarvis.locator('.cuUpdate.superseded summary').click();
+    assert.ok(await jarvis.locator('.cuUpdate.superseded .cuReceipt').isVisible());
+    if (name === 'dark') await jarvis.screenshot({ path: '.tmp/ui/catchup-updates.png' });
+    await jarvis.locator('.cuUpdate.superseded .cuReceipt button', { hasText: 'Resume from here' }).click();
     assert.deepEqual(await last(), { type: 'catchup', action: 'packet', snapshot: snapshot.id, project: ID[1], receipt: key('s1', 0) });
-    await send(page, { type: 'catchupPacket', packet: { project: ID[1]!, name: 'Saycraft', text: 'An earlier handoff I want to pick up from', current: true } });
+    await send(page, { type: 'catchupPacket', packet: { project: ID[1]!, name: 'Jarvis', text: 'An earlier handoff I want to pick up from', current: true } });
     assert.equal(await pane.locator('[data-key="tab-review"]').getAttribute('aria-selected'), 'true', 'resuming from history shows the draft on its card');
-    assert.ok(await saycraft.locator('.cuPacket textarea').isVisible());
+    assert.ok(await jarvis.locator('.cuPacket textarea').isVisible());
 
     // Board: drag between lanes maps to pin, park and done; within a lane it reorders.
     await pane.locator('[data-key="tab-board"]').click();
@@ -246,7 +246,7 @@ try {
     await pane.locator('[data-key="standup"]').click();
     const copied = (await last())!;
     assert.equal(copied.message.type, 'copy');
-    assert.match(copied.message.text, /^Standup, [\s\S]*Saycraft\n- Done: Installed the handoff convention[\s\S]*- Done: Catch-up review[\s\S]*Open\n- \[/);
+    assert.match(copied.message.text, /^Standup, [\s\S]*Jarvis\n- Done: Installed the handoff convention[\s\S]*- Done: Catch-up review[\s\S]*Open\n- \[/);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     assert.deepEqual(errors, []);
     await page.close();
