@@ -30,8 +30,8 @@ test('unattended runs refuse what stays yours: publishing, merging, privilege, d
 test('an Autopilot that allows branch work may push feature branches and rebase or merge locally, and nothing more', () => {
   const branches = { branches: true };
   for (const title of ['Bash safe-git push -u origin FT-frontend-next-port-forms-HA', 'Bash git push origin HEAD', 'Bash git -C .claude/worktrees/forms rebase origin/devel',
-    'Bash safe-git merge origin/devel', 'Bash git push --set-upstream origin FIX-thing-HA'])
-    assert.equal(unattendedRefusal(ask(title), root, branches), undefined, title);
+    'Bash safe-git merge origin/devel', 'Bash git push --set-upstream origin FIX-thing-HA', 'Bash git push', 'Bash git push -u origin HEAD:FT-x-HA'])
+    assert.equal(unattendedRefusal(ask(title), root, branches, () => 'FT-x-HA'), undefined, title);
   const cases: [string, RegExp][] = [
     ['Bash git push --force origin FT-x-HA', /force/], ['Bash git push -f', /force/], ['Bash git push --force-with-lease origin FT-x-HA', /force/],
     ['Bash git push origin +FT-x-HA', /force/], ['Bash git push origin --delete FT-x-HA', /deletions/], ['Bash git push origin :FT-x-HA', /deleting/],
@@ -40,4 +40,33 @@ test('an Autopilot that allows branch work may push feature branches and rebase 
   ];
   for (const [title, reason] of cases) assert.match(unattendedRefusal(ask(title), root, branches) ?? 'allowed', reason, title);
   assert.match(unattendedRefusal(ask('Bash git push origin FT-x-HA'), root) ?? 'allowed', /pushing/, 'without the opt-in a push stays refused');
+});
+
+test('branch work cannot reach a protected branch or force through global options, compound commands, quotes or flag clusters', () => {
+  const branches = { branches: true }; const feature = () => 'FT-x-HA';
+  const cases: [string, RegExp, (dir: string) => string | undefined][] = [
+    ['Bash git checkout main && git merge feat && git push', /protected/, feature],
+    ['Bash git switch -c release && git push -u origin HEAD', /protected/, feature],
+    ['Bash git push origin main;', /protected/, feature],
+    ['Bash git push origin "main"', /protected/, feature],
+    ['Bash git push origin feat:refs/heads/devel', /protected/, feature],
+    ['Bash git push origin FT-x-HA && git push origin master', /protected/, feature],
+    ['Bash git push -fu origin FT-x-HA', /force/, feature],
+    ['Bash git push -uf origin FT-x-HA', /force/, feature],
+    ['Bash git push -ud origin FT-x-HA', /deletions/, feature],
+    ['Bash git push origin HEAD', /protected/, () => 'main'],
+    ['Bash git push', /protected/, () => 'devel'],
+    ['Bash git push origin HEAD', /could not be read/, () => undefined],
+    ['Bash cd ../other && git push', /changes directory/, feature],
+  ];
+  for (const [title, reason, branchOf] of cases) assert.match(unattendedRefusal(ask(title), root, branches, branchOf) ?? 'allowed', reason, title);
+  const seen: string[] = [];
+  assert.equal(unattendedRefusal(ask('Bash git -C .claude/worktrees/forms push origin HEAD'), root, branches, dir => { seen.push(dir); return 'FT-forms-HA'; }), undefined);
+  assert.deepEqual(seen, [`${root}/.claude/worktrees/forms`], 'a push with -C reads the branch of that directory');
+});
+
+test('global options before the subcommand do not get pushes, merges or discards past the refusal list', () => {
+  for (const title of ['Bash git -C . push origin FT-x-HA', 'Bash git -c core.editor=true rebase -i HEAD~3', 'Bash git --no-pager merge feat', 'Bash safe-git -C ../x push'])
+    assert.match(unattendedRefusal(ask(title), root) ?? 'allowed', /pushing/, title);
+  assert.match(unattendedRefusal(ask('Bash git -C src reset --hard HEAD'), root) ?? 'allowed', /discards/);
 });

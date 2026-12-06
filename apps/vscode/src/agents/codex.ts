@@ -59,10 +59,11 @@ const policies: Record<Mode, { approvalPolicy: string; sandbox: string; sandboxP
   plan: { approvalPolicy: 'never', sandbox: 'read-only', sandboxPolicy: { type: 'readOnly', networkAccess: false } },
 };
 /**
- * Unattended full mode: commands run in the workspace with network access (installs, fetches, local stacks), and anything
- * the sandbox does not cover asks the host, which applies Jarvis's refusal list instead of asking your phone.
+ * Unattended full mode: commands run in the workspace sandbox without network access. Anything the sandbox does not cover,
+ * network included, asks the host, which applies Jarvis's refusal list instead of asking your phone. With the network
+ * open, sandboxed commands such as `gh pr merge` or `npm publish` would run without the refusal list ever seeing them.
  */
-const UNATTENDED = { approvalPolicy: 'on-request', sandbox: 'workspace-write', sandboxPolicy: { type: 'workspaceWrite', writableRoots: [], networkAccess: true, excludeTmpdirEnvVar: false, excludeSlashTmp: false } };
+const UNATTENDED = { approvalPolicy: 'on-request', sandbox: 'workspace-write', sandboxPolicy: { type: 'workspaceWrite', writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false } };
 /** The approval and sandbox policy for a turn. */
 export function codexPolicy(input: Pick<TurnInput, 'mode' | 'unattended'>) { return input.mode === 'full' && input.unattended ? UNATTENDED : policies[input.mode]; }
 export const PLAN_PREFIX = 'Plan only: investigate and propose a plan. Do not modify files.\n\n';

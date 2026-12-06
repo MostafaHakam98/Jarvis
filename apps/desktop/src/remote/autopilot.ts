@@ -1,7 +1,8 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { readdir, readFile, stat, writeFile } from 'node:fs/promises';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { AgentId, Usage } from '../../../vscode/src/agents/types.js';
 import type { DesktopState } from '../platform.js';
 import type { JsonFile } from '../store.js';
@@ -10,7 +11,7 @@ import type { Outbox } from './outbox.js';
 import { runCommand, MAX_ACTIVE, type DecisionOption, type Evidence, type Mission, type MissionSpec, type Missions } from './missions.js';
 import { hasSection, insertItems, parseItem, parseProposals, parseRoadmap, roadmapKey, roadmapSections, setMark, type RoadmapMark } from './roadmap.js';
 import { choose, observe, quotaLines, refused, succeeded, type QuotaBook } from './quota.js';
-import { baseFor, changes, excluding, parseWorktrees, snapshot, type WorktreeChange, type WorktreeState } from './worktrees.js';
+import { baseFor, changes, excluding, parseWorktrees, pathspecFile, samePath, snapshot, type WorktreeChange, type WorktreeState } from './worktrees.js';
 import { AUTOPILOT_OPTION_LABEL, DEFAULT_ANSWER_HOURS, DEFAULT_LIMITS, PRESETS, PROTECTED_BRANCHES, RULE_KEYS, presetOf, presetRules,
   RULES, type AutopilotDraft, type AutopilotOption, type AutopilotState, type ItemState, type Limits, type Preset, type ReadinessCheck, type RoadmapPreview, type RuleAction, type RuleKey } from './autopilot-policy.js';
 
@@ -203,7 +204,7 @@ export class Autopilots {
   /** The worktree (other than the main checkout) that has the Autopilot's branch checked out, if any. */
   private async branchWorktree(autopilot: Autopilot): Promise<string | undefined> {
     if (!autopilot.branch) return undefined;
-    try { return parseWorktrees(await this.git(['worktree', 'list', '--porcelain'], autopilot.repositoryPath)).find(item => item.branch === autopilot.branch && item.path !== autopilot.repositoryPath)?.path; }
+    try { return parseWorktrees(await this.git(['worktree', 'list', '--porcelain'], autopilot.repositoryPath)).find(item => item.branch === autopilot.branch && !samePath(item.path, autopilot.repositoryPath))?.path; }
     catch { return undefined; }
   }
   private roadmapPath(autopilot: Autopilot) {
@@ -379,7 +380,7 @@ export class Autopilots {
     const now = this.now();
     if (autopilot.state === 'done' || autopilot.state === 'stopped' || autopilot.state === 'draft') {
       autopilot.startedAt = now; autopilot.usedMs = 0; autopilot.endpointRounds = 0; delete autopilot.verdict; delete autopilot.finishedAt; delete autopilot.endpointEvidence;
-      for (const item of autopilot.items) if (item.state === 'failed') { item.state = 'todo'; item.passes = 0; item.retries = 0; }
+      for (const item of autopilot.items) if (item.state === 'failed') { item.state = 'todo'; item.passes = 0; item.retries = 0; delete item.blocked; }
     }
     autopilot.deadlineAt = now + autopilot.limits.hours * HOUR;
     autopilot.state = 'running'; delete autopilot.hold; autopilot.lastDigestAt = now;
@@ -429,7 +430,9 @@ export class Autopilots {
       await this.markRoadmap(autopilot, { key: roadmapKey(item.text), mark: 'dropped' }).catch(() => {});
     } else {
       if (item.state !== 'failed' && item.state !== 'skipped') throw new Error('Only set-aside or skipped items can be retried.');
-      item.state = 'todo'; item.passes = 0; item.retries = 0; item.extended = 0; delete item.note;
+      item.state = 'todo'; item.passes = 0; item.retries = 0; item.extended = 0; delete item.note; delete item.blocked;
+      // A retry answers the "set aside, retry or skip?" question; leaving it open would hold the run.
+      autopilot.decisions = autopilot.decisions.filter(decision => decision.item !== item.id || decision.kind !== 'order');
       await this.markRoadmap(autopilot, { key: roadmapKey(item.text), mark: 'todo' }).catch(() => {});
     }
     this.note(autopilot, `${action === 'skip' ? 'Skipped' : 'Queued again'} by you: ${item.text}`); await this.save();
@@ -791,7 +794,8 @@ export class Autopilots {
       return false;
     }
     if (next) {
-      if (this.host.missions.openCount() >= MAX_ACTIVE) return false;
+      // Wait for room rather than set the item aside: both the active and the unfinished-mission limits must allow one more.
+      if (!this.host.missions.canCreate()) return false;
       const pick = choose(this.quota, autopilot.agent, autopilot.fallbacks, autopilot.limits.reserve, now);
       if (!pick.agent) { await this.outOfQuota(autopilot, pick.until); return false; }
       delete autopilot.quotaUntil;
@@ -949,7 +953,7 @@ export class Autopilots {
       if (action === 'notify') this.notify(autopilot, `${pick.agent} asked for changes on "${item.text}"; a fix item follows.\n${clip(findings, 800)}`);
     } else await this.ask(autopilot, { kind: 'review', stop: action === 'stop', item: item.id, options: ['fix', 'ignore'], fallback: 'fix', text: `${pick.agent} asked for changes on "${item.text}":\n${clip(findings, 1200)}`, payload: { findings } });
   }
-  private place(autopilot: Autopilot, path: string) { return path === autopilot.repositoryPath ? 'the main checkout' : `worktree ${relative(autopilot.repositoryPath, path) || path}`; }
+  private place(autopilot: Autopilot, path: string) { return samePath(path, autopilot.repositoryPath) ? 'the main checkout' : `worktree ${relative(autopilot.repositoryPath, path) || path}`; }
   /** The worktrees that changed during the item (the main checkout against its start commit for items started before snapshots). */
   private async whereChanged(autopilot: Autopilot, item: AutopilotItem): Promise<WorktreeChange[]> {
     const after = await snapshot((args, cwd) => this.git(args, cwd), autopilot.repositoryPath);
@@ -991,23 +995,41 @@ export class Autopilots {
     const found = await this.whereChanged(autopilot, item);
     const edits = found.filter(change => change.added.length);
     const target = autopilot.branch ? edits.find(change => change.branch === autopilot.branch)
-      : edits.find(change => change.path === autopilot.repositoryPath) ?? (edits.length === 1 ? edits[0] : undefined);
+      : edits.find(change => samePath(change.path, autopilot.repositoryPath)) ?? (edits.length === 1 ? edits[0] : undefined);
     if (target && !target.branch) this.note(autopilot, `Not committed: ${this.place(autopilot, target.path)} is on a detached HEAD, so its changes stay uncommitted for you.`, 'warn');
     else if (target && PROTECTED_BRANCHES.test(target.branch!)) this.note(autopilot, `Not committed: ${this.place(autopilot, target.path)} is on ${target.branch}, which Autopilot never commits to.`, 'warn');
+    else if (target?.overflow) this.note(autopilot, `Not committed: ${this.place(autopilot, target.path)} has more uncommitted files than Autopilot can track, so the item's own changes cannot be told apart from earlier ones. They stay for you.`, 'warn');
     else if (target) {
-      await this.git(['add', '-A', ...excluding(target.before)], target.path);
-      const staged = (await this.git(['diff', '--cached', '--name-only'], target.path)).trim();
-      if (staged) {
-        await this.git(['commit', '-q', '-m', `${clip(item.text, 70)}\n\nAutopilot ${autopilot.name}: roadmap item ${item.verdict ? `(${item.verdict})` : ''}`.trim()], target.path);
-        item.commit = (await this.git(['rev-parse', '--short', 'HEAD'], target.path)).trim();
-        this.note(autopilot, `Committed ${item.commit} on ${target.branch}${target.path === autopilot.repositoryPath ? '' : ` in ${this.place(autopilot, target.path)}`}: ${clip(item.text, 100)}`);
-      }
+      // Stage and commit only the paths this item changed. A commit with pathspecs leaves anything you had staged before
+      // out of it (and staged), and a pathspec file has no command-line length limit.
+      const mine = new Set(target.added);
+      const dir = await mkdtemp(join(tmpdir(), 'jarvis-autopilot-'));
+      try {
+        // Paths still on disk are added; removed ones (deleted, or the old side of a rename) are staged as removals.
+        const removed = target.removed ?? []; const present = target.added.filter(path => !removed.includes(path));
+        const fileOf = async (name: string, paths: string[]) => { const file = join(dir, name); await writeFile(file, pathspecFile(paths)); return [`--pathspec-from-file=${file}`, '--pathspec-file-nul']; };
+        if (present.length) await this.git(['add', '-A', ...await fileOf('present', present)], target.path);
+        if (removed.length) await this.git(['rm', '--cached', '-q', '--ignore-unmatch', ...await fileOf('removed', removed)], target.path);
+        const spec = await fileOf('paths', target.added);
+        const staged = (await this.git(['diff', '--cached', '--name-only', '-z'], target.path)).split(/[\0\n]/).some(path => mine.has(path));
+        if (staged) {
+          await this.git(['commit', '-q', '-m', `${clip(item.text, 70)}\n\nAutopilot ${autopilot.name}: roadmap item ${item.verdict ? `(${item.verdict})` : ''}`.trim(), ...spec], target.path);
+          item.commit = (await this.git(['rev-parse', '--short', 'HEAD'], target.path)).trim();
+          this.note(autopilot, `Committed ${item.commit} on ${target.branch}${samePath(target.path, autopilot.repositoryPath) ? '' : ` in ${this.place(autopilot, target.path)}`}: ${clip(item.text, 100)}`);
+        }
+      } finally { await rm(dir, { recursive: true, force: true }).catch(() => {}); }
       if (target.before.length) this.note(autopilot, `Left ${target.before.length} file(s) out of the commit: they had uncommitted changes before the item started.`);
     } else if (edits.length) this.note(autopilot, `Not committed: the changes in ${edits.map(change => this.place(autopilot, change.path)).join(', ')} are not on ${autopilot.branch ?? 'the main checkout'}; they stay for you.`, 'warn');
-    const own = found.find(change => change.moved && change.branch);
+    // Only a commit on the Autopilot's branch (or, without one, in the main checkout) stands for the item: your own
+    // commits in other worktrees during a long item are not the agent's.
+    const own = found.find(change => change.moved && change.branch && (autopilot.branch ? change.branch === autopilot.branch : samePath(change.path, autopilot.repositoryPath)));
     if (!item.commit && own) {
       item.commit = own.to.slice(0, 9);
       this.note(autopilot, `The agent committed the item itself on ${own.branch} in ${this.place(autopilot, own.path)} (${own.from ? `${own.from.slice(0, 9)}..` : ''}${own.to.slice(0, 9)}).`);
+      if (PROTECTED_BRANCHES.test(own.branch!)) {
+        this.note(autopilot, `The agent committed on ${own.branch}, which Autopilot never commits to. Check it before anything is pushed.`, 'bad');
+        this.notify(autopilot, `the agent committed on ${own.branch} for "${clip(item.text, 80)}". Check it before anything is pushed.`);
+      }
     }
   }
   /** Marks the roadmap, commits the item, runs your after-item command, then applies the "item finished" rule. */
