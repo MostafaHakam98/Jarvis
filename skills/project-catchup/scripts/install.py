@@ -42,7 +42,7 @@ def install(home, source, project):
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(source, target, dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns('__pycache__', '*.pyc', 'test_*.py'))
-    marker.write_text('Managed by Saycraft project-catchup installer v1\n')
+    marker.write_text('Managed by Jarvis project-catchup installer v1\n')
     claude.parent.mkdir(parents=True, exist_ok=True)
     if not claude.is_symlink():
         claude.symlink_to(target, target_is_directory=True)

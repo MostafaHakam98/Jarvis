@@ -27,7 +27,7 @@ const outcome = (text: string): HandoffOutcome => {
   return (word as HandoffOutcome | undefined) ?? 'unknown';
 };
 
-/** "**Handoff · Saycraft** · ✅ Completed", optionally as a heading. */
+/** "**Handoff · Jarvis** · ✅ Completed", optionally as a heading. */
 const V2_TITLE = /^[ \t]*(?:#{1,6}[ \t]+)?\*\*Handoff[ \t]*[·|][ \t]*([^*\n]{1,120}?)\*\*[ \t]*[·|][ \t]*([^\n]{1,60}?)[ \t]*$/gm;
 const V2_ROW = /^[ \t]*[-*][ \t]+\*\*([A-Za-z]+):?\*\*:?[ \t]*(.*)$/;
 

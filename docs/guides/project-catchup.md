@@ -4,7 +4,7 @@ Implemented as a Claude/Codex skill, independent of the Jarvis app. The app feat
 
 ## Install and use
 
-From the Saycraft checkout:
+From the Jarvis checkout:
 
 ```bash
 python3 skills/project-catchup/scripts/install.py
@@ -19,7 +19,7 @@ Select projects in `~/.config/jarvis-catchup/projects.json`. Installation initia
 ```json
 {
   "projects": [
-    { "name": "Saycraft", "path": "/absolute/projects/Saycraft" },
+    { "name": "Jarvis", "path": "/absolute/projects/Jarvis" },
     { "name": "Bespoke", "path": "/absolute/projects/Bespoke" }
   ],
   "sources": [

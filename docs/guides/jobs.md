@@ -9,7 +9,7 @@ Jobs run only on the host where they were created, while that host is running, a
 From Telegram:
 
 ~~~text
-/routine create standup weekdays@08:30 saycraft -- Summarize yesterday's commits and open CI failures. Make no changes.
+/routine create standup weekdays@08:30 jarvis -- Summarize yesterday's commits and open CI failures. Make no changes.
 /routine show standup
 ~~~
 
