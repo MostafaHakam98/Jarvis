@@ -27,11 +27,11 @@ The editor has six short sections:
      - remote shells, and changes to your account files;
      - any path outside the repository (temporary folders aside).
 
-     The agent sees the refusal and works around it or reports it. Codex keeps its own workspace sandbox (commands run without asking, no network); Gemini stays in its edits-only mode. Only the pane can choose this level: the phone and `/autopilot draft` never grant it.
+     The agent sees the refusal and works around it or reports it. Codex keeps its own workspace sandbox (commands run without asking, no network: a command that needs the network asks Jarvis, which applies the refusal list); Gemini stays in its edits-only mode. Only the pane can choose this level: the phone and `/autopilot draft` never grant it.
    - **Edit without asking; ask before commands.** Claude steps wait for your phone at every shell command.
    - **Ask my phone before each edit and command.**
 5. **When Jarvis comes back to you.** A preset (**Hands-off**, **Balanced**, **Close watch**) or a choice per situation; what happens when you do not answer; digests; destinations.
-6. **Delivery and limits.** Commit each finished item (needs a clean working tree), the branch, an optional after-item command, and the time, retry and fix-round limits.
+6. **Delivery and limits.** Commit each finished item (only the files the item changed), the branch, an optional after-item command, and the time, retry and fix-round limits.
 
 **Check readiness** shows what would block a start without changing anything. **Save and start** saves, then starts.
 
@@ -122,7 +122,7 @@ Plain missions also stop failing on usage limits now: they wait for the reset.
 ## Safety
 
 - **Pushing and merging:** Autopilot never pushes or merges by itself. Your after-item command may (for example `git push -u origin HEAD`), and gates are where merges happen.
-- **Branches:** it never commits to `main`, `master`, `devel`, `develop`, `staging`, `production` or `release`. With commits on, it refuses to start on a dirty working tree, so its commits contain only its own work.
+- **Branches:** it never commits to `main`, `master`, `devel`, `develop`, `staging`, `production` or `release`. With commits on, each commit contains only the files the item changed: files you had changed or staged before the item stay out of it (and stay staged). A checkout with more than 5,000 uncommitted files is not committed, because the item's own changes cannot be told apart. With pushing allowed, a push must name a feature branch or be on one; force pushes, deletions and protected branches stay refused. Branch protection on the server remains the real safeguard.
 - **Edits and tools:** it stays within your phone permission ceiling: anything beyond "Ask" requires "Phone requests may: Auto" in settings. Unattended runs are approved by Jarvis within the refusal list above. Agents run in the approved repository and are told not to push, merge, deploy or contact anyone.
 - **Commands:** done-when, gate and after-item commands run like verification commands: in the repository, with a time limit, and without `JARVIS_*` variables (the bot token and SMTP credentials).
 - **Untrusted text:** text from the repository or an agent cannot change your rules. Roadmap proposals and review findings become items only by your rules, and every answer Jarvis takes for you is logged and reported.

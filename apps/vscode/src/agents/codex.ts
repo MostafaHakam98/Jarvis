@@ -58,6 +58,14 @@ const policies: Record<Mode, { approvalPolicy: string; sandbox: string; sandboxP
   full: { approvalPolicy: 'never', sandbox: 'danger-full-access', sandboxPolicy: { type: 'dangerFullAccess' } },
   plan: { approvalPolicy: 'never', sandbox: 'read-only', sandboxPolicy: { type: 'readOnly', networkAccess: false } },
 };
+/**
+ * Unattended full mode: commands run in the workspace sandbox without network access. Anything the sandbox does not cover,
+ * network included, asks the host, which applies Jarvis's refusal list instead of asking your phone. With the network
+ * open, sandboxed commands such as `gh pr merge` or `npm publish` would run without the refusal list ever seeing them.
+ */
+const UNATTENDED = { approvalPolicy: 'on-request', sandbox: 'workspace-write', sandboxPolicy: { type: 'workspaceWrite', writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false } };
+/** The approval and sandbox policy for a turn. */
+export function codexPolicy(input: Pick<TurnInput, 'mode' | 'unattended'>) { return input.mode === 'full' && input.unattended ? UNATTENDED : policies[input.mode]; }
 export const PLAN_PREFIX = 'Plan only: investigate and propose a plan. Do not modify files.\n\n';
 
 /** `/bin/bash -lc "npm test"` reads better as `npm test`. */
@@ -290,7 +298,7 @@ export class CodexAgent implements Agent {
   }
 
   async run(input: TurnInput, hooks: TurnHooks, signal: AbortSignal): Promise<void> {
-    const policy = policies[input.mode];
+    const policy = codexPolicy(input);
     let threadId = input.conversationId;
     const configured = input.model ?? this.model();
     const selection = JSON.stringify([configured, input.provider ?? '', input.subagents ?? 'auto']);
