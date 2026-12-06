@@ -1040,10 +1040,10 @@ test('Claude retries without the thinking display option on a CLI that does not 
   assert.equal(run.events.at(-1)?.type, 'done');
 });
 
-test('Codex in an unattended Autopilot turn works in a networked workspace sandbox and sends its requests to Jarvis', () => {
+test('Codex in an unattended Autopilot turn works in a workspace sandbox without network and sends its requests to Jarvis', () => {
   const unattended = codexPolicy({ mode: 'full', unattended: true });
   assert.equal(unattended.approvalPolicy, 'on-request', 'requests reach the host, which applies the refusal list');
-  assert.deepEqual([unattended.sandbox, unattended.sandboxPolicy.type, unattended.sandboxPolicy.networkAccess], ['workspace-write', 'workspaceWrite', true], 'installs and fetches need no phone approval');
+  assert.deepEqual([unattended.sandbox, unattended.sandboxPolicy.type, unattended.sandboxPolicy.networkAccess], ['workspace-write', 'workspaceWrite', false], 'network commands ask Jarvis, so the refusal list sees gh, npm publish and docker push');
   assert.equal(codexPolicy({ mode: 'full' }).approvalPolicy, 'never', 'a local full-access turn is unchanged');
-  assert.equal(codexPolicy({ mode: 'auto', unattended: true }).sandboxPolicy.networkAccess, false, 'only full mode is affected');
+  assert.equal(codexPolicy({ mode: 'auto', unattended: true }).approvalPolicy, 'on-request', 'auto mode keeps its own policy');
 });
