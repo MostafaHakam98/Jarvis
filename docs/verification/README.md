@@ -6,7 +6,7 @@ Updated 20 November 2026. This register replaces the superseded 0.9.x component 
 
 Version 0.14.0 (Autopilot) is packaged and installed as the VS Code extension; the desktop app remains 0.13.1 until it is repackaged. Version 0.13.1 was the previous desktop and extension release. It adds the Catch-up handoff timeline, Mark done, a drag-and-drop Board and a cross-project Handoffs view, and fixes handoffs being lost in long or continued conversations. 0.13.0 added Catch-up (a toolbar-toggled review across followed projects) and Markdown task receipts, plus provider and speech memory fixes; its [verification record](catch-up.md) lists the automated, native-smoke and installation evidence. 0.12.0 added durable queue recovery, calendar jobs with a durable Telegram/email outbox, and single-executor mission control ([record](jobs-missions.md), [queue recovery](recovery.md)). Running windows were not restarted. The executor is staged on this laptop with its service disabled; no always-on server is deployed.
 
-Automated tests do not imply a real Telegram bot, SMTP account, server deployment, normal app reload or remote pipeline. The only Git remote is a private GitHub mirror of the feature branches.
+Automated tests do not imply a real Telegram bot, SMTP account, server deployment, normal app reload or remote pipeline. The only Git remote is the public GitHub repository [`MostafaHakam98/Jarvis`](https://github.com/MostafaHakam98/Jarvis) (renamed from `Saycraft` on 6 December 2026), which runs the Linux and Windows workflows on pushes and pull requests.
 
 ## Open acceptance gates
 
@@ -32,7 +32,7 @@ Automated tests do not imply a real Telegram bot, SMTP account, server deploymen
 | Executor deployment | Select an always-on Linux host, checkout, provider logins and a dedicated bot. Prove job/mission/approval/delivery across restart and laptop-off operation. 0.13.1 is staged on this laptop with its service disabled and no token; no external server is deployed. |
 | Recovery | Physical host kill/restart, native installed desktop/extension and real paired Telegram `/queue` checks. Follow [recovery acceptance](recovery.md). |
 | Accessibility | Actual assistive technology, keyboard use and reduced-motion/device checks beyond automated browser assertions. |
-| Remote CI/publication | Obtain the authoritative repository URL, run configured workflows and retain artifacts. Push requires the user's confirmation; protected branches and no-merge rules remain in force. |
+| Remote CI/publication | The hosted Linux and Windows workflows passed on [PR #4](https://github.com/MostafaHakam98/Jarvis/pull/4). Still required: a passing run on `devel` after merge and retained release artifacts. Push requires the user's confirmation; protected branches and no-merge rules remain in force. |
 
 Basic Telegram text, voice input and repaired connectivity were previously user-confirmed. Do not infer the remaining scenarios passed from that confirmation. Automated tests exercise controlled providers/transport; hardware and account quality remain separate.
 
