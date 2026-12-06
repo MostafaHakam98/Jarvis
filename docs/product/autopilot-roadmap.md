@@ -1,6 +1,6 @@
 # Jarvis next level: the Autopilot roadmap
 
-Written 6 December 2026 against Jarvis 0.14.0, the open Autopilot fixes (PR #4), the [ordered roadmap](roadmap.md), the [vision](vision.md) and the [verification register](../verification/README.md). The ordered roadmap stays the product sequence. This file turns its next increments into work that [Autopilot](../guides/autopilot.md) can carry out on Jarvis itself, one milestone per run. Each milestone ends with a gate where you review the commits before anything is published.
+Written 6 December 2026 against Jarvis 0.14.0, the Autopilot fixes in PR #4, the [ordered roadmap](roadmap.md), the [vision](vision.md) and the [verification register](../verification/README.md). The ordered roadmap stays the product sequence. This file turns its next increments into work that [Autopilot](../guides/autopilot.md) can carry out on Jarvis itself, one milestone per run. Each milestone ends with a gate where you review the commits before anything is published.
 
 The order is deliberate. J1 fixes what preparing this file revealed about running Autopilot on Jarvis. J2 makes the folder rename to `Jarvis` safe. J3 measures every later run. J4 and J5 make results checkable rather than claimed. J6 makes runs faster only after they are measurable and checkable. J7 and J8 move Jarvis beyond coding: answering from the phone, and a memory that carries context between providers and days.
 
@@ -9,7 +9,7 @@ The order is deliberate. J1 fixes what preparing this file revealed about runnin
 Nothing in this section is work: Autopilot reads only the milestone section you name.
 
 1. Install a build that contains PR #4 (it fixes running roadmaps in order and committing where the work is). The installed 0.14.0 extension does not contain it. Reload VS Code when idle.
-2. Start from a clean working tree on a branch that contains this file, for example a branch made from `FT-jarvis-next-level-roadmap-HA`. Autopilot reads the roadmap from the main checkout, so this file must be present there (J1 fixes that).
+2. Start in the main checkout itself, clean and on a branch made from `FT-jarvis-next-level-roadmap-HA`. Until J1 is done, missions and the roadmap use the main checkout even when the branch lives in another worktree, so a separate worktree does not work yet. Autopilot runs only in the VS Code window that holds the Telegram connection; move it there (Connections, then "Connect this chat") only while the other window's Autopilots are paused.
 3. In the Autopilot pane choose **Work through a roadmap**. Roadmap file `docs/product/autopilot-roadmap.md`, section `J1` (then `J2`, and so on). Section names are unique tokens; do not use a longer phrase.
 4. Done-when command: `npm run check && npm run test:ui` (typecheck, unit tests, build and the browser view tests; the browser tests need Chrome or `JARVIS_CHROME_PATH`).
 5. Suggested settings: Balanced rules; Claude works and Codex reviews (or the reverse); commit each finished item on a feature branch ending in `-HA`, for example `FT-autopilot-j1-HA`; no after-item command, so nothing is pushed.
@@ -30,8 +30,8 @@ Nothing in this section is work: Autopilot reads only the milestone section you 
 
 ## J1: Autopilot runs Jarvis itself
 
-- [ ] Read and tick the roadmap file in the worktree where the Autopilot's branch is checked out
-  `roadmapPath()` in `apps/desktop/src/remote/autopilot.ts` resolves the file against `repositoryPath`, while `branchWorktree()` sends reviews and commits to another worktree when the branch lives there. In that case ticks and inserted items land in the main checkout and never enter the item commits, and the agent works against a stale copy. Resolve the roadmap against the same workdir that commits use, keep the inside-the-repository check, and cover the branch-worktree case in `autopilot.test.ts`.
+- [ ] Run missions and read and tick the roadmap in the worktree where the Autopilot's branch is checked out
+  In `apps/desktop/src/remote/autopilot.ts`, `branchWorktree()` and `commitItem()` send commits to another worktree when the branch lives there, but `missions.create()` still receives `repositoryPath` and `roadmapPath()` resolves against it. So the agent edits the main checkout, the branch worktree has no changes to commit, and ticks land in the main checkout. Give missions and the roadmap the same workdir that commits use, keep the inside-the-repository check, and cover the branch-worktree case in `autopilot.test.ts`.
 - [ ] When commits are on and the main checkout is dirty, offer to start in a new branch worktree instead of only refusing
   Readiness currently blocks on a dirty tree. Offer a one-click action that runs `git worktree add` under the repository's ignored `.tmp/` with the Autopilot's branch, then starts there. Never stash, reset or commit the user's changes. Show the worktree path on the card.
 - [ ] Warn when a roadmap section name matches more than one heading, and prefer an exact heading match
