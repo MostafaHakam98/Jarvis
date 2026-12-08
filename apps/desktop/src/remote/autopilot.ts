@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { AgentId, Usage } from '../../../vscode/src/agents/types.js';
@@ -97,6 +97,8 @@ export interface AutopilotHost {
   command?(command: string, cwd: string, signal: AbortSignal, timeoutMs: number): Promise<Omit<Evidence, 'command' | 'at'>>;
   /** git without a shell. Resolves with stdout; rejects with stderr. */
   git?(args: string[], cwd: string): Promise<string>;
+  /** The real path (symlinks resolved), or undefined when nothing exists there; rejects on anything else, such as a dangling symlink. */
+  realpath?(path: string): Promise<string | undefined>;
   read?(path: string): Promise<string>; write?(path: string, text: string): Promise<void>;
   /** Sends an Autopilot decision to the owner with one button per option. */
   ask?(autopilot: Autopilot, decision: AutopilotDecision): Promise<void>;
@@ -138,6 +140,15 @@ function gitDefault(args: string[], cwd: string): Promise<string> {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^JARVIS_/i.test(key)));
   return new Promise((done, fail) => execFile('git', args, { cwd, env: { ...env, GIT_TERMINAL_PROMPT: '0' }, maxBuffer: 8 * 1024 * 1024, timeout: 120_000 },
     (error, stdout, stderr) => error ? fail(new Error(oneLine(String(stderr || error.message)).slice(0, 500))) : done(String(stdout))));
+}
+async function realpathDefault(path: string): Promise<string | undefined> {
+  try { return await realpath(path); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    // ENOENT for an existing entry is a dangling symlink: that is not "nothing there".
+    try { await lstat(path); } catch { return undefined; }
+    throw error;
+  }
 }
 /** The spec as the host checks it: limits clamped, rules complete, names and commands valid. */
 export function normalizeSpec(input: AutopilotSpec): AutopilotSpec {
@@ -534,6 +545,16 @@ export class Autopilots {
     const target = join(autopilot.repositoryPath, rel);
     const listed = parseWorktrees(await this.git(['worktree', 'list', '--porcelain'], autopilot.repositoryPath));
     if (listed.some(item => samePath(item.path, target))) throw new Error(`A worktree already exists at ${rel}. Check it out on ${branch}, or remove it, then try again.`);
+    // The worktree stays inside the repository: a .tmp (or a target) that resolves elsewhere, such as a symlink, is refused before Git creates anything.
+    const resolvePath = this.host.realpath ?? realpathDefault;
+    const outside = new Error(`${rel} does not resolve inside the repository (is .tmp a symlink?). Make .tmp a plain folder in the repository, then try again.`);
+    const root = await resolvePath(autopilot.repositoryPath).catch(() => { throw outside; }) ?? autopilot.repositoryPath;
+    for (const path of [join(autopilot.repositoryPath, '.tmp'), target]) {
+      const real = await resolvePath(path).catch(() => { throw outside; });
+      if (real === undefined) continue;
+      const inside = relative(root, real);
+      if (!inside || inside.split(sep)[0] === '..' || isAbsolute(inside)) throw outside;
+    }
     // Never create a worktree Git would show as untracked files in the main checkout.
     const ignored = await this.git(['check-ignore', '-q', rel], autopilot.repositoryPath).then(() => true, () => false);
     if (!ignored) throw new Error(`Add .tmp/ to .gitignore first, so the worktree at ${rel} stays out of the main checkout's changes.`);

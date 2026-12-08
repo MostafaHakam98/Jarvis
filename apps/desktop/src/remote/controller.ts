@@ -902,7 +902,9 @@ export class RemoteControl {
       }
       case 'startWorktree': {
         // The 'worktree' readiness check's action: a new worktree on the Autopilot's branch; the dirty main checkout is left alone.
-        const name = need(request.name, 'an Autopilot');
+        // From the editor it carries the form's settings, saved first like "Save and start"; a card sends only the name and starts with what is saved.
+        if (request.spec) await this.autopilots.define(request.spec as AutopilotSpec, this.repositories.resolve(request.spec.repository).path);
+        const name = need(request.name ?? request.spec?.name, 'an Autopilot');
         try {
           const { autopilot, checks } = await this.autopilots.startInWorktree(name);
           return reply({ notice: `${name} started in the worktree ${this.workdirLabel(autopilot)}. Your main checkout is untouched. Jarvis reports on your channel.`, checks: { name, items: checks } });

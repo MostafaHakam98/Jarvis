@@ -191,6 +191,7 @@ export const AutopilotSpecSchema = z.object({
 /**
  * The Autopilot view's requests. check: readiness without starting. draft: define the workflow together with an agent.
  * startWorktree: the dirty-main-checkout way out; creates a worktree on the Autopilot's branch under .tmp/ and starts there.
+ * Like start, it may carry the editor's spec, which the host saves before starting; without one it starts with the saved settings.
  */
 export const AutopilotRequestSchema = z.object({
   type: z.literal('autopilot'),

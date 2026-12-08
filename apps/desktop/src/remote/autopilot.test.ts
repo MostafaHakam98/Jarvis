@@ -22,7 +22,7 @@ type GitHook = (args: string[], cwd: string) => string | undefined | Promise<str
 type ReadHook = (path: string) => string | undefined | Promise<string | undefined>;
 /** write: handles a roadmap write first (return false to fall through to the in-memory files). */
 type WriteHook = (path: string, text: string) => boolean | Promise<boolean>;
-async function fixture(context: { after(action: () => Promise<void>): void }, options: { files?: Record<string, string>; dirty?: boolean; branch?: string; git?: GitHook; read?: ReadHook; write?: WriteHook } = {}) {
+async function fixture(context: { after(action: () => Promise<void>): void }, options: { files?: Record<string, string>; dirty?: boolean; branch?: string; git?: GitHook; read?: ReadHook; write?: WriteHook; realpath?: (path: string) => Promise<string | undefined> } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'jarvis-autopilot-'));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const state = new JsonFile<DesktopState>(join(directory, 'state.json'), { global: {}, folders: {} });
@@ -69,6 +69,7 @@ async function fixture(context: { after(action: () => Promise<void>): void }, op
     },
     read: async path => { const text = (options.read ? await options.read(path) : undefined) ?? files.get(path); if (text === undefined) throw new Error('ENOENT'); return text; },
     write: async (path, text) => { if (options.write && await options.write(path, text)) return; files.set(path, text); },
+    ...(options.realpath ? { realpath: options.realpath } : {}),
     ask: async (_autopilot, decision) => { asked.push(decision); },
     escalate: async (mission: Mission) => { escalated.push(`${mission.name}:${mission.decision!.kind}`); } });
   const spec = (extra: Partial<AutopilotSpec> & { preset?: Preset } = {}): AutopilotSpec => ({ name: 'hive-fe', repository: 'hive', endpoint: 'The HIVE frontend roadmap is complete and the app builds.',
@@ -983,13 +984,14 @@ test('when the unfinished-mission limit is full, the next item waits instead of 
  * A dirty main checkout (/repos/hive on feature/hive with your change to notes.txt) and, once `worktree add` ran, a worktree
  * on the Autopilot's branch at .tmp/autopilot-hive-fe. `calls` records every Git call with its folder.
  */
-function dirtyMain(options: { branchExists?: boolean; ignored?: boolean; mainBranch?: string } = {}) {
+function dirtyMain(options: { branchExists?: boolean; ignored?: boolean; mainBranch?: string; staleWorktree?: boolean } = {}) {
   const main = '/repos/hive'; const target = '/repos/hive/.tmp/autopilot-hive-fe';
   const calls: { args: string[]; cwd: string }[] = [];
   let added: string | undefined;
   const hook: GitHook = (args, cwd) => {
     calls.push({ args, cwd });
     if (args[0] === 'worktree' && args[1] === 'list') return `worktree ${main}\nHEAD m1\nbranch refs/heads/${options.mainBranch ?? 'feature/hive'}\n\n`
+      + (options.staleWorktree ? `worktree ${target}\nHEAD old1\nbranch refs/heads/FT-old-HA\n\n` : '')
       + (added ? `worktree ${added}\nHEAD abc1234\nbranch refs/heads/FT-x-HA\n\n` : '');
     if (args[0] === 'worktree' && args[1] === 'add') { added = args.includes('-b') ? args[4] : args[2]; return ''; }
     if (args[0] === 'check-ignore') { if (options.ignored === false) throw new Error('exit 1'); return ''; }
@@ -1054,6 +1056,46 @@ test('dirty main checkout: startInWorktree() refuses when .tmp/ is not ignored, 
   assert.ok(!d.calls.some(call => call.args[0] === 'worktree' && call.args[1] === 'add'), 'git worktree add never ran');
   assert.equal(f.autopilots.find('hive-fe').state, 'draft');
   assert.deepEqual(d.touched(), []);
+});
+
+test('dirty main checkout: startInWorktree() refuses when a worktree already exists at .tmp/autopilot-<name>, and adds none', async context => {
+  const d = dirtyMain({ staleWorktree: true });
+  const f = await fixture(context, { git: d.hook });
+  await f.autopilots.define(f.spec({ branch: 'FT-x-HA' }), '/repos/hive');
+  await assert.rejects(f.autopilots.startInWorktree('hive-fe'), /A worktree already exists at \.tmp\/autopilot-hive-fe\. Check it out on FT-x-HA, or remove it/);
+  assert.ok(!d.calls.some(call => call.args[0] === 'worktree' && call.args[1] === 'add'), 'git worktree add never ran');
+  assert.equal(f.autopilots.find('hive-fe').state, 'draft');
+  assert.equal(f.autopilots.find('hive-fe').workdir, undefined);
+  assert.deepEqual(d.touched(), []);
+});
+
+for (const [label, realpath] of [
+  ['.tmp is a symlink to a folder outside the repository', async (path: string) => path === '/repos/hive/.tmp' ? '/elsewhere/scratch' : path === '/repos/hive' ? path : undefined],
+  ['.tmp is a symlink to the repository root', async (path: string) => path === '/repos/hive/.tmp' ? '/repos/hive' : path === '/repos/hive' ? path : undefined],
+  ['the target is a symlink out of .tmp', async (path: string) => path === '/repos/hive/.tmp/autopilot-hive-fe' ? '/elsewhere/wt' : path.startsWith('/repos/hive') ? path : undefined],
+  ['.tmp is a dangling symlink', async (path: string) => { if (path === '/repos/hive/.tmp') throw new Error('ENOENT'); return path === '/repos/hive' ? path : undefined; }],
+] as const) {
+  test(`dirty main checkout: startInWorktree() refuses before git worktree add when ${label}`, async context => {
+    const d = dirtyMain();
+    const f = await fixture(context, { git: d.hook, realpath });
+    await f.autopilots.define(f.spec({ branch: 'FT-x-HA' }), '/repos/hive');
+    await assert.rejects(f.autopilots.startInWorktree('hive-fe'), /\.tmp\/autopilot-hive-fe does not resolve inside the repository/);
+    assert.ok(!d.calls.some(call => call.args[0] === 'worktree' && call.args[1] === 'add'), 'git worktree add never ran');
+    assert.equal(f.autopilots.find('hive-fe').state, 'draft');
+    assert.equal(f.autopilots.find('hive-fe').workdir, undefined);
+    assert.deepEqual(d.touched(), []);
+  });
+}
+
+test('dirty main checkout: a .tmp folder that resolves inside the repository is accepted', async context => {
+  const d = dirtyMain();
+  // The repository reached through a symlinked parent: .tmp resolves inside the repository's own real path.
+  const f = await fixture(context, { git: d.hook, realpath: async path => path.startsWith('/repos/hive') ? `/data${path}` : undefined });
+  await f.autopilots.define(f.spec({ roadmap: '- [ ] Settings page', branch: 'FT-x-HA' }), '/repos/hive');
+  await f.autopilots.startInWorktree('hive-fe');
+  assert.equal(d.calls.filter(call => call.args[0] === 'worktree' && call.args[1] === 'add').length, 1);
+  assert.equal(f.autopilots.find('hive-fe').state, 'running');
+  await f.autopilots.stop('hive-fe');
 });
 
 test('dirty main checkout already on the branch: no worktree check, and startInWorktree() is not needed', async context => {
