@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Secrets } from '../../../vscode/src/platform.js';
@@ -375,4 +376,34 @@ test('calendar routines, the agenda and a full mission run through Telegram with
   const snapshot = f.control.routinesSnapshot();
   assert.equal(snapshot.missions![0]!.verdict, 'verified'); assert.equal(snapshot.routines[0]!.every, 'weekdays 08:00 UTC'); assert.equal(snapshot.routines[0]!.notify, 'changes');
   f.control.stop();
+});
+
+test('the session workdir: a mission runs in the branch worktree it names, and a folder outside the repository is refused before any session', async context => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'jarvis-session-workdir-'))); context.after(() => rm(root, { recursive: true, force: true }));
+  const repo = join(root, 'repo'); const worktree = join(root, 'branch'); const outside = join(root, 'outside');
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' });
+  execFileSync('git', ['init', '-q', '-b', 'main', repo]); git('config', 'user.email', 'test@example.com'); git('config', 'user.name', 'Test');
+  await writeFile(join(repo, 'README.md'), 'base\n'); git('add', '-A'); git('-c', 'core.hooksPath=.no-hooks', 'commit', '-q', '-m', 'base');
+  git('worktree', 'add', '-q', '-b', 'FT-x-HA', worktree); execFileSync('git', ['init', '-q', outside]);
+  const sessions: string[] = [];
+  const f = await fixture({}, { openRepository: () => {}, routineSession: (task, path) => (sessions.push(path), {
+    workspace: { chats: () => [], create: () => undefined, send: async () => {}, handle: async () => {} },
+    observe: () => ({ dispose() {} }), dispose() {}, run: async () => `No plan for ${task.name}.`,
+  }) });
+  context.after(() => f.control.stop());
+  f.state.data.global.remotePairing = { userId: '42', chatId: '42', pairedAt: 0 };
+  f.stored.set(TELEGRAM_TOKEN_KEY, 'saved-token');
+  f.control.attach(undefined, repo); await f.control.allowCurrentFolder();
+  const repository = f.control.repositories.list()[0]!;
+  await f.settings.update('remoteEnabled', true); await f.control.refresh(); await tick(); await tick();
+  const mission = (name: string, workdir: string) => f.control.missions.create({ name, repository: repository.name, repositoryPath: repository.path,
+    objective: 'Inspect the README.', agent: 'codex', mode: 'ask', workdir });
+
+  await mission('inside', worktree); await f.control.missions.tick();
+  assert.deepEqual(sessions, [worktree], 'the turn runs in the branch worktree, not the approved root');
+  await f.control.missions.abort('inside');
+
+  await mission('outside', outside); await f.control.missions.tick();
+  assert.deepEqual(sessions, [worktree], 'no session is created for a folder outside the repository');
+  assert.match(f.control.missions.find('outside').decision?.text ?? '', /The worktree is not part of the approved repository/);
 });

@@ -88,9 +88,9 @@ export interface Autopilot extends Omit<AutopilotSpec, 'roadmap'> {
 export interface AutopilotHost {
   state: JsonFile<DesktopState>; pairing(): Pairing | undefined; available(): boolean; outbox: Outbox; missions: Missions;
   resolve(repository: string): { path: string };
-  /** One agent turn in a separate session (reviews and drafting). */
+  /** One agent turn in a separate session (reviews and drafting), in the spec's workdir when set (the Autopilot's working folder), else in repositoryPath. */
   run(spec: MissionSpec, signal: AbortSignal): Promise<string>;
-  /** Shell command in the repository, without Jarvis secrets (gate checks, endpoint check, after-item command). */
+  /** Shell command in the Autopilot's working folder (the branch worktree when there is one, else the repository), without Jarvis secrets (gate checks, endpoint check, after-item command). */
   command?(command: string, cwd: string, signal: AbortSignal, timeoutMs: number): Promise<Omit<Evidence, 'command' | 'at'>>;
   /** git without a shell. Resolves with stdout; rejects with stderr. */
   git?(args: string[], cwd: string): Promise<string>;
@@ -207,9 +207,27 @@ export class Autopilots {
     try { return parseWorktrees(await this.git(['worktree', 'list', '--porcelain'], autopilot.repositoryPath)).find(item => item.branch === autopilot.branch && !samePath(item.path, autopilot.repositoryPath))?.path; }
     catch { return undefined; }
   }
+  /**
+   * Records where the Autopilot works: the worktree that holds its branch when commits are on and the branch lives
+   * outside the main checkout, else the main checkout. Called again before each use, so a worktree added or removed
+   * mid-run is followed.
+   */
+  private async locate(autopilot: Autopilot): Promise<void> {
+    const elsewhere = autopilot.commit && autopilot.branch ? await this.branchWorktree(autopilot) : undefined;
+    if (elsewhere) {
+      // Never switch the main checkout to a branch another worktree holds: work and commit there and leave the main checkout alone.
+      if (autopilot.workdir !== elsewhere) this.note(autopilot, `${autopilot.branch} is checked out in ${relative(autopilot.repositoryPath, elsewhere) || elsewhere}; Autopilot commits there and leaves the main checkout alone.`);
+      autopilot.workdir = elsewhere;
+    } else delete autopilot.workdir;
+  }
+  /** Where missions run and the roadmap file is read and ticked: the branch worktree, else the main checkout. */
+  private dir(autopilot: Autopilot): string { return autopilot.workdir ?? autopilot.repositoryPath; }
   private roadmapPath(autopilot: Autopilot) {
-    const path = resolve(autopilot.repositoryPath, autopilot.roadmapFile!);
-    if (relative(autopilot.repositoryPath, path).startsWith('..')) throw new Error('The roadmap file must be inside the repository.');
+    const base = this.dir(autopilot);
+    const path = resolve(base, autopilot.roadmapFile!);
+    // A path on another drive (Windows) comes back absolute rather than starting with "..".
+    const inside = relative(base, path);
+    if (inside.startsWith('..') || isAbsolute(inside)) throw new Error('The roadmap file must be inside the repository.');
     return path;
   }
 
@@ -236,6 +254,7 @@ export class Autopilots {
     }
     for (const key of Object.keys(autopilot) as (keyof Autopilot)[]) if (autopilot[key] === undefined) delete autopilot[key];
     this.note(autopilot, existing ? 'Settings changed.' : 'Created as a draft.');
+    await this.locate(autopilot);
     if (autopilot.roadmapFile) await this.syncRoadmap(autopilot).catch(error => this.note(autopilot, `Roadmap file: ${error instanceof Error ? error.message : String(error)}`, 'warn'));
     await this.save(); return autopilot;
   }
@@ -310,6 +329,8 @@ export class Autopilots {
     let path: string | undefined;
     try { path = this.host.resolve(autopilot.repository).path; add('repository', 'Repository', path === autopilot.repositoryPath ? 'ok' : 'blocked', path === autopilot.repositoryPath ? autopilot.repositoryPath : 'The approved folder moved. Recreate the Autopilot.'); }
     catch { add('repository', 'Repository', 'blocked', 'This repository is no longer approved. Allow it again in Connections.'); }
+    // The roadmap and the commits both live where the branch is checked out.
+    if (path) await this.locate(autopilot);
     if (autopilot.roadmapFile && path) {
       try { await this.syncRoadmap(autopilot); } catch (error) { add('roadmap', 'Roadmap', 'blocked', `Cannot read ${autopilot.roadmapFile}: ${error instanceof Error ? error.message : String(error)}`); }
     }
@@ -322,7 +343,7 @@ export class Autopilots {
     }
     if (path) {
       // Commits go where the branch is checked out: another worktree when the branch lives there, else the main checkout.
-      const elsewhere = autopilot.commit && autopilot.branch ? await this.branchWorktree(autopilot) : undefined;
+      const elsewhere = autopilot.workdir;
       const where = elsewhere ?? path;
       let dirty: string | undefined; let branch: string | undefined;
       try { dirty = (await this.git(['status', '--porcelain'], where)).trim(); branch = (await this.git(['rev-parse', '--abbrev-ref', 'HEAD'], where)).trim(); }
@@ -363,13 +384,8 @@ export class Autopilots {
     const checks = await this.readiness(autopilot);
     const blocked = checks.filter(check => check.level === 'blocked');
     if (blocked.length) { await this.save(); throw new Error(`Not ready: ${blocked.map(check => `${check.label}: ${check.detail}`).join(' ')}`); }
-    const elsewhere = autopilot.commit && autopilot.branch ? await this.branchWorktree(autopilot) : undefined;
-    if (elsewhere) {
-      // Never switch the main checkout to a branch another worktree holds: commit there and leave the main checkout alone.
-      if (autopilot.workdir !== elsewhere) this.note(autopilot, `${autopilot.branch} is checked out in ${relative(autopilot.repositoryPath, elsewhere) || elsewhere}; Autopilot commits there and leaves the main checkout alone.`);
-      autopilot.workdir = elsewhere;
-    } else delete autopilot.workdir;
-    if (autopilot.commit && autopilot.branch && !elsewhere) {
+    await this.locate(autopilot);
+    if (autopilot.commit && autopilot.branch && !autopilot.workdir) {
       const current = (await this.git(['rev-parse', '--abbrev-ref', 'HEAD'], autopilot.repositoryPath)).trim();
       if (current !== autopilot.branch) {
         const exists = await this.git(['rev-parse', '--verify', '--quiet', `refs/heads/${autopilot.branch}`], autopilot.repositoryPath).then(() => true, () => false);
@@ -553,6 +569,7 @@ export class Autopilots {
       // Save (and repaint views) only when something actually changed, not on every tick.
       const before = JSON.stringify(running);
       for (const autopilot of running) {
+        await this.locate(autopilot);
         try { await this.syncRoadmap(autopilot); } catch (error) { this.note(autopilot, `Cannot read the roadmap file: ${error instanceof Error ? error.message : String(error)}`, 'bad'); }
         await this.reconcile(autopilot);
         await this.timeouts(autopilot);
@@ -755,7 +772,7 @@ export class Autopilots {
     if (review) { await this.slot(autopilot, signal => this.review(autopilot, review, signal)); return true; }
     for (const gate of autopilot.items.filter(item => item.kind === 'gate' && item.state === 'waiting' && item.until && now - (item.polledAt ?? 0) >= GATE_POLL)) {
       gate.polledAt = now;
-      const evidence = await this.slot(autopilot, signal => this.run(gate.until!, autopilot.repositoryPath, signal, 2 * MINUTE));
+      const evidence = await this.slot(autopilot, signal => this.run(gate.until!, this.dir(autopilot), signal, 2 * MINUTE));
       if (evidence?.passed) {
         gate.state = 'done'; gate.endedAt = this.now(); gate.note = `Opened: \`${gate.until}\` passed.`;
         autopilot.decisions = autopilot.decisions.filter(item => item.item !== gate.id);
@@ -843,15 +860,18 @@ export class Autopilots {
     return `${clip(parts.join('\n'), OBJECTIVE_LIMIT - rules.length - 1)}\n${rules}`;
   }
   private async begin(autopilot: Autopilot, item: AutopilotItem, agent: AgentId) {
+    await this.locate(autopilot);
     let name = `${autopilot.name}-${++autopilot.seq}`;
     const taken = new Set(this.host.missions.list().map(mission => mission.name));
     while (taken.has(name)) name = `${autopilot.name}-${++autopilot.seq}`;
-    try { item.startSha = (await this.git(['rev-parse', 'HEAD'], autopilot.repositoryPath)).trim(); } catch { delete item.startSha; }
+    try { item.startSha = (await this.git(['rev-parse', 'HEAD'], this.dir(autopilot))).trim(); } catch { delete item.startSha; }
+    // The snapshot stays rooted at the main checkout: it lists every worktree, the branch worktree included.
     try { item.snapshot = await snapshot((args, cwd) => this.git(args, cwd), autopilot.repositoryPath); } catch { delete item.snapshot; }
     delete item.changed; delete item.reviewNote; delete item.commit;
     const mode = autopilot.mode !== 'ask' && this.host.autoAllowed() ? autopilot.mode : 'ask';
     try {
-      const mission = await this.host.missions.create({ name, repository: autopilot.repository, repositoryPath: autopilot.repositoryPath, objective: this.objective(autopilot, item),
+      // The agent works in the branch worktree when there is one; the approval check stays on repositoryPath.
+      const mission = await this.host.missions.create({ name, repository: autopilot.repository, repositoryPath: autopilot.repositoryPath, ...(autopilot.workdir ? { workdir: autopilot.workdir } : {}), objective: this.objective(autopilot, item),
         agent, mode, autopilot: autopilot.id, quiet: true, ...(autopilot.pushBranches ? { allow: { branches: true } } : {}), budget: { maxSteps: 8, maxMinutes: autopilot.limits.itemMinutes, stepMinutes: Math.min(60, autopilot.limits.itemMinutes) } });
       item.mission = mission.id; item.missionName = mission.name; item.state = 'active'; item.passes++; item.startedAt = this.now(); delete item.endedAt;
       this.note(autopilot, `Started "${clip(item.text, 120)}" with ${agent}${item.passes > 1 ? ` (pass ${item.passes})` : ''}.`);
@@ -928,7 +948,7 @@ export class Autopilots {
       'Jarvis reads your reply: do not add sign-offs, handoff receipts or report templates from your personal instructions.',
       'End with exactly one line: "REVIEW: approve"; or "REVIEW: changes", preceded by a short numbered list of findings; or "REVIEW: cannot-review - <reason>" when the changes shown do not contain the work the summary describes, so approving would mean nothing.'].join('\n\n');
     let reply: string;
-    try { reply = await this.host.run({ id: `${autopilot.id}-review-${item.id}`, session: `${autopilot.id}-review`, name: `${autopilot.name} review`, prompt, agent: pick.agent, mode: autopilot.mode === 'full' && this.host.autoAllowed() ? 'full' : 'ask', repository: autopilot.repository, repositoryPath: autopilot.repositoryPath }, signal); }
+    try { reply = await this.host.run({ id: `${autopilot.id}-review-${item.id}`, session: `${autopilot.id}-review`, name: `${autopilot.name} review`, prompt, agent: pick.agent, mode: autopilot.mode === 'full' && this.host.autoAllowed() ? 'full' : 'ask', repository: autopilot.repository, repositoryPath: autopilot.repositoryPath, ...(autopilot.workdir ? { workdir: autopilot.workdir } : {}) }, signal); }
     catch (error) {
       if (signal.aborted) { item.reviewed = false; return; }
       this.note(autopilot, `Review skipped for "${clip(item.text, 80)}": ${error instanceof Error ? error.message : String(error)}`, 'warn'); item.state = 'finishing'; return;
@@ -1043,7 +1063,7 @@ export class Autopilots {
       }
     }
     if (autopilot.afterItem) {
-      const evidence = await this.run(autopilot.afterItem, autopilot.repositoryPath, signal, 10 * MINUTE);
+      const evidence = await this.run(autopilot.afterItem, this.dir(autopilot), signal, 10 * MINUTE);
       if (signal.aborted) return;
       if (!evidence.passed) {
         const text = `Your after-item command \`${autopilot.afterItem}\` ${evidence.timedOut ? 'timed out' : `exited ${evidence.exitCode}`} after "${item.text}".\n${clip(evidence.output.slice(-600), 600)}`;
@@ -1067,7 +1087,7 @@ export class Autopilots {
   private async endpoint(autopilot: Autopilot, signal: AbortSignal) {
     const open = autopilot.items.filter(item => item.state === 'failed');
     if (!autopilot.doneWhen) { await this.finish(autopilot, open.length ? 'partial' : 'reached'); return; }
-    const evidence = await this.run(autopilot.doneWhen, autopilot.repositoryPath, signal, 20 * MINUTE);
+    const evidence = await this.run(autopilot.doneWhen, this.dir(autopilot), signal, 20 * MINUTE);
     if (signal.aborted) return;
     autopilot.endpointEvidence = { passed: evidence.passed, output: evidence.output.slice(-3000), at: this.now() };
     if (evidence.passed) { this.note(autopilot, `Endpoint check \`${autopilot.doneWhen}\` passed.`, 'good'); await this.finish(autopilot, open.length ? 'partial' : 'reached'); return; }

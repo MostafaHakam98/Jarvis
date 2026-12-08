@@ -1,5 +1,6 @@
+import { execFile } from 'node:child_process';
 import { stat } from 'node:fs/promises';
-import { basename } from 'node:path';
+import { basename, isAbsolute } from 'node:path';
 import { AwayMode, awaySummary, type AwayCheck } from '../../../vscode/src/away.js';
 import { appendFile } from 'node:fs/promises';
 import { createHash, randomBytes } from 'node:crypto';
@@ -15,6 +16,7 @@ import type { JsonFile } from '../store.js';
 import type { TurnEvent } from '../turns.js';
 import { chunks, RemoteBridge, type AuditEvent, type Pairing, type RemoteStore, type RemoteWorkspace } from './bridge.js';
 import { RemoteRepositories } from './repositories.js';
+import { parseWorktrees, samePath } from './worktrees.js';
 import { duration, interval, Routines, type CatchUp, type Notify, type Routine, type RoutineMode, type SessionTask } from './routines.js';
 import { Missions, OPTION_LABEL, type DecisionOption, type Mission } from './missions.js';
 import { DeliveryError, Outbox, type Owner } from './outbox.js';
@@ -46,6 +48,22 @@ export function stateStore(state: JsonFile<DesktopState>): RemoteStore {
       save();
     },
   };
+}
+
+/**
+ * The folder a background session works in: the approved root, or a workdir that `git worktree list` (run in the
+ * root, without a shell) names as one of its worktrees. Anything else is refused before a session exists.
+ */
+async function worktreeOf(root: string, workdir: string | undefined, signal: AbortSignal): Promise<string> {
+  if (!workdir || samePath(workdir, root)) return root;
+  const refused = new Error('The worktree is not part of the approved repository.');
+  if (!isAbsolute(workdir)) throw refused;
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^JARVIS_/i.test(key)));
+  const listing = await new Promise<string>((done, fail) => execFile('git', ['worktree', 'list', '--porcelain'],
+    { cwd: root, env: { ...env, GIT_TERMINAL_PROMPT: '0' }, signal, timeout: 30_000, maxBuffer: 1024 * 1024 },
+    (error, stdout) => error ? fail(error) : done(String(stdout)))).catch(() => { signal.throwIfAborted(); throw refused; });
+  if (!parseWorktrees(listing).some(item => samePath(item.path, workdir))) throw refused;
+  return workdir;
 }
 
 export interface RemoteControlOptions {
@@ -151,11 +169,11 @@ export class RemoteControl {
       },
       provider: mission => this.autopilots?.provider(mission), limited: (mission, resetsAt) => this.autopilots?.limited(mission, resetsAt),
       run: (spec, signal) => this.runSession({ id: `mission-${spec.session}`, name: spec.name, agent: spec.agent, mode: spec.mode, prompt: spec.prompt, ...(spec.allow ? { allow: spec.allow } : {}) },
-        { repository: spec.repository, repositoryPath: spec.repositoryPath, label: `Mission ${spec.name}` }, signal) });
+        { repository: spec.repository, repositoryPath: spec.repositoryPath, ...(spec.workdir ? { workdir: spec.workdir } : {}), label: `Mission ${spec.name}` }, signal) });
     this.autopilots = new Autopilots({ state: options.state, pairing: () => this.bridge.pairing, available: working, outbox: this.outbox, missions: this.missions,
       resolve: name => this.repositories.resolve(name), autoAllowed: () => this.autoAllowed, blocked: () => this.routines.busy, changed: () => this.jobsChanged(),
       run: (spec, signal) => this.runSession({ id: `autopilot-${spec.session}`, name: spec.name, agent: spec.agent, mode: spec.mode, prompt: spec.prompt },
-        { repository: spec.repository, repositoryPath: spec.repositoryPath, label: `Autopilot ${spec.name}` }, signal),
+        { repository: spec.repository, repositoryPath: spec.repositoryPath, ...(spec.workdir ? { workdir: spec.workdir } : {}), label: `Autopilot ${spec.name}` }, signal),
       ask: async (autopilot, decision) => { await this.askAutopilot(autopilot, decision); this.announced.add(decision.id); },
       extraChecks: autopilot => this.autopilotChecks(autopilot),
       escalate: async mission => { const id = mission.decision?.id; await this.announce(mission); if (id) this.announced.add(id); } });
@@ -486,17 +504,22 @@ export class RemoteControl {
     if (option === 'discard') { await this.outbox.discard(id, owner); return 'Report discarded.'; }
     throw new Error('Use retry or discard for a delivery.');
   }
-  private async runSession(task: SessionTask, scope: { repository: string; repositoryPath: string; owner?: Owner; label: string }, signal: AbortSignal): Promise<string> {
+  /**
+   * workdir: where a mission or Autopilot turn works when it is not the approved root (the worktree holding the
+   * Autopilot's branch). The approval check stays on repositoryPath; the workdir must be one of its Git worktrees.
+   */
+  private async runSession(task: SessionTask, scope: { repository: string; repositoryPath: string; workdir?: string; owner?: Owner; label: string }, signal: AbortSignal): Promise<string> {
     signal.throwIfAborted();
     const repo = this.repositories.resolve(scope.repository);
     if (repo.path !== scope.repositoryPath) throw new Error('The repository approval changed. Recreate the job for the approved folder.');
     if (!this.options.routineSession) throw new Error('Background execution is unavailable in this Jarvis build.');
+    const folder = await worktreeOf(repo.path, scope.workdir, signal);
     // Unattended Autopilot turns: Claude and Codex run with Jarvis answering their requests within the refusal list (Codex
     // in a workspace sandbox without network access, so network commands ask Jarvis). Gemini's full mode cannot ask Jarvis, so it keeps Auto, which asks your
     // phone before commands. Never above the ceiling.
     const allowed = this.options.settings.get<string>('remoteModeCeiling', 'ask') === 'auto';
     const mode = (task.mode === 'auto' || task.mode === 'full') && !allowed ? 'ask' : task.mode === 'full' && task.agent === 'gemini' ? 'auto' : task.mode;
-    const session = this.options.routineSession({ ...task, mode }, repo.path);
+    const session = this.options.routineSession({ ...task, mode }, folder);
     const store = stateStore(this.options.state);
     const bridge = new RemoteBridge({
       adapter: { channel: 'telegram', capabilities: TELEGRAM_CAPABILITIES, start: async () => {}, send: (to, message) => {
@@ -508,7 +531,8 @@ export class RemoteControl {
       reportResults: false,
       reminderMinutes: () => this.options.settings.get('remoteAskReminderMinutes', 0),
     });
-    bridge.attach(session.workspace, repo.path); this.routineBridges.add(bridge);
+    // The refusal list treats paths outside this folder as outside the repository.
+    bridge.attach(session.workspace, folder); this.routineBridges.add(bridge);
     const watcher = session.observe(event => { this.away.observe(event, { id: task.id, name: task.name, agent: task.agent, ...(scope.owner ? { owner: scope.owner } : {}) }); void bridge.turn(event); });
     let ok = false;
     try { const reply = await session.run(signal); ok = true; return reply; }

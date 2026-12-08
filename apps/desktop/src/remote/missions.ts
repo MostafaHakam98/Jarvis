@@ -41,11 +41,18 @@ export interface Mission {
   quiet?: boolean;
   /** What the Autopilot's owner allowed beyond the unattended refusal list. */
   allow?: UnattendedAllow;
+  /**
+   * The folder where the agent works and checks run when it is not the approved repository root (an Autopilot branch
+   * worktree). Absent means repositoryPath; the approval check always uses repositoryPath.
+   */
+  workdir?: string;
 }
 /** session: one stable agent-session scope per mission, so each step does not add saved state. */
 /** full: an unattended Autopilot item; Jarvis approves the agent's requests within its refusal list. Only Autopilot sets it. */
 export type MissionMode = 'ask' | 'auto' | 'full';
-export interface MissionSpec { id: string; session: string; name: string; prompt: string; agent: AgentId; mode: MissionMode; repository: string; repositoryPath: string; allow?: UnattendedAllow }
+export interface MissionSpec { id: string; session: string; name: string; prompt: string; agent: AgentId; mode: MissionMode; repository: string; repositoryPath: string; allow?: UnattendedAllow;
+  /** Where the agent works when it is not repositoryPath (an Autopilot branch worktree inside the repository). Absent means repositoryPath. */
+  workdir?: string }
 export interface MissionHost {
   state: JsonFile<DesktopState>; pairing(): Pairing | undefined; available(): boolean; outbox: Outbox;
   /** Runs one agent turn in a separate session and returns its written reply. */
@@ -218,7 +225,7 @@ export class Missions {
   }
   private async save() { try { await this.host.state.save(); } finally { this.host.changed?.(); } }
 
-  async create(input: { name: string; repository: string; repositoryPath: string; objective: string; acceptance?: string[]; agent: AgentId; mode: MissionMode; destinations?: string[]; budget?: Partial<Budget>; autopilot?: string; quiet?: boolean; allow?: UnattendedAllow }): Promise<Mission> {
+  async create(input: { name: string; repository: string; repositoryPath: string; objective: string; acceptance?: string[]; agent: AgentId; mode: MissionMode; destinations?: string[]; budget?: Partial<Budget>; autopilot?: string; quiet?: boolean; allow?: UnattendedAllow; workdir?: string }): Promise<Mission> {
     const me = this.host.pairing();
     if (!me) throw new Error('Pair your phone first.');
     if (!NAME.test(input.name)) throw new Error('Use a short mission name of lowercase letters, numbers and hyphens.');
@@ -233,7 +240,8 @@ export class Missions {
     const now = this.now();
     const mission: Mission = { id: randomUUID(), name: input.name, objective: input.objective.trim(), acceptance, repository: input.repository, repositoryPath: input.repositoryPath,
       agent: input.agent, mode: input.mode, owner: { userId: me.userId, chatId: me.chatId }, destinations: input.destinations?.length ? input.destinations : ['telegram'],
-      state: 'planning', steps: [], createdAt: now, updatedAt: now, budget, usedMs: 0, log: [], ...(input.autopilot ? { autopilot: input.autopilot } : {}), ...(input.quiet ? { quiet: true } : {}), ...(input.allow?.branches ? { allow: { branches: true } } : {}) };
+      state: 'planning', steps: [], createdAt: now, updatedAt: now, budget, usedMs: 0, log: [], ...(input.autopilot ? { autopilot: input.autopilot } : {}), ...(input.quiet ? { quiet: true } : {}), ...(input.allow?.branches ? { allow: { branches: true } } : {}),
+      ...(input.workdir && input.workdir !== input.repositoryPath ? { workdir: input.workdir } : {}) };
     this.note(mission, 'Created; planning next.');
     // Keep finished missions as history, but never more than the limit.
     const kept = this.all(); while (kept.length >= MAX_MISSIONS) { const index = kept.findIndex(item => ['done', 'failed', 'aborted'].includes(item.state)); if (index < 0) break; kept.splice(index, 1); }
@@ -340,7 +348,7 @@ export class Missions {
     ].join('\n');
   }
   private spec(mission: Mission, suffix: string, prompt: string, mode: MissionMode): MissionSpec {
-    return { id: `${mission.id}-${suffix}`, session: mission.id, name: `${mission.name} ${suffix}`, prompt, agent: mission.agent, mode, repository: mission.repository, repositoryPath: mission.repositoryPath, ...(mission.allow && mode === 'full' && suffix.startsWith('step-') ? { allow: mission.allow } : {}) };
+    return { id: `${mission.id}-${suffix}`, session: mission.id, name: `${mission.name} ${suffix}`, prompt, agent: mission.agent, mode, repository: mission.repository, repositoryPath: mission.repositoryPath, ...(mission.workdir ? { workdir: mission.workdir } : {}), ...(mission.allow && mode === 'full' && suffix.startsWith('step-') ? { allow: mission.allow } : {}) };
   }
   private async verify(command: string, cwd: string, signal: AbortSignal, limit = DEFAULT_VERIFY_MINUTES): Promise<Evidence> {
     const at = this.now();
@@ -369,13 +377,15 @@ export class Missions {
       }
       if (mission.state === 'planning') return await this.plan(mission);
       const step = mission.steps.find(item => item.state === 'pending' && item.dependsOn.every(id => DONE.includes(mission.steps.find(other => other.id === id)?.state ?? 'pending')));
-      if (step) return await this.step(mission, step, path);
+      // The approval check above stays on repositoryPath; the work and its checks happen in the workdir when there is one.
+      const cwd = mission.workdir ?? path;
+      if (step) return await this.step(mission, step, cwd);
       const blocked = mission.steps.find(item => item.state === 'pending');
       if (blocked) {
         this.ask(mission, { kind: 'step-failed', step: blocked.id, options: ['skip', 'abort'], text: `Step ${blocked.id} "${blocked.title}" depends on a step that did not complete. Skip it or abort?` });
         await this.save(); return;
       }
-      await this.finish(mission, false, path);
+      await this.finish(mission, false, cwd);
     } finally { this.ticking = false; }
   }
   private async execute<T>(mission: Mission, phase: NonNullable<Mission['phase']>, work: (signal: AbortSignal) => Promise<T>, minutes: number): Promise<T> {

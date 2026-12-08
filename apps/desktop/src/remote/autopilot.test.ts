@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -26,6 +27,8 @@ async function fixture(context: { after(action: () => Promise<void>): void }, op
   const files = new Map(Object.entries(options.files ?? {}).map(([path, text]) => [`/repos/hive/${path}`, text]));
   const specs: MissionSpec[] = []; const reports: { subject: string; text: string; destination: string }[] = [];
   const asked: AutopilotDecision[] = []; const escalated: string[] = []; const commands: string[] = []; const git: string[][] = [];
+  /** Each Autopilot shell command (gate, after-item, endpoint) with the folder it ran in. */
+  const ran: { command: string; cwd: string }[] = [];
   const results: Record<string, boolean[]> = {};
   let dirty = options.dirty ?? false; let head = 'abc1234';
   /** Scripted agent: plan, then each step is done; reviews approve; specific overrides first. */
@@ -47,7 +50,7 @@ async function fixture(context: { after(action: () => Promise<void>): void }, op
   autopilots = new Autopilots({ state, outbox, missions, now: () => now, pairing: () => pairing, available: () => true, autoAllowed: () => true,
     resolve: name => ({ path: `/repos/${name}` }),
     run: async spec => { specs.push(spec); now += 60_000; return respond(spec); },
-    command: async command => { commands.push(command); const passed = results[command]?.shift() ?? true; return { exitCode: passed ? 0 : 1, passed, output: passed ? 'ok' : `FAIL in ${command}`, durationMs: 3 }; },
+    command: async (command, cwd) => { commands.push(command); ran.push({ command, cwd }); const passed = results[command]?.shift() ?? true; return { exitCode: passed ? 0 : 1, passed, output: passed ? 'ok' : `FAIL in ${command}`, durationMs: 3 }; },
     git: async (args, cwd) => {
       git.push(args);
       if (options.git) { const reply = await options.git(args, cwd); if (reply !== undefined) return reply; }
@@ -76,7 +79,7 @@ async function fixture(context: { after(action: () => Promise<void>): void }, op
     for (let index = 0; index < 60 && !condition(); index++) await cycle(1);
     assert.ok(condition(), `${label} was not reached. Log: ${autopilots.list().map(item => item.log.map(entry => entry.text).join(' | ')).join(' || ')}`);
   };
-  return { autopilots, missions, specs, reports, asked, escalated, commands, git, files, spec, cycle, until, state,
+  return { autopilots, missions, specs, reports, asked, escalated, commands, ran, git, files, spec, cycle, until, state,
     override(...items: Responder[]) { overrides.push(...items); }, results(value: Record<string, boolean[]>) { Object.assign(results, value); },
     advance(ms: number) { now += ms; }, get now() { return now; }, setDirty(value: boolean) { dirty = value; } };
 }
@@ -307,26 +310,43 @@ test('roadmap discovery finds checklists in Markdown roadmaps and skips dependen
   assert.equal(found[0]!.sections.find(section => section.title === 'M1')!.todo, 1);
 });
 
-/** Two checkouts: the main one (on its own branch, with a change from before the run) and a worktree on the Autopilot's branch. */
-function worktrees() {
+/**
+ * Two checkouts: the main one (on its own branch, with a change from before the run) and a worktree on the Autopilot's branch.
+ * With `roadmap`, each checkout's status also reports the roadmap file as changed once its text differs from the last
+ * committed one (`texts` holds the starting text per checkout; `read` gives the fixture's current text of a full path).
+ */
+function worktrees(options: { roadmap?: { file: string; texts: Record<string, string>; read: (path: string) => string | undefined } } = {}) {
   const tree: Record<string, { head: string; branch: string; dirty: string }> = {
     '/repos/hive': { head: 'm1', branch: 'FT-leaves-HA', dirty: ' D services/uploads/x.pdf\n' },
     '/repos/hive/.wt/forms': { head: 'f1', branch: 'FT-forms-HA', dirty: '' },
   };
   const calls: string[] = [];
+  /** The paths each `add` and `commit` was limited to, read from its pathspec file. */
+  const pathspecs: { at: string; command: string; paths: string[] }[] = [];
+  const committed = { ...options.roadmap?.texts };
+  const roadmapLine = (cwd: string) => {
+    const roadmap = options.roadmap; if (!roadmap) return '';
+    return roadmap.read(`${cwd}/${roadmap.file}`) !== committed[cwd] ? ` M ${roadmap.file}\n` : '';
+  };
   const hook: GitHook = (args, cwd) => {
-    const at = tree[cwd]; calls.push(`${cwd === '/repos/hive' ? 'main' : 'forms'}: ${args.join(' ')}`);
+    const at = tree[cwd]; const name = cwd === '/repos/hive' ? 'main' : 'forms'; calls.push(`${name}: ${args.join(' ')}`);
+    const spec = args.find(arg => arg.startsWith('--pathspec-from-file='));
+    if (spec) pathspecs.push({ at: name, command: args[0]!, paths: readFileSync(spec.slice('--pathspec-from-file='.length), 'utf8').split('\0').map(path => path.replace(/^:\(literal\)/, '')) });
     if (args[0] === 'worktree') return Object.entries(tree).map(([path, entry]) => `worktree ${path}\nHEAD ${entry.head}\nbranch refs/heads/${entry.branch}\n`).join('\n');
     if (!at) return undefined;
-    if (args[0] === 'status') return at.dirty;
+    if (args[0] === 'status') return at.dirty + roadmapLine(cwd);
     if (args[0] === 'rev-parse' && args.includes('--abbrev-ref')) return `${at.branch}\n`;
     if (args[0] === 'rev-parse') return `${at.head}\n`;
     if (args[0] === 'diff' && args.includes('--cached')) return at.dirty ? 'src/forms.ts\n' : '';
     if (args[0] === 'diff') return cwd === '/repos/hive' ? '' : args.includes('--stat') ? ' src/forms.ts | 2 +-' : '+ export const forms = true;';
-    if (args[0] === 'commit') { at.head = `${at.head}c`; at.dirty = ''; return ''; }
+    if (args[0] === 'commit') {
+      at.head = `${at.head}c`; at.dirty = '';
+      if (options.roadmap) committed[cwd] = options.roadmap.read(`${cwd}/${options.roadmap.file}`)!;
+      return '';
+    }
     return '';
   };
-  return { tree, calls, hook };
+  return { tree, calls, pathspecs, hook };
 }
 
 test('work in a worktree is reviewed and committed there; the main checkout and its earlier change are left alone', async context => {
@@ -347,6 +367,62 @@ test('work in a worktree is reviewed and committed there; the main checkout and 
   assert.match(review.prompt, /## worktree \.wt\/forms \(FT-forms-HA, since f1\)[\s\S]*export const forms = true/);
   assert.match(review.prompt, /REVIEW: cannot-review/);
   assert.ok(autopilot.log.some(entry => /FT-forms-HA is checked out in \.wt\/forms/.test(entry.text)));
+});
+
+test('branch worktree: missions run there and roadmap ticks are read, written and committed there', async context => {
+  const forms = '/repos/hive/.wt/forms';
+  const worktreeRoadmap = '# Roadmap\n- [ ] Forms finish\n'; const mainRoadmap = '# Roadmap\n- [ ] Main checkout item\n';
+  let f!: Awaited<ReturnType<typeof fixture>>;
+  const w = worktrees({ roadmap: { file: 'docs/roadmap.md', texts: { '/repos/hive': mainRoadmap, [forms]: worktreeRoadmap }, read: path => f.files.get(path) } });
+  f = await fixture(context, { git: w.hook, files: { '.wt/forms/docs/roadmap.md': worktreeRoadmap, 'docs/roadmap.md': mainRoadmap } });
+  await f.autopilots.define(f.spec({ roadmapFile: 'docs/roadmap.md', roadmap: undefined, branch: 'FT-forms-HA' }), '/repos/hive');
+  assert.deepEqual(items(f.autopilots.find('hive-fe')), ['Forms finish:todo'], 'items come from the worktree file');
+  f.override(spec => spec.id.includes('-step-') ? (w.tree[forms]!.dirty = ' M src/forms.ts\n', 'Finished Forms in its worktree.\nSTEP RESULT: done') : '');
+  await f.autopilots.start('hive-fe');
+  await f.until(() => f.autopilots.find('hive-fe').state === 'done', 'done');
+  const steps = f.specs.filter(spec => spec.id.includes('-step-'));
+  assert.ok(steps.length > 0, 'a step ran');
+  for (const step of steps) assert.equal(step.workdir, forms, 'every step runs in the branch worktree');
+  assert.equal(f.files.get(`${forms}/docs/roadmap.md`), '# Roadmap\n- [x] Forms finish\n', 'the tick is written in the worktree');
+  assert.equal(f.files.get('/repos/hive/docs/roadmap.md'), mainRoadmap, 'the main checkout\'s roadmap is byte-identical');
+  const commit = w.pathspecs.find(entry => entry.at === 'forms' && entry.command === 'commit');
+  assert.deepEqual(commit?.paths.sort(), ['docs/roadmap.md', 'src/forms.ts'], 'the tick is committed together with the item\'s file');
+  assert.ok(!w.calls.some(call => call.startsWith('main: add') || call.startsWith('main: commit')), 'nothing is staged or committed in the main checkout');
+  assert.equal(f.autopilots.find('hive-fe').items[0]!.commit, 'f1c');
+});
+
+test('branch worktree: checks and review run there, so after-item and done-when commands and the review see the item\'s work', async context => {
+  const forms = '/repos/hive/.wt/forms';
+  const w = worktrees();
+  const f = await fixture(context, { git: w.hook });
+  await f.autopilots.define(f.spec({ roadmap: '- [ ] Forms finish', reviewer: 'codex', branch: 'FT-forms-HA', afterItem: 'npm run lint', doneWhen: 'npm run build' }), '/repos/hive');
+  f.override(spec => spec.id.includes('-step-') ? (w.tree[forms]!.dirty = ' M src/forms.ts\n', 'Finished Forms in its worktree.\nSTEP RESULT: done') : '');
+  await f.autopilots.start('hive-fe');
+  await f.until(() => f.autopilots.find('hive-fe').state === 'done', 'done');
+  const after = f.ran.filter(entry => entry.command === 'npm run lint'); const done = f.ran.filter(entry => entry.command === 'npm run build');
+  assert.ok(after.length > 0, 'the after-item command ran'); assert.ok(done.length > 0, 'the done-when command ran');
+  for (const entry of [...after, ...done]) assert.equal(entry.cwd, forms, `${entry.command} runs in the branch worktree`);
+  const review = f.specs.find(spec => /-review-/.test(spec.id));
+  assert.ok(review, 'a review ran');
+  assert.equal(review.workdir, forms, 'the review session runs in the branch worktree');
+  assert.equal(review.repositoryPath, '/repos/hive', 'the approval check stays on the repository');
+});
+
+test('branch worktree: the inside-the-repository check applies to the worktree, so a roadmap file outside it is refused', async context => {
+  const roadmap = '# Roadmap\n- [ ] Forms finish\n';
+  const w = worktrees();
+  const f = await fixture(context, { git: w.hook, files: { '.wt/forms/docs/roadmap.md': roadmap, '.wt/outside.md': roadmap } });
+  await f.autopilots.define(f.spec({ roadmapFile: 'docs/roadmap.md', roadmap: undefined, branch: 'FT-forms-HA' }), '/repos/hive');
+  const autopilot = f.autopilots.find('hive-fe');
+  const check = async () => (await f.autopilots.readiness(autopilot)).find(item => item.id === 'roadmap')!;
+  assert.equal((await check()).level, 'ok', 'the roadmap is read from the branch worktree');
+  // Saved state edited by hand (the spec refuses these paths): the check at the file still refuses them.
+  for (const file of ['../outside.md', '/repos/hive/docs/roadmap.md']) {
+    autopilot.roadmapFile = file; delete autopilot.roadmapStamp;
+    const refused = await check();
+    assert.equal(refused.level, 'blocked', file);
+    assert.match(refused.detail, /The roadmap file must be inside the repository\./, file);
+  }
 });
 
 test('a checkout the agent left on a detached HEAD is never committed to', async context => {

@@ -31,7 +31,7 @@ The editor has six short sections:
    - **Edit without asking; ask before commands.** Claude steps wait for your phone at every shell command.
    - **Ask my phone before each edit and command.**
 5. **When Jarvis comes back to you.** A preset (**Hands-off**, **Balanced**, **Close watch**) or a choice per situation; what happens when you do not answer; digests; destinations.
-6. **Delivery and limits.** Commit each finished item (only the files the item changed), the branch, an optional after-item command, and the time, retry and fix-round limits.
+6. **Delivery and limits.** Commit each finished item (only the files the item changed), the branch, an optional after-item command, and the time, retry and fix-round limits. When the branch is checked out in another worktree, Autopilot works and commits in that worktree, including each item's roadmap tick, and leaves the main checkout alone (see [Safety](#safety)).
 
 **Check readiness** shows what would block a start without changing anything. **Save and start** saves, then starts.
 
@@ -90,7 +90,7 @@ For each situation choose **Handle it** (it appears in the next digest), **Handl
 
 **A frontend roadmap (for example HIVE).**
 - **Setup:** choose *Work through a roadmap*, point it at `docs/roadmap.md`, add a done-when check, choose a reviewer and Balanced.
-- **What Jarvis does:** each item sees the roadmap with its own position marked. Jarvis ticks items in the file, inserts the agent's additions after the item that revealed them, commits each item on your feature branch, and follows edits you make to the file mid-run.
+- **What Jarvis does:** each item sees the roadmap with its own position marked. Jarvis ticks items in the file, inserts the agent's additions after the item that revealed them, commits each item on your feature branch, and follows edits you make to the file mid-run. If the feature branch is checked out in another worktree, the roadmap file is read and ticked there and each tick is committed with its item.
 
 **An endpoint at work with interruptions (for example at Aramco).**
 - **Setup:** choose *Reach an endpoint at work* and draft the workflow together with Jarvis. Put gates where you must act, such as merging on GitLab or an approval, and write in the standing instructions how to handle pop-ups, logins and flaky checks. Choose what stops the run, and how long Jarvis waits for your answer before taking the default.
@@ -107,7 +107,7 @@ The **Ready for a real run** strip at the top of the pane shows what is missing,
 **Check readiness** in the editor (or **Start** on a card) also checks:
 - **Providers:** that the providers you chose are signed in.
 - **Power:** the power and automatic-sleep settings.
-- **Working tree:** that it is clean when items are committed.
+- **Working tree:** that it is clean when items are committed (the branch worktree when the branch is checked out in one).
 - **Branch:** that the branch is not a protected one.
 
 ## Quota
@@ -123,8 +123,9 @@ Plain missions also stop failing on usage limits now: they wait for the reset.
 
 - **Pushing and merging:** Autopilot never pushes or merges by itself. Your after-item command may (for example `git push -u origin HEAD`), and gates are where merges happen.
 - **Branches:** it never commits to `main`, `master`, `devel`, `develop`, `staging`, `production` or `release`. With commits on, each commit contains only the files the item changed: files you had changed or staged before the item stay out of it (and stay staged). A checkout with more than 5,000 uncommitted files is not committed, because the item's own changes cannot be told apart. With pushing allowed, a push must name a feature branch or be on one; force pushes, deletions and protected branches stay refused. Branch protection on the server remains the real safeguard.
-- **Edits and tools:** it stays within your phone permission ceiling: anything beyond "Ask" requires "Phone requests may: Auto" in settings. Unattended runs are approved by Jarvis within the refusal list above. Agents run in the approved repository and are told not to push, merge, deploy or contact anyone.
-- **Commands:** done-when, gate and after-item commands run like verification commands: in the repository, with a time limit, and without `JARVIS_*` variables (the bot token and SMTP credentials).
+- **Branch worktrees:** when commits are on and the branch is checked out in another worktree, Autopilot plans, runs missions, reviews, reads and ticks the roadmap, and runs the after-item, gate and done-when commands in that worktree. It commits each item there, including its roadmap tick, and never modifies the main checkout. The roadmap file must be inside that worktree. Jarvis looks for the worktree again before each item, so adding or removing it mid-run is followed.
+- **Edits and tools:** it stays within your phone permission ceiling: anything beyond "Ask" requires "Phone requests may: Auto" in settings. Unattended runs are approved by Jarvis within the refusal list above. Agents run in the approved repository, or in the branch worktree when there is one, and are told not to push, merge, deploy or contact anyone. A session refuses a folder that is not a registered worktree of the approved repository.
+- **Commands:** done-when, gate and after-item commands run like verification commands: in the repository (the branch worktree when there is one), with a time limit, and without `JARVIS_*` variables (the bot token and SMTP credentials).
 - **Untrusted text:** text from the repository or an agent cannot change your rules. Roadmap proposals and review findings become items only by your rules, and every answer Jarvis takes for you is logged and reported.
 - **One per checkout:** only one Autopilot can run in a checkout at a time.
 - **Stopping:** **Stop** aborts the open missions; changes already made stay in the repository. **Pause** lets the current step finish and starts nothing new.
