@@ -112,15 +112,18 @@ export interface SectionMatch {
  */
 export function findSection(markdown: string, section: string): SectionMatch | undefined {
   const wanted = plain(section); if (!wanted) return undefined;
-  const exact: { line: number; title: string; level: number }[] = []; const partial: typeof exact = [];
+  // Best first: the whole heading, then its first word, then anywhere in it. A whole-heading match always wins, so typing
+  // a heading's full text selects it even when an earlier heading starts with the same word.
+  const whole: { line: number; title: string; level: number }[] = []; const leading: typeof whole = []; const partial: typeof whole = [];
   markdown.split(/\r?\n/).forEach((source, line) => {
     const heading = HEADING.exec(source); if (!heading) return;
     const text = plain(heading[2]!); const found = { line, title: heading[2]!.trim(), level: heading[1]!.length };
-    if (text === wanted || text.split(' ')[0] === wanted) exact.push(found);
+    if (text === wanted) whole.push(found);
+    else if (text.split(' ')[0] === wanted) leading.push(found);
     else if (text.includes(wanted)) partial.push(found);
   });
-  const tier = exact.length ? exact : partial; const [first, ...rest] = tier;
-  return first ? { ...first, exact: tier === exact, others: rest.map(heading => heading.title) } : undefined;
+  const tier = whole.length ? whole : leading.length ? leading : partial; const [first, ...rest] = tier;
+  return first ? { ...first, exact: tier !== partial, others: rest.map(heading => heading.title) } : undefined;
 }
 /** A one-sentence warning when the section name matches more than one heading, naming them and the one Autopilot uses. */
 export function sectionWarning(markdown: string, section: string): string | undefined {

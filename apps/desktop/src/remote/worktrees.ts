@@ -18,6 +18,12 @@ const MAX_EXCLUDES = 400;
 export const STATUS = ['status', '--porcelain=v1', '-z', '--untracked-files=all'];
 
 /** Git lists Windows worktrees as C:/x while the approved path is C:\x: compare them as the same place. */
+/** Whether a path is the root itself or lies inside it (compared like samePath, so Windows slashes and case agree). */
+export function within(root: string, path: string): boolean {
+  const normal = (value: string) => { const slashed = value.replace(/\\/g, '/').replace(/(.)\/+$/, '$1'); return /^[A-Za-z]:/.test(slashed) ? slashed.toLowerCase() : slashed; };
+  const base = normal(root); const target = normal(path);
+  return target === base || target.startsWith(base.endsWith('/') ? base : `${base}/`);
+}
 export function samePath(a: string, b: string): boolean {
   const normal = (path: string) => path.replace(/\\/g, '/').replace(/(.)\/+$/, '$1');
   return /^[A-Za-z]:/.test(a) || /^[A-Za-z]:/.test(b) ? normal(a).toLowerCase() === normal(b).toLowerCase() : normal(a) === normal(b);

@@ -167,6 +167,17 @@ test('a section name prefers an exact heading, falls back to a substring, and wa
     { title: 'Frontend roadmap', level: 1, todo: 4, done: 1, criteria: 2 },
     { title: '0. Summary', level: 2, todo: 1, done: 0, criteria: 0 },
     { title: '9. Milestones', level: 2, todo: 3, done: 1, criteria: 2 },
-    { title: 'M1 — Foundations', level: 3, todo: 2, done: 1, criteria: 2 },
-    { title: 'M2 — Shared UI kit', level: 3, todo: 1, done: 0, criteria: 0 }]);
+    { title: 'M1 \u2014 Foundations', level: 3, todo: 2, done: 1, criteria: 2 },
+    { title: 'M2 \u2014 Shared UI kit', level: 3, todo: 1, done: 0, criteria: 0 }]);
+});
+
+test('a whole-heading match beats an earlier first-word match, so naming the whole heading always selects it', () => {
+  const doc = '# R\n## Setup steps\n- [ ] Install\n## Setup\n- [ ] Configure\n## Setup notes\n- [ ] Write down\n';
+  const match = findSection(doc, 'Setup')!;
+  assert.equal(match.title, 'Setup'); assert.equal(match.exact, true); assert.deepEqual(match.others, [], 'no warning: the name is a whole heading');
+  assert.equal(sectionWarning(doc, 'Setup'), undefined);
+  assert.deepEqual(parseRoadmap(doc, { section: 'Setup' }).map(item => item.text), ['Configure']);
+  const doc2 = '# R\n## Setup steps\n- [ ] Install\n## Setup notes\n- [ ] Write down\n';
+  assert.match(sectionWarning(doc2, 'Setup') ?? '', /matches 2 headings/, 'two first-word matches still warn');
+  assert.equal(findSection(doc2, 'Setup notes')!.title, 'Setup notes', 'and the whole heading resolves it');
 });

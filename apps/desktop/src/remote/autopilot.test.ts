@@ -740,18 +740,22 @@ test('a checkout the agent left on a detached HEAD is never committed to', async
  */
 async function roadmapOnly(context: { after(action: () => Promise<void>): void }, branch: string, failCommit = false) {
   let current = 'FT-forms-HA';
+  // The roadmap differs from HEAD exactly when its text differs from the last commit, as with real Git.
+  const initial = '# Roadmap\n- [ ] Forms finish\n- [ ] Forms polish\n- [ ] Forms extra\n'; let committed = initial; let files: Map<string, string> | undefined;
+  const text = () => files?.get('/repos/hive/docs/roadmap.md') ?? initial;
   const roadmapCommit = (args: string[]) => {
     const list = args.find(arg => arg.startsWith('--pathspec-from-file='));
     return !!list && readFileSync(list.slice('--pathspec-from-file='.length), 'utf8') === ':(literal)docs/roadmap.md';
   };
-  const f = await fixture(context, { files: { 'docs/roadmap.md': '# Roadmap\n- [ ] Forms finish\n- [ ] Forms polish\n- [ ] Forms extra\n' },
+  const f = await fixture(context, { files: { 'docs/roadmap.md': initial },
     git: args => {
       if (args[0] === 'rev-parse' && args.includes('--abbrev-ref')) return `${current}\n`;
-      // The roadmap file differs from HEAD once the skip is ticked.
-      if (args[0] === 'diff' && args.includes('--name-only') && args.includes(':(literal)docs/roadmap.md')) return 'docs/roadmap.md\n';
+      if (args[0] === 'diff' && args.includes('--name-only') && args.includes(':(literal)docs/roadmap.md')) return text() !== committed ? 'docs/roadmap.md\n' : '';
       if (failCommit && args[0] === 'commit' && roadmapCommit(args)) throw new Error('fatal: cannot lock ref HEAD');
+      if (args[0] === 'commit') committed = text();
       return undefined;
     } });
+  files = f.files;
   await f.autopilots.define(f.spec({ roadmapFile: 'docs/roadmap.md', roadmap: undefined, branch: 'FT-forms-HA', rules: { ...presetRules('hands-off'), item: 'stop' } }), '/repos/hive');
   await f.autopilots.start('hive-fe');
   await f.until(() => f.autopilots.decisions().some(entry => entry.decision.kind === 'item'), 'item question');
@@ -1127,4 +1131,64 @@ test('dirty main checkout already on the branch: no worktree check, and startInW
   assert.ok(!checks.some(check => check.id === 'worktree'), 'no worktree check when nothing needs switching');
   await assert.rejects(f.autopilots.startInWorktree('hive-fe'), /Not needed/);
   assert.ok(!d.calls.some(call => call.args[0] === 'worktree' && call.args[1] === 'add'));
+});
+
+test('real Git: your own uncommitted edits to the roadmap file are never committed, by a gate tick or by a later item', async context => {
+  const { execFileSync } = await import('node:child_process'); const { mkdir, readFile, writeFile: write } = await import('node:fs/promises'); const { existsSync, realpathSync, writeFileSync } = await import('node:fs');
+  const real = realpathSync(await mkdtemp(join(tmpdir(), 'jarvis-autopilot-own-'))); context.after(() => rm(real, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: real, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  git('init', '-q', '-b', 'FT-own-HA'); git('config', 'user.email', 'test@example.com'); git('config', 'user.name', 'Test'); git('config', 'core.hooksPath', join(real, '.no-hooks'));
+  await mkdir(join(real, 'docs')); await mkdir(join(real, 'src'));
+  await write(join(real, 'docs/roadmap.md'), '# Roadmap\n- [ ] First item\n- [ ] Gate: Merge it (until `check-merged`)\n- [ ] Second item\n');
+  git('add', '-A'); git('commit', '-q', '-m', 'base'); const base = git('rev-parse', 'HEAD').trim();
+  // Your own note in the roadmap, not committed.
+  await write(join(real, 'docs/roadmap.md'), '# Roadmap\nMY PRIVATE DRAFT NOTES\n- [ ] First item\n- [ ] Gate: Merge it (until `check-merged`)\n- [ ] Second item\n');
+  const toReal = (path: string) => path === '/repos/hive' || path.startsWith('/repos/hive/') ? real + path.slice('/repos/hive'.length) : undefined;
+  const f = await fixture(context, {
+    git: (args, cwd) => { const at = toReal(cwd); return at ? git2(at, args).split(real).join('/repos/hive') : undefined; },
+    read: path => { const at = toReal(path); return at && existsSync(at) ? readFileSync(at, 'utf8') : undefined; },
+    write: (path, text) => { const at = toReal(path); if (!at) return false; writeFileSync(at, text); return true; },
+  });
+  function git2(cwd: string, args: string[]) { return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); }
+  const step = (file: string) => (spec: MissionSpec) => spec.id.includes('-step-') ? (execFileSync('sh', ['-c', `printf 'export const done = true;\\n' > src/${file}`], { cwd: real }), `Wrote src/${file}.\nSTEP RESULT: done`) : '';
+  f.override(step('first.ts'), step('second.ts'));
+  f.results({ 'check-merged': [false, true] });
+  await f.autopilots.define(f.spec({ roadmapFile: 'docs/roadmap.md', roadmap: undefined, branch: 'FT-own-HA', commit: true }), '/repos/hive');
+  await f.autopilots.start('hive-fe');
+  await f.until(() => f.autopilots.find('hive-fe').items[1]!.state === 'waiting' && f.ran.some(entry => entry.command === 'check-merged'), 'gate polled');
+  f.advance(6 * 60_000);
+  await f.until(() => f.autopilots.find('hive-fe').state === 'done', 'done');
+  const commits = git('log', '--format=%H', `${base}..HEAD`).trim().split('\n').filter(Boolean);
+  assert.ok(commits.length >= 2, 'both items were committed');
+  for (const sha of commits) assert.doesNotMatch(git('show', `${sha}:docs/roadmap.md`), /MY PRIVATE DRAFT NOTES/, `commit ${sha.slice(0, 7)} holds none of your roadmap edits`);
+  for (const sha of commits) assert.doesNotMatch(git('show', '--name-only', '--format=', sha), /docs\/roadmap\.md/, `commit ${sha.slice(0, 7)} leaves the roadmap file to you`);
+  assert.match(await readFile(join(real, 'docs/roadmap.md'), 'utf8'), /MY PRIVATE DRAFT NOTES\n- \[x\] First item\n- \[x\] Gate: Merge it .*\n- \[x\] Second item/, 'your note and Autopilot\'s ticks stay in the working file');
+  assert.match(git('status', '--porcelain'), /^ M docs\/roadmap\.md$/m, 'the roadmap stays uncommitted for you');
+  assert.ok(f.autopilots.find('hive-fe').log.some(entry => /changes that are not Autopilot's/.test(entry.text)), 'the log says why the tick was not committed');
+});
+
+test('a fresh start forgets a roadmap tick left waiting by a stopped run, so the new run never commits it', async context => {
+  const f = await fixture(context, { files: { 'docs/roadmap.md': '# Roadmap\n- [ ] Settings page\n- [ ] Dashboard widgets\n' } });
+  await f.autopilots.define(f.spec({ roadmapFile: 'docs/roadmap.md', roadmap: undefined, branch: 'FT-forms-HA' }), '/repos/hive');
+  await f.autopilots.start('hive-fe'); await f.autopilots.pause('hive-fe');
+  await f.autopilots.itemAction('hive-fe', f.autopilots.find('hive-fe').items[1]!.id, 'skip');
+  assert.equal(f.autopilots.find('hive-fe').roadmapPending, true, 'a tick while paused waits');
+  await f.autopilots.stop('hive-fe');
+  assert.equal(f.autopilots.find('hive-fe').roadmapPending, true, 'stopping leaves it for you');
+  await f.autopilots.start('hive-fe');
+  assert.equal(f.autopilots.find('hive-fe').roadmapPending, undefined, 'a new run starts without it');
+  assert.equal(f.autopilots.find('hive-fe').roadmapOwn, undefined);
+});
+
+test('a branch worktree outside the approved repository blocks the start instead of being used', async context => {
+  const f = await fixture(context, { git: args => args[0] === 'worktree'
+    ? 'worktree /repos/hive\nHEAD m1\nbranch refs/heads/devel\n\nworktree /elsewhere/forms\nHEAD f1\nbranch refs/heads/FT-forms-HA\n' : undefined });
+  await f.autopilots.define(f.spec({ roadmap: '- [ ] Forms finish', branch: 'FT-forms-HA' }), '/repos/hive');
+  const autopilot = f.autopilots.find('hive-fe');
+  assert.equal(autopilot.workdir, undefined, 'the outside worktree is not bound');
+  const checks = await f.autopilots.readiness(autopilot);
+  const location = checks.find(check => check.id === 'location');
+  assert.equal(location?.level, 'blocked'); assert.match(location!.detail, /outside the approved repository/);
+  await assert.rejects(f.autopilots.start('hive-fe'), /Not ready/);
+  assert.ok(!f.git.some(call => call[0] === 'checkout'), 'the main checkout is never switched');
 });

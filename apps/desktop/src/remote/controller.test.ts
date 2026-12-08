@@ -383,11 +383,11 @@ test('calendar routines, the agenda and a full mission run through Telegram with
 
 test('the session workdir: a mission runs in the branch worktree it names, and a folder outside the repository is refused before any session', async context => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'jarvis-session-workdir-'))); context.after(() => rm(root, { recursive: true, force: true }));
-  const repo = join(root, 'repo'); const worktree = join(root, 'branch'); const outside = join(root, 'outside');
+  const repo = join(root, 'repo'); const worktree = join(repo, '.tmp', 'branch'); const away = join(root, 'away'); const outside = join(root, 'outside');
   const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' });
   execFileSync('git', ['init', '-q', '-b', 'main', repo]); git('config', 'user.email', 'test@example.com'); git('config', 'user.name', 'Test');
   await writeFile(join(repo, 'README.md'), 'base\n'); git('add', '-A'); git('-c', 'core.hooksPath=.no-hooks', 'commit', '-q', '-m', 'base');
-  git('worktree', 'add', '-q', '-b', 'FT-x-HA', worktree); execFileSync('git', ['init', '-q', outside]);
+  git('worktree', 'add', '-q', '-b', 'FT-x-HA', worktree); git('worktree', 'add', '-q', '-b', 'FT-away-HA', away); execFileSync('git', ['init', '-q', outside]);
   const sessions: string[] = [];
   const f = await fixture({}, { openRepository: () => {}, routineSession: (task, path) => (sessions.push(path), {
     workspace: { chats: () => [], create: () => undefined, send: async () => {}, handle: async () => {} },
@@ -409,6 +409,10 @@ test('the session workdir: a mission runs in the branch worktree it names, and a
   await mission('outside', outside); await f.control.missions.tick();
   assert.deepEqual(sessions, [worktree], 'no session is created for a folder outside the repository');
   assert.match(f.control.missions.find('outside').decision?.text ?? '', /The worktree is not part of the approved repository/);
+
+  await mission('away', away); await f.control.missions.tick();
+  assert.deepEqual(sessions, [worktree], 'a registered worktree outside the approved folder gets no session either');
+  assert.match(f.control.missions.find('away').decision?.text ?? '', /The worktree is not part of the approved repository/);
 });
 
 /**

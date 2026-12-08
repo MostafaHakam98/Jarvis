@@ -11,7 +11,7 @@ import type { Outbox } from './outbox.js';
 import { runCommand, MAX_ACTIVE, type DecisionOption, type Evidence, type Mission, type MissionSpec, type Missions } from './missions.js';
 import { hasSection, insertItems, parseItem, parseProposals, parseRoadmap, roadmapKey, roadmapSections, sectionWarning, setMark, type RoadmapMark } from './roadmap.js';
 import { choose, observe, quotaLines, refused, succeeded, type QuotaBook } from './quota.js';
-import { baseFor, changes, excluding, parseWorktrees, pathspecFile, samePath, snapshot, type WorktreeChange, type WorktreeState } from './worktrees.js';
+import { baseFor, changes, excluding, parseWorktrees, pathspecFile, samePath, snapshot, within, type WorktreeChange, type WorktreeState } from './worktrees.js';
 import { AUTOPILOT_OPTION_LABEL, DEFAULT_ANSWER_HOURS, DEFAULT_LIMITS, PRESETS, PROTECTED_BRANCHES, RULE_KEYS, presetOf, presetRules,
   RULES, type AutopilotDraft, type AutopilotOption, type AutopilotState, type ItemState, type Limits, type Preset, type ReadinessCheck, type RoadmapPreview, type RuleAction, type RuleKey } from './autopilot-policy.js';
 
@@ -87,6 +87,12 @@ export interface Autopilot extends Omit<AutopilotSpec, 'roadmap'> {
   criteria?: { text: string; mark: RoadmapMark }[];
   /** A roadmap tick made outside an item's own commit is still uncommitted: the next item commit in the working folder, or the end of the run, takes it. */
   roadmapPending?: boolean;
+  /**
+   * Fingerprint of the roadmap file text whose difference from HEAD is Autopilot's own ticks and additions. A roadmap tick
+   * is committed on its own, or folded into an item commit, only while the file still matches it: your own edits to the
+   * file, made before or after a tick, are never committed.
+   */
+  roadmapOwn?: string;
 }
 export interface AutopilotHost {
   state: JsonFile<DesktopState>; pairing(): Pairing | undefined; available(): boolean; outbox: Outbox; missions: Missions;
@@ -130,6 +136,8 @@ export function parseNotes(text: string): string[] {
   return [...text.matchAll(/^\s*NOTE\+\s*(.+)$/gim)].map(match => match[1]!.trim()).filter(Boolean);
 }
 const clip = (text: string, max: number) => text.length > max ? `${text.slice(0, max - 1)}…` : text;
+/** A short fingerprint of a file's text, to tell whether it is still exactly as Autopilot left it. */
+const fingerprint = (text: string) => createHash('sha256').update(text).digest('hex');
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
 /** Where startInWorktree() puts an Autopilot's branch worktree, relative to the repository (under the ignored .tmp/). */
 const worktreeFolder = (name: string) => `.tmp/autopilot-${name}`;
@@ -181,6 +189,8 @@ export function normalizeSpec(input: AutopilotSpec): AutopilotSpec {
 }
 
 export class Autopilots {
+  /** Why the working folder could not be bound at define or start (the worktrees could not be listed, or the branch worktree is outside the repository). */
+  private readonly bindProblem = new Map<string, string>();
   private ticking = false;
   private timer: ReturnType<typeof setInterval> | undefined;
   private work: { id: string; abort: AbortController } | undefined;
@@ -225,6 +235,8 @@ export class Autopilots {
     if (!autopilot.branch) return {};
     try {
       const path = parseWorktrees(await this.git(['worktree', 'list', '--porcelain'], autopilot.repositoryPath)).find(item => item.branch === autopilot.branch && !samePath(item.path, autopilot.repositoryPath))?.path;
+      // Unattended agents work only inside the folder you approved, so a branch worktree elsewhere is not used.
+      if (path && !within(autopilot.repositoryPath, path)) return { failed: `${autopilot.branch} is checked out in ${path}, outside the approved repository ${autopilot.repositoryPath}` };
       return path ? { path } : {};
     } catch (error) { return { failed: error instanceof Error ? error.message : String(error) }; }
   }
@@ -244,6 +256,8 @@ export class Autopilots {
     const wanted = autopilot.commit && !!autopilot.branch;
     const found = wanted ? await this.branchWorktree(autopilot) : {};
     if (mode === 'bind') {
+      if (found.failed) { this.bindProblem.set(autopilot.id, `Cannot tell where ${autopilot.branch} is checked out: ${clip(found.failed, 200)}`); return false; }
+      this.bindProblem.delete(autopilot.id);
       if (found.path) {
         // Never switch the main checkout to a branch another worktree holds: work and commit there and leave the main checkout alone.
         if (autopilot.workdir !== found.path) this.note(autopilot, `${autopilot.branch} is checked out in ${relative(autopilot.repositoryPath, found.path) || found.path}; Autopilot commits there and leaves the main checkout alone.`);
@@ -292,7 +306,7 @@ export class Autopilots {
     if (!spec.roadmapFile && !items.some(item => item.state === 'todo')) throw new Error('Add at least one unchecked roadmap item ("- [ ] ..."), or point to a roadmap file.');
     const now = this.now();
     const { roadmap: _roadmap, ...rest } = spec;
-    const autopilot: Autopilot = existing ? Object.assign(existing, rest, { items, updatedAt: now, ...(existing.roadmapFile !== spec.roadmapFile || existing.roadmapSection !== spec.roadmapSection ? { roadmapStamp: undefined } : {}) }) : {
+    const autopilot: Autopilot = existing ? Object.assign(existing, rest, { items, updatedAt: now, ...(existing.roadmapFile !== spec.roadmapFile || existing.roadmapSection !== spec.roadmapSection ? { roadmapStamp: undefined, roadmapPending: undefined, roadmapOwn: undefined } : {}) }) : {
       ...rest, id: randomUUID(), repositoryPath, owner: { userId: me.userId, chatId: me.chatId }, state: 'draft', items, decisions: [], escalated: [],
       seq: 0, endpointRounds: 0, usedMs: 0, createdAt: now, updatedAt: now, changes: 0, log: [] };
     if (!existing) {
@@ -359,11 +373,24 @@ export class Autopilots {
     if (!autopilot.roadmapFile) return;
     const path = this.roadmapPath(autopilot);
     let text = await this.read(path);
+    // The difference from HEAD stays Autopilot's own only when the file was clean, or exactly as Autopilot last left it.
+    const own = autopilot.commit && ((!!autopilot.roadmapOwn && fingerprint(text) === autopilot.roadmapOwn) || await this.cleanRoadmap(autopilot));
     const scope = { section: autopilot.roadmapSection };
     if (change.key && change.mark) text = setMark(text, change.key, change.mark, scope);
     if (change.add?.length) text = insertItems(text, change.add, change.after, scope);
     await this.write(path, text);
+    if (own) autopilot.roadmapOwn = fingerprint(text); else delete autopilot.roadmapOwn;
     autopilot.roadmapStamp = createHash('sha256').update(`${autopilot.roadmapSection ?? ''}\n${text}`).digest('hex');
+  }
+  /** Whether the roadmap file in the working folder has no changes from HEAD, before Autopilot writes to it. */
+  private async cleanRoadmap(autopilot: Autopilot): Promise<boolean> {
+    const where = this.dir(autopilot); const file = this.roadmapIn(autopilot, where); if (!file) return false;
+    try { return !(await this.git(['diff', '--name-only', 'HEAD', '--', `:(literal)${file}`], where)).split(/[\0\n]/).map(line => line.trim()).includes(file); } catch { return false; }
+  }
+  /** Whether the roadmap file in the working folder still differs from HEAD only by Autopilot's own changes. */
+  private async ownRoadmap(autopilot: Autopilot): Promise<boolean> {
+    if (!autopilot.roadmapOwn) return false;
+    try { return fingerprint(await this.read(this.roadmapPath(autopilot))) === autopilot.roadmapOwn; } catch { return false; }
   }
   /** The roadmap file as a Git path relative to a checkout, or undefined when it does not resolve inside it. */
   private roadmapIn(autopilot: Autopilot, base: string): string | undefined {
@@ -401,7 +428,12 @@ export class Autopilots {
         : PROTECTED_BRANCHES.test(branch) ? `${place} is on ${branch}, which Autopilot never commits to`
           : autopilot.branch && branch !== autopilot.branch ? `${place} is on ${branch}, not ${autopilot.branch}` : undefined;
       if (refused) { autopilot.roadmapPending = true; this.note(autopilot, `Roadmap tick not committed: ${refused}, so it stays uncommitted for you.`, 'warn'); return true; }
-      if (!(await this.git(['diff', '--name-only', 'HEAD', '--', `:(literal)${file}`], where)).trim()) { delete autopilot.roadmapPending; return true; }
+      if (!(await this.git(['diff', '--name-only', 'HEAD', '--', `:(literal)${file}`], where)).trim()) { delete autopilot.roadmapPending; delete autopilot.roadmapOwn; return true; }
+      if (!await this.ownRoadmap(autopilot)) {
+        delete autopilot.roadmapPending;
+        this.note(autopilot, `Roadmap tick not committed: ${file} in ${place} also has changes that are not Autopilot's, so the file stays uncommitted for you.`, 'warn');
+        return true;
+      }
       const temp = await mkdtemp(join(tmpdir(), 'jarvis-autopilot-'));
       try {
         const list = join(temp, 'paths'); await writeFile(list, pathspecFile([file]));
@@ -410,7 +442,7 @@ export class Autopilots {
         await this.git(['commit', '-q', '-m', `${clip(`Roadmap: ${why}`, 70)}\n\nAutopilot ${autopilot.name}: roadmap tick`, ...only], where);
       } finally { await rm(temp, { recursive: true, force: true }).catch(() => {}); }
       const sha = (await this.git(['rev-parse', '--short', 'HEAD'], where)).trim();
-      delete autopilot.roadmapPending;
+      delete autopilot.roadmapPending; delete autopilot.roadmapOwn;
       this.note(autopilot, `Committed ${sha} (roadmap tick) on ${branch}${samePath(where, autopilot.repositoryPath) ? '' : ` in ${place}`}: ${clip(why, 120)}`);
       return true;
     } catch (error) {
@@ -434,7 +466,8 @@ export class Autopilots {
     // The roadmap and the commits both live where the branch is checked out.
     // A running or paused Autopilot keeps the folder it started in: a lost worktree pauses it rather than moving it.
     const located = path ? await this.locate(autopilot, this.live(autopilot) ? 'verify' : 'bind') : false;
-    if (path && !located) add('location', 'Working folder', 'warning', autopilot.hold ?? 'The working folder changed since the start.');
+    const unbound = this.bindProblem.get(autopilot.id);
+    if (path && !located) add('location', 'Working folder', unbound && !this.live(autopilot) ? 'blocked' : 'warning', unbound ?? autopilot.hold ?? 'The working folder changed since the start.');
     if (autopilot.roadmapFile && located) {
       try { await this.syncRoadmap(autopilot); } catch (error) { add('roadmap', 'Roadmap', 'blocked', `Cannot read ${autopilot.roadmapFile}: ${error instanceof Error ? error.message : String(error)}`); }
       // A section name that matches several headings only warns: the run uses the first exact match.
@@ -455,7 +488,7 @@ export class Autopilots {
       const elsewhere = autopilot.workdir;
       const where = elsewhere ?? path;
       let dirty: string | undefined; let branch: string | undefined;
-      try { dirty = (await this.git(['status', '--porcelain'], where)).trim(); branch = (await this.git(['rev-parse', '--abbrev-ref', 'HEAD'], where)).trim(); }
+      try { dirty = (await this.git(['status', '--porcelain'], where)).replace(/\s+$/, ''); branch = (await this.git(['rev-parse', '--abbrev-ref', 'HEAD'], where)).trim(); }
       catch { if (autopilot.commit) add('git', 'Git', 'blocked', 'Per-item commits need a Git repository.'); }
       if (dirty !== undefined) {
         const own = autopilot.roadmapFile ? dirty.split('\n').filter(line => line.trim() && !line.slice(3).trim().endsWith(autopilot.roadmapFile!)) : dirty.split('\n').filter(Boolean);
@@ -503,7 +536,7 @@ export class Autopilots {
     const blocked = checks.filter(check => check.level === 'blocked');
     if (blocked.length) { await this.save(); throw new Error(`Not ready: ${blocked.map(check => `${check.label}: ${check.detail}`).join(' ')}`); }
     // An item in flight stays in the folder it started in; otherwise the start binds to where the branch is now.
-    if (!await this.locate(autopilot, this.inFlight(autopilot) ? 'verify' : 'bind')) { await this.save(); throw new Error(`Not ready: ${autopilot.hold}`); }
+    if (!await this.locate(autopilot, this.inFlight(autopilot) ? 'verify' : 'bind')) { await this.save(); throw new Error(`Not ready: ${this.bindProblem.get(autopilot.id) ?? autopilot.hold}`); }
     if (autopilot.commit && autopilot.branch && !autopilot.workdir) {
       const current = (await this.git(['rev-parse', '--abbrev-ref', 'HEAD'], autopilot.repositoryPath)).trim();
       if (current !== autopilot.branch) {
@@ -521,6 +554,8 @@ export class Autopilots {
     const now = this.now();
     if (autopilot.state === 'done' || autopilot.state === 'stopped' || autopilot.state === 'draft') {
       autopilot.startedAt = now; autopilot.usedMs = 0; autopilot.endpointRounds = 0; delete autopilot.verdict; delete autopilot.finishedAt; delete autopilot.endpointEvidence;
+      // A tick left uncommitted by an earlier run stays yours: a new run never commits it.
+      delete autopilot.roadmapPending; delete autopilot.roadmapOwn;
       for (const item of autopilot.items) if (item.state === 'failed') { item.state = 'todo'; item.passes = 0; item.retries = 0; delete item.blocked; }
     }
     autopilot.deadlineAt = now + autopilot.limits.hours * HOUR;
@@ -1200,7 +1235,12 @@ export class Autopilots {
       // out of it (and staged), and a pathspec file has no command-line length limit.
       // A roadmap tick made outside an item and not committed yet joins this commit when it lands in the working folder,
       // even though the snapshot listed the roadmap file as changed before the item.
-      const roadmap = autopilot.roadmapPending && samePath(target.path, this.dir(autopilot)) ? this.roadmapIn(autopilot, target.path) : undefined;
+      const pendingHere = autopilot.roadmapPending && samePath(target.path, this.dir(autopilot));
+      const roadmap = pendingHere && await this.ownRoadmap(autopilot) ? this.roadmapIn(autopilot, target.path) : undefined;
+      if (pendingHere && !roadmap) {
+        delete autopilot.roadmapPending;
+        this.note(autopilot, `Roadmap tick not committed with the item: the roadmap file also has changes that are not Autopilot's, so it stays uncommitted for you.`, 'warn');
+      }
       const paths = roadmap && !target.added.includes(roadmap) ? [...target.added, roadmap] : target.added;
       const mine = new Set(paths);
       const dir = await mkdtemp(join(tmpdir(), 'jarvis-autopilot-'));

@@ -16,7 +16,7 @@ import type { JsonFile } from '../store.js';
 import type { TurnEvent } from '../turns.js';
 import { chunks, RemoteBridge, type AuditEvent, type Pairing, type RemoteStore, type RemoteWorkspace } from './bridge.js';
 import { RemoteRepositories } from './repositories.js';
-import { parseWorktrees, samePath } from './worktrees.js';
+import { parseWorktrees, samePath, within } from './worktrees.js';
 import { duration, interval, Routines, type CatchUp, type Notify, type Routine, type RoutineMode, type SessionTask } from './routines.js';
 import { Missions, OPTION_LABEL, type DecisionOption, type Mission } from './missions.js';
 import { DeliveryError, Outbox, type Owner } from './outbox.js';
@@ -63,6 +63,8 @@ async function worktreeOf(root: string, workdir: string | undefined, signal: Abo
     { cwd: root, env: { ...env, GIT_TERMINAL_PROMPT: '0' }, signal, timeout: 30_000, maxBuffer: 1024 * 1024 },
     (error, stdout) => error ? fail(error) : done(String(stdout)))).catch(() => { signal.throwIfAborted(); throw refused; });
   if (!parseWorktrees(listing).some(item => samePath(item.path, workdir))) throw refused;
+  // Unattended agents work only inside the folder you approved: a registered worktree elsewhere is refused too.
+  if (!within(root, workdir)) throw refused;
   return workdir;
 }
 
