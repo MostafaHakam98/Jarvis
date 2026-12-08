@@ -550,6 +550,31 @@ test('branch worktree: an item you skip is committed alone in the worktree, and 
   r.mainUntouched();
 });
 
+test('branch worktree: a skip after the worktree left the Autopilot branch pauses, stays pending and commits nothing', async context => {
+  const r = await worktreeRoadmap(context, '# Roadmap\n- [ ] Forms finish\n- [ ] Forms polish\n- [ ] Forms extra\n', { rules: { ...presetRules('hands-off'), item: 'stop' } });
+  r.f.override(r.step('Finished Forms.'), r.step('Added the extra.'));
+  await r.f.autopilots.start('hive-fe');
+  await r.f.until(() => r.f.autopilots.decisions().some(entry => entry.decision.kind === 'item'), 'item question');
+  assert.equal(r.f.autopilots.find('hive-fe').state, 'running', 'the run is live, so the skip would be committed at once');
+  // The worktree switches to another branch, so no worktree holds FT-forms-HA any more.
+  r.w.tree[r.forms]!.branch = 'FT-other-HA';
+  const calls = r.w.calls.length;
+  await r.f.autopilots.itemAction('hive-fe', r.f.autopilots.find('hive-fe').items[1]!.id, 'skip');
+  const after = r.w.calls.slice(calls);
+  assert.ok(!after.some(call => /^(forms|main): (add|commit)\b/.test(call)), 'nothing is staged or committed in either checkout after the switch');
+  assert.deepEqual(r.w.commits().map(commit => commit.title), ['Forms finish'], 'only the first item\'s commit exists');
+  const autopilot = r.f.autopilots.find('hive-fe');
+  assert.equal(autopilot.roadmapPending, true, 'the tick stays pending');
+  assert.equal(autopilot.state, 'paused');
+  assert.match(autopilot.hold ?? '', /no longer checked out/);
+  assert.match(autopilot.hold ?? '', /\.wt\/forms/, 'the hold names the bound worktree');
+  // The pause is found when committing, after the mark was written: the skip lands in the bound worktree's file (never
+  // the main checkout's) and stays uncommitted there for you.
+  assert.equal(r.file(), '# Roadmap\n- [x] Forms finish\n- [-] Forms polish\n- [ ] Forms extra\n', 'the skip is written in the bound worktree');
+  assert.ok(!autopilot.log.some(entry => entry.text.startsWith('Roadmap tick not committed')), 'the branch check is never reached; the worktree check pauses first');
+  r.mainUntouched();
+});
+
 test('roadmap tick while paused: a skip waits for resume and goes into the next item commit', async context => {
   const r = await worktreeRoadmap(context, '# Roadmap\n- [ ] Forms finish\n- [ ] Forms polish\n- [ ] Forms extra\n', { rules: { ...presetRules('hands-off'), item: 'stop' } });
   r.f.override(r.step('Finished Forms.'), r.step('Added the extra.'));
