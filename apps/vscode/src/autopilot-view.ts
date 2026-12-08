@@ -129,14 +129,14 @@ export class AutopilotView {
     }
     if (!this.form && message.checks) {
       const card = this.cards.get(message.checks.name);
-      if (card) card.checks.replaceChildren(...message.checks.items.filter(check => check.level !== 'ok' || message.problem).map(check => this.checkItem(check)));
+      if (card) card.checks.replaceChildren(...message.checks.items.filter(check => check.level !== 'ok' || message.problem).map(check => this.checkItem(check, message.checks!.name)));
     }
     if (this.form) {
       if (message.draft) this.applyDraft(message.draft);
       if (message.checks) this.paintChecks(message.checks.items);
       if (message.problem && action) this.form.problem.textContent = message.problem;
       // A save or a start that went through closes the editor; a refusal keeps every field as typed.
-      if (!message.problem && (action === 'save' || (action === 'start' && message.checks))) this.closeEditor();
+      if (!message.problem && (action === 'save' || ((action === 'start' || action === 'startWorktree') && message.checks))) this.closeEditor();
       this.paintForm();
     }
     this.paint();
@@ -148,6 +148,7 @@ export class AutopilotView {
   }
   private paintBusy() {
     for (const card of this.cards.values()) for (const control of [card.start, card.pause, card.stop, card.edit, card.remove]) control.disabled = !!this.pending;
+    this.paintCheckActions();
     if (this.form) this.paintForm();
     if (this.starter) this.paintStart();
   }
@@ -176,6 +177,7 @@ export class AutopilotView {
     this.list.hidden = !!this.form || !!this.starter;
     this.queue.hidden = this.queue.hidden || !!this.form || !!this.starter;
     this.ready.hidden = this.ready.hidden || !!this.form || !!this.starter;
+    this.paintCheckActions();
   }
   /** What a real unattended run needs, with the fix one click away where Jarvis can make it. */
   private paintReady(snapshot: AutopilotSnapshot) {
@@ -204,7 +206,18 @@ export class AutopilotView {
     }
     this.ready.replaceChildren(details);
   }
-  private checkItem(check: ReadinessCheck) { const item = node('li', '', 'apCheckItem'); item.dataset.level = check.level; item.append(node('strong', check.label), node('span', check.detail)); return item; }
+  /** One readiness check; a check with a one-click way past it (a branch worktree for a dirty main checkout) gets its button when the Autopilot is named. */
+  private checkItem(check: ReadinessCheck, name?: string) {
+    const item = node('li', '', 'apCheckItem'); item.dataset.level = check.level; item.append(node('strong', check.label), node('span', check.detail));
+    if (check.action?.kind === 'worktree' && name) {
+      const row = node('div', '', 'apCheckFix'); const path = node('code', check.action.path, 'apCheckPath'); path.title = `Created inside the repository at ${check.action.path}`;
+      const act = button(check.action.label, 'secondary apCheckAction', () => { if (!this.pending) this.send({ action: 'startWorktree', name }); }); act.disabled = !!this.pending;
+      row.append(act, path); item.append(row);
+    }
+    return item;
+  }
+  /** Check buttons live in lists repainted only when checks arrive, so their busy state follows each request here. */
+  private paintCheckActions() { for (const act of this.body.querySelectorAll<HTMLButtonElement>('.apCheckAction')) act.disabled = !!this.pending; }
   private paintQueue(autopilots: Autopilot[]) {
     const items = autopilots.flatMap(autopilot => autopilot.decisions.map(decision => ({ autopilot, decision }))).sort((a, b) => a.decision.createdAt - b.decision.createdAt);
     this.queue.hidden = !items.length;
@@ -260,10 +273,10 @@ export class AutopilotView {
     const state = autopilot.state === 'running' && waiting ? { label: 'Waiting for you', tone: 'amber' } : autopilot.state === 'done' && autopilot.verdict !== 'reached' ? { label: autopilot.verdict === 'partial' ? 'Done, partly' : 'Done, not reached', tone: 'amber' } : STATE[autopilot.state];
     card.root.dataset.state = autopilot.state; card.state.textContent = state.label; card.state.className = `apState tone-${state.tone}`;
     const { done, total, failed } = autopilot.progress;
-    card.meta.textContent = [autopilot.repository, `${done}/${total} done${failed ? `, ${failed} set aside` : ''}`, title(autopilot.agent) + (autopilot.fallbacks.length ? ` → ${autopilot.fallbacks.map(title).join(', ')}` : ''),
+    card.meta.textContent = [autopilot.repository + (autopilot.workdir ? ` in ${autopilot.workdir}` : ''), `${done}/${total} done${failed ? `, ${failed} set aside` : ''}`, title(autopilot.agent) + (autopilot.fallbacks.length ? ` → ${autopilot.fallbacks.map(title).join(', ')}` : ''),
       autopilot.reviewer ? `reviewed by ${title(autopilot.reviewer)}` : '', autopilot.usedMinutes ? `${span(autopilot.usedMinutes * 60_000)} of work` : '',
       autopilot.state === 'running' && autopilot.deadlineAt ? `until ${clock(autopilot.deadlineAt)}` : autopilot.finishedAt ? `finished ${clock(autopilot.finishedAt)}` : ''].filter(Boolean).join(' · ');
-    card.meta.title = autopilot.endpoint;
+    card.meta.title = autopilot.workdir ? `Working folder: ${autopilot.repository}/${autopilot.workdir}\n${autopilot.endpoint}` : autopilot.endpoint;
     this.section(card, 'strip', autopilot.items.map(item => [item.state, item.kind, item.text]), () => {
       card.strip.replaceChildren(...autopilot.items.map(item => { const cell = node('span', '', 'apCell'); cell.dataset.state = item.state; cell.dataset.kind = item.kind; cell.title = `${ITEM[item.state].label}: ${item.text}`; return cell; }));
       card.strip.setAttribute('aria-label', `${done} of ${total} roadmap items done`);
@@ -578,7 +591,7 @@ export class AutopilotView {
   }
   private paintChecks(checks: ReadinessCheck[]) {
     const form = this.form; if (!form) return;
-    form.checks.replaceChildren(...checks.map(check => this.checkItem(check)));
+    form.checks.replaceChildren(...checks.map(check => this.checkItem(check, form.name.value)));
   }
   /** The form as text, so a second suggestion keeps what you wrote and uses your answers. */
   private describe(form: Form): string {

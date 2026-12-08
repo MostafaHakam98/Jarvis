@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { stat } from 'node:fs/promises';
-import { basename, isAbsolute } from 'node:path';
+import { basename, isAbsolute, relative } from 'node:path';
 import { AwayMode, awaySummary, type AwayCheck } from '../../../vscode/src/away.js';
 import { appendFile } from 'node:fs/promises';
 import { createHash, randomBytes } from 'node:crypto';
@@ -840,7 +840,7 @@ export class RemoteControl {
         ...(autopilot.criteria?.length ? { criteria: autopilot.criteria } : {}), roadmap, playbook: autopilot.playbook, agent: autopilot.agent, fallbacks: autopilot.fallbacks,
         ...(autopilot.reviewer ? { reviewer: autopilot.reviewer } : {}), mode: autopilot.mode, rules: autopilot.rules, preset: presetOf(autopilot.rules), answerWithinHours: autopilot.answerWithinHours,
         whileWaiting: autopilot.whileWaiting, digestHours: autopilot.digestHours, destinations: autopilot.destinations, commit: autopilot.commit, ...(autopilot.branch ? { branch: autopilot.branch } : {}), ...(autopilot.pushBranches ? { pushBranches: true } : {}),
-        ...(autopilot.afterItem ? { afterItem: autopilot.afterItem } : {}), limits: autopilot.limits, state: autopilot.state, ...(autopilot.hold ? { hold: autopilot.hold } : {}), ...(autopilot.verdict ? { verdict: autopilot.verdict } : {}),
+        ...(autopilot.afterItem ? { afterItem: autopilot.afterItem } : {}), ...(autopilot.workdir ? { workdir: relative(autopilot.repositoryPath, autopilot.workdir) || autopilot.workdir } : {}), limits: autopilot.limits, state: autopilot.state, ...(autopilot.hold ? { hold: autopilot.hold } : {}), ...(autopilot.verdict ? { verdict: autopilot.verdict } : {}),
         items: autopilot.items.map(item => {
           const mission = item.mission ? missions.find(entry => entry.id === item.mission) : undefined;
           return { id: item.id, text: item.text, kind: item.kind, state: item.state, source: item.source, ...(item.until ? { until: item.until } : {}), ...(item.note ? { note: item.note } : {}),
@@ -876,6 +876,10 @@ export class RemoteControl {
       detail: this.phone.answeredAt ? `Your phone answered a test question at ${new Date(this.phone.answeredAt).toLocaleTimeString()}.` : 'Send a test question to your phone from the Autopilot pane and answer it, so you know questions reach you.' });
     return checks;
   }
+  /** The Autopilot's working folder as you would type it: relative to the repository, or the main checkout. */
+  private workdirLabel(autopilot: Autopilot): string {
+    return autopilot.workdir ? relative(autopilot.repositoryPath, autopilot.workdir) || autopilot.workdir : 'the main checkout';
+  }
   /** The Autopilot view and /autopilot use the same store, owner, ceilings and checks. */
   async autopilotAction(request: Omit<AutopilotRequest, 'type'>): Promise<AutopilotHostMessage> {
     const reply = (extra: Partial<AutopilotHostMessage> = {}): AutopilotHostMessage => ({ type: 'autopilot', snapshot: this.autopilotSnapshot(), done: request.action, ...extra });
@@ -895,6 +899,14 @@ export class RemoteControl {
         const name = need(request.name ?? request.spec?.name, 'an Autopilot');
         try { const { checks } = await this.autopilots.start(name); return reply({ notice: `${name} started. Jarvis reports on your channel.`, checks: { name, items: checks } }); }
         catch (error) { return reply({ problem: error instanceof Error ? error.message : String(error), checks: { name, items: await this.autopilots.readiness(this.autopilots.find(name)) } }); }
+      }
+      case 'startWorktree': {
+        // The 'worktree' readiness check's action: a new worktree on the Autopilot's branch; the dirty main checkout is left alone.
+        const name = need(request.name, 'an Autopilot');
+        try {
+          const { autopilot, checks } = await this.autopilots.startInWorktree(name);
+          return reply({ notice: `${name} started in the worktree ${this.workdirLabel(autopilot)}. Your main checkout is untouched. Jarvis reports on your channel.`, checks: { name, items: checks } });
+        } catch (error) { return reply({ problem: error instanceof Error ? error.message : String(error), checks: { name, items: await this.autopilots.readiness(this.autopilots.find(name)) } }); }
       }
       case 'pause': await this.autopilots.pause(need(request.name, 'an Autopilot')); return reply();
       case 'resume': await this.autopilots.resume(need(request.name, 'an Autopilot')); return reply();
@@ -934,6 +946,7 @@ export class RemoteControl {
       'Let Jarvis suggest it: /autopilot draft <repository> -- <what you want done>. It is saved as a draft for you to review.',
       'Or write it: /autopilot new <name> <repository> -- <endpoint>, then one roadmap item per line ("- [ ] item", "- [ ] Gate: merge on GitLab"). It uses the Balanced rules, commits nothing, and asks before starting.',
       '/autopilot list | show <name> | start <name> | pause <name> | resume <name> | stop <name>',
+      '/autopilot worktree <name> starts it in a new worktree on its branch under .tmp/ when your main checkout has uncommitted changes; those changes are left alone.',
       '/decisions shows what is waiting for you; /decide <id> <option> answers.',
       'Rules, gates, reviews, quota fallbacks, commits and the roadmap file are set in the Autopilot view on the desktop or in VS Code.'].join('\n');
     if (action === 'draft') {
@@ -964,9 +977,21 @@ export class RemoteControl {
     const autopilot = this.autopilots.find(target);
     if (action === 'show') return this.autopilots.summary(autopilot, 'digest');
     if (action === 'start') {
-      const { checks } = await this.autopilots.start(autopilot.name);
+      let checks: import('./autopilot-policy.js').ReadinessCheck[];
+      try { ({ checks } = await this.autopilots.start(autopilot.name)); }
+      catch (error) {
+        // A dirty main checkout on another branch: point at the worktree way out instead of only refusing.
+        const blocked = await this.autopilots.readiness(autopilot).catch(() => []);
+        if (!blocked.some(check => check.id === 'worktree' && check.level === 'blocked')) throw error;
+        throw new Error(`${error instanceof Error ? error.message : String(error)}\nOr start it in a new worktree on its branch, leaving your changes alone: /autopilot worktree ${autopilot.name}`);
+      }
       const warnings = checks.filter(check => check.level === 'warning');
       return [`${autopilot.name} started.`, ...warnings.map(check => `Note: ${check.label}: ${check.detail}`)].join('\n');
+    }
+    if (action === 'worktree') {
+      const { autopilot: started, checks } = await this.autopilots.startInWorktree(autopilot.name);
+      const warnings = checks.filter(check => check.level === 'warning');
+      return [`${started.name} started in the worktree ${this.workdirLabel(started)}. Your main checkout and its changes are untouched.`, ...warnings.map(check => `Note: ${check.label}: ${check.detail}`)].join('\n');
     }
     if (action === 'pause') { await this.autopilots.pause(autopilot.name); return `${autopilot.name}: paused. The current step finishes; nothing new starts.`; }
     if (action === 'resume') { await this.autopilots.resume(autopilot.name); return `${autopilot.name}: resumed.`; }

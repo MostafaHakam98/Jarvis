@@ -978,3 +978,90 @@ test('when the unfinished-mission limit is full, the next item waits instead of 
   await f.until(() => f.autopilots.find('hive-fe').state === 'done', 'done');
   assert.deepEqual(items(f.autopilots.find('hive-fe')), ['Settings page:done', 'Dashboard widgets:done']);
 });
+
+/**
+ * A dirty main checkout (/repos/hive on feature/hive with your change to notes.txt) and, once `worktree add` ran, a worktree
+ * on the Autopilot's branch at .tmp/autopilot-hive-fe. `calls` records every Git call with its folder.
+ */
+function dirtyMain(options: { branchExists?: boolean; ignored?: boolean; mainBranch?: string } = {}) {
+  const main = '/repos/hive'; const target = '/repos/hive/.tmp/autopilot-hive-fe';
+  const calls: { args: string[]; cwd: string }[] = [];
+  let added: string | undefined;
+  const hook: GitHook = (args, cwd) => {
+    calls.push({ args, cwd });
+    if (args[0] === 'worktree' && args[1] === 'list') return `worktree ${main}\nHEAD m1\nbranch refs/heads/${options.mainBranch ?? 'feature/hive'}\n\n`
+      + (added ? `worktree ${added}\nHEAD abc1234\nbranch refs/heads/FT-x-HA\n\n` : '');
+    if (args[0] === 'worktree' && args[1] === 'add') { added = args.includes('-b') ? args[4] : args[2]; return ''; }
+    if (args[0] === 'check-ignore') { if (options.ignored === false) throw new Error('exit 1'); return ''; }
+    if (args[0] === 'rev-parse' && args.includes('refs/heads/FT-x-HA')) { if (options.branchExists) return 'abc1234\n'; throw new Error('missing'); }
+    if (cwd === main) {
+      if (args[0] === 'status') return ' M notes.txt\n';
+      if (args[0] === 'rev-parse' && args.includes('--abbrev-ref')) return `${options.mainBranch ?? 'feature/hive'}\n`;
+      if (args[0] === 'rev-parse') return 'm1\n';
+      if (args[0] === 'diff') return '';
+    }
+    if (cwd === target && args[0] === 'rev-parse' && args.includes('--abbrev-ref')) return 'FT-x-HA\n';
+    return undefined;
+  };
+  /** Calls that would change the main checkout: Autopilot must never make one. */
+  const touched = () => calls.filter(call => call.cwd === main && ['checkout', 'switch', 'stash', 'reset', 'add', 'commit', 'restore', 'clean'].includes(call.args[0]!));
+  return { hook, calls, target, touched };
+}
+
+test('dirty main checkout: readiness offers a branch worktree, and start() refuses without touching it', async context => {
+  const d = dirtyMain();
+  const f = await fixture(context, { git: d.hook });
+  await f.autopilots.define(f.spec({ branch: 'FT-x-HA' }), '/repos/hive');
+  const checks = await f.autopilots.readiness(f.autopilots.find('hive-fe'));
+  const check = checks.find(item => item.id === 'worktree')!;
+  assert.equal(check.level, 'blocked');
+  assert.deepEqual(check.action, { kind: 'worktree', path: '.tmp/autopilot-hive-fe', label: 'Start in a new worktree' });
+  assert.match(check.detail, /1 uncommitted change\(s\) in the main checkout, which is on feature\/hive, not FT-x-HA\. Autopilot never switches, stashes, resets or commits them/);
+  assert.equal(checks.find(item => item.id === 'git')!.level, 'warning', 'the existing working-tree warning stays');
+  await assert.rejects(f.autopilots.start('hive-fe'), /Not ready: .*Working folder: 1 uncommitted change/);
+  assert.deepEqual(d.touched(), [], 'no checkout, stash, reset, add or commit in the main checkout');
+  assert.equal(f.autopilots.find('hive-fe').state, 'draft');
+});
+
+for (const exists of [false, true]) {
+  test(`dirty main checkout: startInWorktree() adds a worktree on ${exists ? 'the existing' : 'a new'} branch under .tmp/ and runs there`, async context => {
+    const d = dirtyMain({ branchExists: exists });
+    const f = await fixture(context, { git: d.hook });
+    await f.autopilots.define(f.spec({ roadmap: '- [ ] Settings page', branch: 'FT-x-HA' }), '/repos/hive');
+    await f.autopilots.startInWorktree('hive-fe');
+    const adds = d.calls.filter(call => call.args[0] === 'worktree' && call.args[1] === 'add');
+    assert.deepEqual(adds.map(call => call.args), [exists ? ['worktree', 'add', d.target, 'FT-x-HA'] : ['worktree', 'add', '-b', 'FT-x-HA', d.target, 'HEAD']]);
+    assert.equal(adds[0]!.cwd, '/repos/hive');
+    const autopilot = f.autopilots.find('hive-fe');
+    assert.equal(autopilot.workdir, d.target, 'the run is bound to the new worktree');
+    assert.equal(autopilot.state, 'running');
+    assert.ok(autopilot.log.some(entry => /Created the worktree \.tmp\/autopilot-hive-fe on FT-x-HA; the main checkout and its uncommitted changes are left alone/.test(entry.text)));
+    await f.until(() => f.autopilots.find('hive-fe').state === 'done', 'done');
+    const steps = f.specs.filter(spec => spec.id.includes('-step-'));
+    assert.ok(steps.length > 0);
+    for (const step of steps) assert.equal(step.workdir, d.target, 'mission steps run in the new worktree');
+    const commits = d.calls.filter(call => call.args[0] === 'commit');
+    assert.ok(commits.length > 0 && commits.every(call => call.cwd === d.target), 'the item is committed in the new worktree');
+    assert.deepEqual(d.touched(), [], 'no checkout, stash, reset, add or commit in the main checkout');
+  });
+}
+
+test('dirty main checkout: startInWorktree() refuses when .tmp/ is not ignored, and adds no worktree', async context => {
+  const d = dirtyMain({ ignored: false });
+  const f = await fixture(context, { git: d.hook });
+  await f.autopilots.define(f.spec({ branch: 'FT-x-HA' }), '/repos/hive');
+  await assert.rejects(f.autopilots.startInWorktree('hive-fe'), /Add \.tmp\/ to \.gitignore first/);
+  assert.ok(!d.calls.some(call => call.args[0] === 'worktree' && call.args[1] === 'add'), 'git worktree add never ran');
+  assert.equal(f.autopilots.find('hive-fe').state, 'draft');
+  assert.deepEqual(d.touched(), []);
+});
+
+test('dirty main checkout already on the branch: no worktree check, and startInWorktree() is not needed', async context => {
+  const d = dirtyMain({ mainBranch: 'FT-x-HA' });
+  const f = await fixture(context, { git: d.hook });
+  await f.autopilots.define(f.spec({ branch: 'FT-x-HA' }), '/repos/hive');
+  const checks = await f.autopilots.readiness(f.autopilots.find('hive-fe'));
+  assert.ok(!checks.some(check => check.id === 'worktree'), 'no worktree check when nothing needs switching');
+  await assert.rejects(f.autopilots.startInWorktree('hive-fe'), /Not needed/);
+  assert.ok(!d.calls.some(call => call.args[0] === 'worktree' && call.args[1] === 'add'));
+});

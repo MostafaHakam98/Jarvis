@@ -22,7 +22,8 @@ import { AUTOPILOT_OPTION_LABEL, DEFAULT_ANSWER_HOURS, DEFAULT_LIMITS, PRESETS, 
  * item, commits it, waits at gates you put in the roadmap, and finishes when the endpoint check passes.
  *
  * Safety: Autopilot never pushes or merges by itself (an after-item command you write may), never commits to a protected
- * branch, refuses to start on a dirty working tree when it commits, and every answer it takes for you is logged and reported.
+ * branch, and every answer it takes for you is logged and reported. With commits on it never switches the branch of a dirty
+ * main checkout (nor stashes, resets or commits your changes there); it offers to start in a new branch worktree instead.
  */
 export interface AutopilotItem {
   id: string; text: string; kind: 'task' | 'gate'; until?: string; state: ItemState;
@@ -128,6 +129,8 @@ export function parseNotes(text: string): string[] {
 }
 const clip = (text: string, max: number) => text.length > max ? `${text.slice(0, max - 1)}…` : text;
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
+/** Where startInWorktree() puts an Autopilot's branch worktree, relative to the repository (under the ignored .tmp/). */
+const worktreeFolder = (name: string) => `.tmp/autopilot-${name}`;
 const COMMAND = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0 && value.length <= 300 && !/[\0\r\n]/.test(value);
 const ICON: Record<ItemState, string> = { todo: '○', active: '▶', waiting: '⏸', review: '◎', finishing: '◎', done: '✓', failed: '✗', skipped: '↷' };
 
@@ -449,6 +452,15 @@ export class Autopilots {
         const target = autopilot.branch ?? branch;
         if (autopilot.commit && target && PROTECTED_BRANCHES.test(target)) add('branch', 'Branch', 'blocked', `Autopilot does not commit to ${target}. Set a feature branch.`);
         if (autopilot.commit && !autopilot.branch && target === 'HEAD') add('branch', 'Branch', 'blocked', 'The checkout is on a detached HEAD. Set a branch, so commits land on it.');
+        // Starting would switch the main checkout's branch under uncommitted changes (the roadmap file counts too):
+        // never do that; offer a new worktree on the branch instead.
+        const changed = dirty.split('\n').filter(line => line.trim()).length;
+        if (autopilot.commit && autopilot.branch && !elsewhere && !this.live(autopilot) && changed && branch !== autopilot.branch) {
+          const rel = worktreeFolder(autopilot.name);
+          checks.push({ id: 'worktree', label: 'Working folder', level: 'blocked',
+            detail: `${changed} uncommitted change(s) in the main checkout, which is on ${branch}, not ${autopilot.branch}. Autopilot never switches, stashes, resets or commits them. Start in a new worktree at ${rel} instead.`,
+            action: { kind: 'worktree', path: rel, label: 'Start in a new worktree' } });
+        }
       }
     }
     const allowed = this.host.autoAllowed();
@@ -479,6 +491,12 @@ export class Autopilots {
     if (autopilot.commit && autopilot.branch && !autopilot.workdir) {
       const current = (await this.git(['rev-parse', '--abbrev-ref', 'HEAD'], autopilot.repositoryPath)).trim();
       if (current !== autopilot.branch) {
+        // Defense in depth: readiness already blocks this, but never switch branches under uncommitted changes.
+        const dirty = (await this.git(['status', '--porcelain'], autopilot.repositoryPath)).trim();
+        if (dirty) {
+          await this.save();
+          throw new Error(`Not ready: the main checkout has ${dirty.split('\n').length} uncommitted change(s) and is on ${current}, not ${autopilot.branch}. Autopilot never switches its branch; start in a new worktree at ${worktreeFolder(autopilot.name)} instead.`);
+        }
         const exists = await this.git(['rev-parse', '--verify', '--quiet', `refs/heads/${autopilot.branch}`], autopilot.repositoryPath).then(() => true, () => false);
         await this.git(exists ? ['checkout', autopilot.branch] : ['checkout', '-b', autopilot.branch], autopilot.repositoryPath);
         this.note(autopilot, `${exists ? 'Switched to' : 'Created'} branch ${autopilot.branch}.`);
@@ -494,6 +512,36 @@ export class Autopilots {
     this.note(autopilot, `Started. Working until the endpoint is reached or ${new Date(autopilot.deadlineAt).toISOString().slice(0, 16).replace('T', ' ')} UTC.`, 'good');
     await this.save(); void this.tick().catch(() => {});
     return { autopilot, checks };
+  }
+  /**
+   * The 'worktree' readiness action: when the main checkout has uncommitted changes and is on another branch, creates a
+   * worktree on the Autopilot's branch under the repository's ignored .tmp/ and starts there. The main checkout is only
+   * read: nothing is switched, stashed, reset, staged or committed in it.
+   */
+  async startInWorktree(name: string): Promise<{ autopilot: Autopilot; checks: ReadinessCheck[] }> {
+    const autopilot = this.find(name);
+    if (this.live(autopilot)) throw new Error(`Autopilot ${name} is ${autopilot.state}; stop it before starting in a new worktree.`);
+    if (!autopilot.commit || !autopilot.branch) throw new Error('A branch worktree needs commits on and a branch set.');
+    const branch = autopilot.branch;
+    const checks = await this.readiness(autopilot);
+    const blocked = checks.filter(check => check.level === 'blocked');
+    if (!blocked.some(check => check.id === 'worktree') || blocked.some(check => check.id !== 'worktree')) {
+      await this.save();
+      const others = blocked.filter(check => check.id !== 'worktree');
+      throw new Error(others.length ? `Not ready: ${others.map(check => `${check.label}: ${check.detail}`).join(' ')}` : 'Not needed: the main checkout can start as it is.');
+    }
+    const rel = worktreeFolder(name);
+    const target = join(autopilot.repositoryPath, rel);
+    const listed = parseWorktrees(await this.git(['worktree', 'list', '--porcelain'], autopilot.repositoryPath));
+    if (listed.some(item => samePath(item.path, target))) throw new Error(`A worktree already exists at ${rel}. Check it out on ${branch}, or remove it, then try again.`);
+    // Never create a worktree Git would show as untracked files in the main checkout.
+    const ignored = await this.git(['check-ignore', '-q', rel], autopilot.repositoryPath).then(() => true, () => false);
+    if (!ignored) throw new Error(`Add .tmp/ to .gitignore first, so the worktree at ${rel} stays out of the main checkout's changes.`);
+    const exists = await this.git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], autopilot.repositoryPath).then(() => true, () => false);
+    await this.git(exists ? ['worktree', 'add', target, branch] : ['worktree', 'add', '-b', branch, target, 'HEAD'], autopilot.repositoryPath);
+    this.note(autopilot, `Created the worktree ${rel} on ${branch}; the main checkout and its uncommitted changes are left alone.`);
+    // start() binds the working folder to the new worktree (locate 'bind'), so missions, ticks and commits go there.
+    return this.start(name);
   }
   async pause(name: string) {
     const autopilot = this.find(name); if (autopilot.state !== 'running') throw new Error('Only a running Autopilot can be paused.');

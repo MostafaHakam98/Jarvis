@@ -108,6 +108,7 @@ The **Ready for a real run** strip at the top of the pane shows what is missing,
 - **Providers:** that the providers you chose are signed in.
 - **Power:** the power and automatic-sleep settings.
 - **Working tree:** that it is clean when items are committed (the branch worktree when the branch is checked out in one).
+- **Working folder:** with commits on, a main checkout that has uncommitted changes and is on another branch than the Autopilot's blocks the start, because starting would switch its branch under your changes. The check offers **Start in a new worktree**: one click creates a branch worktree at `.tmp/autopilot-<name>` and starts the run there (see "Branch worktrees" under Safety). The card then shows the working folder.
 - **Branch:** that the branch is not a protected one.
 
 ## Quota
@@ -124,6 +125,7 @@ Plain missions also stop failing on usage limits now: they wait for the reset.
 - **Pushing and merging:** Autopilot never pushes or merges by itself. Your after-item command may (for example `git push -u origin HEAD`), and gates are where merges happen.
 - **Branches:** it never commits to `main`, `master`, `devel`, `develop`, `staging`, `production` or `release`. With commits on, each commit contains only the files the item changed: files you had changed or staged before the item stay out of it (and stay staged). A checkout with more than 5,000 uncommitted files is not committed, because the item's own changes cannot be told apart. With pushing allowed, a push must name a feature branch or be on one; force pushes, deletions and protected branches stay refused. Branch protection on the server remains the real safeguard.
 - **Branch worktrees:** when commits are on and the branch is checked out in another worktree, Autopilot plans, runs missions, reviews, reads and ticks the roadmap, and runs the after-item, gate and done-when commands in that worktree. It commits each item there, including its roadmap tick, and never modifies the main checkout. Roadmap ticks Autopilot makes outside an item (a gate that opens by its check or that you answer, an item you skip or retry, roadmap changes you approve after an item) are committed too, in the same worktree, in a commit that contains only the roadmap file; anything else you had staged stays out of it. A tick made while an item is running, or while the Autopilot is paused, waits: it is committed with the next item (after you resume, if the Autopilot is paused), or in a roadmap-only commit when the run finishes. If you stop the run instead, the waiting tick stays uncommitted for you and the log says so. Ticks are never committed on a detached HEAD, a protected branch or a branch other than the Autopilot's: the tick stays uncommitted for you and the log says why. The roadmap file must be inside that worktree. The working folder is fixed when the Autopilot starts. If that worktree is removed or moved, the branch shows up in a worktree while the run works in the main checkout, or Git cannot list the worktrees, Autopilot pauses and tells you; it never falls back to the main checkout. Restore the worktree and resume, or stop and start again to work where the branch is now.
+- **Dirty main checkout:** Autopilot never switches the branch of a main checkout that has uncommitted changes, and never stashes, resets, stages or commits your changes there. When the main checkout is on another branch, the start is refused and the readiness check offers **Start in a new worktree** (or `/autopilot worktree <name>` from the phone). That action runs `git worktree add` at `.tmp/autopilot-<name>` in the repository: on the Autopilot's branch when it exists, or on a new branch made from the main checkout's HEAD commit. It refuses if `.tmp/` is not ignored by Git (add `.tmp/` to `.gitignore` first), so the worktree never shows up as untracked files, and it refuses if a worktree already exists at that path. Your uncommitted changes are not copied into the new worktree. The run then plans, works and commits there as described under "Branch worktrees", and the card shows the working folder. The new worktree has no installed dependencies (`node_modules`, virtual environments, build folders), so a verification, after-item or done-when command may need an install step first. A main checkout that is already on the Autopilot's branch is not blocked: it only gets the usual "Working tree" warning, and the item commits leave your earlier changes out.
 - **Edits and tools:** it stays within your phone permission ceiling: anything beyond "Ask" requires "Phone requests may: Auto" in settings. Unattended runs are approved by Jarvis within the refusal list above. Agents run in the approved repository, or in the branch worktree when there is one, and are told not to push, merge, deploy or contact anyone. A session refuses a folder that is not a registered worktree of the approved repository.
 - **Commands:** done-when, gate and after-item commands run like verification commands: in the repository (the branch worktree when there is one), with a time limit, and without `JARVIS_*` variables (the bot token and SMTP credentials).
 - **Untrusted text:** text from the repository or an agent cannot change your rules. Roadmap proposals and review findings become items only by your rules, and every answer Jarvis takes for you is logged and reported.
@@ -134,6 +136,7 @@ Plain missions also stop failing on usage limits now: they wait for the reset.
 
 ~~~text
 /autopilot list | show <name> | start <name> | pause <name> | resume <name> | stop <name>
+/autopilot worktree <name>   start in a new branch worktree under .tmp/
 /autopilot new <name> <repository> -- <endpoint>
 - [ ] first item
 - [ ] Gate: merge on GitLab
@@ -143,6 +146,8 @@ Plain missions also stop failing on usage limits now: they wait for the reset.
 ~~~
 
 `/autopilot new` uses the Balanced rules without commits; the full options are in the pane.
+
+`/autopilot worktree <name>` starts the Autopilot in a new worktree on its branch at `.tmp/autopilot-<name>` when your main checkout has uncommitted changes on another branch; your changes are left alone. When `/autopilot start` is refused for that reason, its reply suggests this command.
 
 ## Is a web UI the right surface?
 

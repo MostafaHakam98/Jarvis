@@ -58,7 +58,11 @@ export interface Limits { itemMinutes: number; hours: number; retries: number; e
 export const DEFAULT_LIMITS: Limits = { itemMinutes: 90, hours: 72, retries: 2, endpointRounds: 2, reserve: 10 };
 /** New Autopilots take the default answer after this many hours, so a question asked at night does not stop the run until morning. */
 export const DEFAULT_ANSWER_HOURS = 4;
-export interface ReadinessCheck { id: string; label: string; level: 'ok' | 'warning' | 'blocked'; detail: string }
+export interface ReadinessCheck {
+  id: string; label: string; level: 'ok' | 'warning' | 'blocked'; detail: string;
+  /** A one-click way past the check: 'worktree' creates a branch worktree at `path` (relative to the repository) and starts there. */
+  action?: { kind: 'worktree'; path: string; label: string };
+}
 /** What Autopilot will treat as work and as criteria in a roadmap file (or one section of it). */
 export interface RoadmapPreview {
   file: string; section?: string; found: boolean;
