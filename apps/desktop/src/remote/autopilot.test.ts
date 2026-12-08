@@ -391,6 +391,94 @@ test('branch worktree: missions run there and roadmap ticks are read, written an
   assert.equal(f.autopilots.find('hive-fe').items[0]!.commit, 'f1c');
 });
 
+/** A two-item roadmap in the branch worktree, run until the first item is committed; `fail` makes `git worktree list` throw. */
+async function lostWorktree(context: Parameters<typeof fixture>[0]) {
+  const forms = '/repos/hive/.wt/forms';
+  const worktreeRoadmap = '# Roadmap\n- [ ] Forms finish\n- [ ] Forms polish\n'; const mainRoadmap = '# Roadmap\n- [ ] Main checkout item\n';
+  let f!: Awaited<ReturnType<typeof fixture>>;
+  const w = worktrees({ roadmap: { file: 'docs/roadmap.md', texts: { '/repos/hive': mainRoadmap, [forms]: worktreeRoadmap }, read: path => f.files.get(path) } });
+  const listing = { fail: false };
+  const hook: GitHook = (args, cwd) => { if (listing.fail && args[0] === 'worktree') throw new Error('fatal: unable to read worktrees'); return w.hook(args, cwd); };
+  f = await fixture(context, { git: hook, files: { '.wt/forms/docs/roadmap.md': worktreeRoadmap, 'docs/roadmap.md': mainRoadmap } });
+  await f.autopilots.define(f.spec({ roadmapFile: 'docs/roadmap.md', roadmap: undefined, branch: 'FT-forms-HA' }), '/repos/hive');
+  const step = (text: string) => (spec: MissionSpec) => spec.id.includes('-step-') ? (w.tree[forms] && (w.tree[forms].dirty = ' M src/forms.ts\n'), `${text}\nSTEP RESULT: done`) : '';
+  f.override(step('Finished Forms.'), step('Polished Forms.'));
+  await f.autopilots.start('hive-fe');
+  await f.until(() => f.autopilots.find('hive-fe').items[0]!.state === 'done', 'first item done');
+  assert.equal(f.files.get(`${forms}/docs/roadmap.md`), '# Roadmap\n- [x] Forms finish\n- [ ] Forms polish\n');
+  /** The run after the problem appeared: paused in place, nothing started, the main checkout untouched. */
+  const pausedInPlace = async (problem: RegExp) => {
+    const missions = f.missions.list().length; const specs = f.specs.length; const calls = w.calls.length;
+    await f.cycle(4);
+    const autopilot = f.autopilots.find('hive-fe');
+    assert.equal(autopilot.state, 'paused');
+    assert.match(autopilot.hold ?? '', /\.wt\/forms/, 'the hold names the bound worktree');
+    assert.match(autopilot.hold ?? '', /FT-forms-HA/, 'the hold names the branch');
+    assert.match(autopilot.hold ?? '', problem);
+    assert.match(autopilot.hold ?? '', /Restore the worktree and resume, or stop and start again/);
+    assert.equal(autopilot.workdir, forms, 'the run stays bound to the worktree');
+    assert.equal(f.missions.list().length, missions, 'no mission is created after the problem appeared');
+    for (const spec of f.specs.slice(specs)) assert.equal(spec.workdir, forms, 'nothing runs in the main checkout');
+    for (const spec of f.specs.filter(entry => entry.id.includes('-step-'))) assert.equal(spec.workdir, forms, 'every step runs in the branch worktree');
+    assert.equal(f.files.get('/repos/hive/docs/roadmap.md'), mainRoadmap, 'the main checkout\'s roadmap is byte-identical');
+    assert.ok(!w.calls.some(call => /^main: (add|commit|checkout)\b/.test(call)), 'nothing is staged, committed or checked out in the main checkout');
+    assert.equal(autopilot.log.filter(entry => entry.text.startsWith('Paused: ')).length, 1, 'the problem is logged once');
+    assert.equal(autopilot.items[1]!.state, 'todo', 'the second item waits');
+    return w.calls.slice(calls);
+  };
+  /** Resume and run to the end: the second item is ticked in the worktree's roadmap. */
+  const finish = async () => {
+    await f.autopilots.resume('hive-fe');
+    await f.until(() => f.autopilots.find('hive-fe').state === 'done', 'done');
+    assert.equal(f.files.get(`${forms}/docs/roadmap.md`), '# Roadmap\n- [x] Forms finish\n- [x] Forms polish\n');
+    assert.equal(f.files.get('/repos/hive/docs/roadmap.md'), mainRoadmap);
+    assert.ok(!w.calls.some(call => /^main: (add|commit|checkout)\b/.test(call)));
+    assert.equal(f.autopilots.find('hive-fe').workdir, forms);
+  };
+  return { f, w, forms, listing, pausedInPlace, finish };
+}
+
+test('branch worktree: a worktree removed mid-run pauses the Autopilot and leaves the main checkout alone', async context => {
+  const { w, forms, pausedInPlace, finish } = await lostWorktree(context);
+  const entry = w.tree[forms]!;
+  delete w.tree[forms];
+  await pausedInPlace(/no longer checked out/);
+  w.tree[forms] = entry;
+  await finish();
+});
+
+test('branch worktree: a failing worktree listing pauses the Autopilot instead of falling back to the main checkout', async context => {
+  const { listing, pausedInPlace, finish } = await lostWorktree(context);
+  listing.fail = true;
+  await pausedInPlace(/Cannot list the Git worktrees/);
+  listing.fail = false;
+  await finish();
+});
+
+test('branch worktree: a gate check runs in the worktree and its tick lands there', async context => {
+  const forms = '/repos/hive/.wt/forms';
+  const worktreeRoadmap = '# Roadmap\n- [ ] Forms finish\n- [ ] Gate: Merge the MR (until `git branch -r --merged`)\n- [ ] After gate\n';
+  const mainRoadmap = '# Roadmap\n- [ ] Main checkout item\n';
+  let f!: Awaited<ReturnType<typeof fixture>>;
+  const w = worktrees({ roadmap: { file: 'docs/roadmap.md', texts: { '/repos/hive': mainRoadmap, [forms]: worktreeRoadmap }, read: path => f.files.get(path) } });
+  f = await fixture(context, { git: w.hook, files: { '.wt/forms/docs/roadmap.md': worktreeRoadmap, 'docs/roadmap.md': mainRoadmap } });
+  await f.autopilots.define(f.spec({ roadmapFile: 'docs/roadmap.md', roadmap: undefined, branch: 'FT-forms-HA' }), '/repos/hive');
+  assert.deepEqual(items(f.autopilots.find('hive-fe')), ['Forms finish:todo', 'Merge the MR:todo', 'After gate:todo'], 'items come from the worktree file');
+  const step = (text: string) => (spec: MissionSpec) => spec.id.includes('-step-') ? (w.tree[forms]!.dirty = ' M src/forms.ts\n', `${text}\nSTEP RESULT: done`) : '';
+  f.override(step('Finished Forms.'), step('Did the after-gate work.'));
+  await f.autopilots.start('hive-fe');
+  f.results({ 'git branch -r --merged': [false, true] });
+  await f.until(() => f.autopilots.find('hive-fe').items[1]!.state === 'waiting' && f.ran.some(entry => entry.command === 'git branch -r --merged'), 'gate waiting and polled');
+  f.advance(6 * 60_000);
+  await f.until(() => f.autopilots.find('hive-fe').state === 'done', 'done');
+  const gate = f.ran.filter(entry => entry.command === 'git branch -r --merged');
+  assert.ok(gate.length >= 2, 'the gate check was polled until it passed');
+  for (const entry of gate) assert.equal(entry.cwd, forms, 'the gate check runs in the branch worktree');
+  assert.ok(f.files.get(`${forms}/docs/roadmap.md`)!.includes('- [x] Gate: Merge the MR'), 'the gate tick is written in the worktree');
+  assert.equal(f.files.get('/repos/hive/docs/roadmap.md'), mainRoadmap, 'the main checkout\'s roadmap is byte-identical');
+  assert.ok(!w.calls.some(call => call.startsWith('main: add') || call.startsWith('main: commit')), 'nothing is staged or committed in the main checkout');
+});
+
 test('branch worktree: checks and review run there, so after-item and done-when commands and the review see the item\'s work', async context => {
   const forms = '/repos/hive/.wt/forms';
   const w = worktrees();

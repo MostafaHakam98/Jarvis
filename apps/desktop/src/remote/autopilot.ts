@@ -201,24 +201,55 @@ export class Autopilots {
   private git(args: string[], cwd: string) { return (this.host.git ?? gitDefault)(args, cwd); }
   private read(path: string) { return (this.host.read ?? (file => readFile(file, 'utf8')))(path); }
   private write(path: string, text: string) { return (this.host.write ?? (async (file, value) => { await writeFile(file, value, 'utf8'); }))(path, text); }
-  /** The worktree (other than the main checkout) that has the Autopilot's branch checked out, if any. */
-  private async branchWorktree(autopilot: Autopilot): Promise<string | undefined> {
-    if (!autopilot.branch) return undefined;
-    try { return parseWorktrees(await this.git(['worktree', 'list', '--porcelain'], autopilot.repositoryPath)).find(item => item.branch === autopilot.branch && !samePath(item.path, autopilot.repositoryPath))?.path; }
-    catch { return undefined; }
+  /**
+   * The worktree (other than the main checkout) that has the Autopilot's branch checked out: `path` is undefined when
+   * no other worktree holds it, and `failed` holds the error when the worktrees could not be listed.
+   */
+  private async branchWorktree(autopilot: Autopilot): Promise<{ path?: string; failed?: string }> {
+    if (!autopilot.branch) return {};
+    try {
+      const path = parseWorktrees(await this.git(['worktree', 'list', '--porcelain'], autopilot.repositoryPath)).find(item => item.branch === autopilot.branch && !samePath(item.path, autopilot.repositoryPath))?.path;
+      return path ? { path } : {};
+    } catch (error) { return { failed: error instanceof Error ? error.message : String(error) }; }
+  }
+  private live(autopilot: Autopilot): boolean { return autopilot.state === 'running' || autopilot.state === 'paused'; }
+  /** Whether an item is mid-flight, so the folder it started in must not change under it. */
+  private inFlight(autopilot: Autopilot): boolean {
+    return autopilot.items.some(item => ['active', 'review', 'finishing'].includes(item.state) || (item.state === 'waiting' && !!item.mission));
   }
   /**
-   * Records where the Autopilot works: the worktree that holds its branch when commits are on and the branch lives
-   * outside the main checkout, else the main checkout. Called again before each use, so a worktree added or removed
-   * mid-run is followed.
+   * Where the Autopilot works: the worktree that holds its branch when commits are on and the branch lives outside the
+   * main checkout, else the main checkout. The folder is fixed when the Autopilot is defined or started ('bind') and is
+   * not followed mid-run: 'verify' never changes it, and pauses the Autopilot when the bound worktree is gone, moved,
+   * cannot be listed, or the branch turned up in a worktree while the run works in the main checkout. Missions, roadmap
+   * reads and ticks, and commits then never fall back to the main checkout. Returns false when verifying paused it.
    */
-  private async locate(autopilot: Autopilot): Promise<void> {
-    const elsewhere = autopilot.commit && autopilot.branch ? await this.branchWorktree(autopilot) : undefined;
-    if (elsewhere) {
-      // Never switch the main checkout to a branch another worktree holds: work and commit there and leave the main checkout alone.
-      if (autopilot.workdir !== elsewhere) this.note(autopilot, `${autopilot.branch} is checked out in ${relative(autopilot.repositoryPath, elsewhere) || elsewhere}; Autopilot commits there and leaves the main checkout alone.`);
-      autopilot.workdir = elsewhere;
-    } else delete autopilot.workdir;
+  private async locate(autopilot: Autopilot, mode: 'bind' | 'verify'): Promise<boolean> {
+    const wanted = autopilot.commit && !!autopilot.branch;
+    const found = wanted ? await this.branchWorktree(autopilot) : {};
+    if (mode === 'bind') {
+      if (found.path) {
+        // Never switch the main checkout to a branch another worktree holds: work and commit there and leave the main checkout alone.
+        if (autopilot.workdir !== found.path) this.note(autopilot, `${autopilot.branch} is checked out in ${relative(autopilot.repositoryPath, found.path) || found.path}; Autopilot commits there and leaves the main checkout alone.`);
+        autopilot.workdir = found.path;
+      } else delete autopilot.workdir;
+      return true;
+    }
+    const bound = autopilot.workdir;
+    const show = (path: string) => relative(autopilot.repositoryPath, path) || path;
+    let problem: string | undefined;
+    // Bound to the main checkout with a failed listing: nothing is redirected, so work goes on there.
+    if (found.failed) { if (bound) problem = `Cannot list the Git worktrees to check that ${autopilot.branch} is still checked out in ${show(bound)} (${clip(found.failed, 160)})`; }
+    else if (bound && !found.path) problem = `${autopilot.branch ?? 'The branch'} is no longer checked out in the worktree ${show(bound)} where this run works`;
+    else if (bound && found.path && !samePath(bound, found.path)) problem = `${autopilot.branch} moved from the worktree ${show(bound)} to ${show(found.path)}`;
+    else if (!bound && found.path) problem = `${autopilot.branch} is now checked out in the worktree ${show(found.path)}, but this run works in the main checkout ${autopilot.repositoryPath}`;
+    if (!problem) return true;
+    const hold = `${problem}. Restore the worktree and resume, or stop and start again to work where the branch is now.`;
+    if (autopilot.state === 'paused' && autopilot.hold === hold) return false;
+    autopilot.state = 'paused'; autopilot.hold = hold;
+    this.note(autopilot, `Paused: ${hold}`, 'bad');
+    this.notify(autopilot, `paused: ${hold}`);
+    return false;
   }
   /** Where missions run and the roadmap file is read and ticked: the branch worktree, else the main checkout. */
   private dir(autopilot: Autopilot): string { return autopilot.workdir ?? autopilot.repositoryPath; }
@@ -254,8 +285,8 @@ export class Autopilots {
     }
     for (const key of Object.keys(autopilot) as (keyof Autopilot)[]) if (autopilot[key] === undefined) delete autopilot[key];
     this.note(autopilot, existing ? 'Settings changed.' : 'Created as a draft.');
-    await this.locate(autopilot);
-    if (autopilot.roadmapFile) await this.syncRoadmap(autopilot).catch(error => this.note(autopilot, `Roadmap file: ${error instanceof Error ? error.message : String(error)}`, 'warn'));
+    const located = await this.locate(autopilot, this.live(autopilot) ? 'verify' : 'bind');
+    if (autopilot.roadmapFile && located) await this.syncRoadmap(autopilot).catch(error => this.note(autopilot, `Roadmap file: ${error instanceof Error ? error.message : String(error)}`, 'warn'));
     await this.save(); return autopilot;
   }
   /** Items from checklist text, keeping the progress of items that already exist. */
@@ -330,8 +361,10 @@ export class Autopilots {
     try { path = this.host.resolve(autopilot.repository).path; add('repository', 'Repository', path === autopilot.repositoryPath ? 'ok' : 'blocked', path === autopilot.repositoryPath ? autopilot.repositoryPath : 'The approved folder moved. Recreate the Autopilot.'); }
     catch { add('repository', 'Repository', 'blocked', 'This repository is no longer approved. Allow it again in Connections.'); }
     // The roadmap and the commits both live where the branch is checked out.
-    if (path) await this.locate(autopilot);
-    if (autopilot.roadmapFile && path) {
+    // A running or paused Autopilot keeps the folder it started in: a lost worktree pauses it rather than moving it.
+    const located = path ? await this.locate(autopilot, this.live(autopilot) ? 'verify' : 'bind') : false;
+    if (path && !located) add('location', 'Working folder', 'warning', autopilot.hold ?? 'The working folder changed since the start.');
+    if (autopilot.roadmapFile && located) {
       try { await this.syncRoadmap(autopilot); } catch (error) { add('roadmap', 'Roadmap', 'blocked', `Cannot read ${autopilot.roadmapFile}: ${error instanceof Error ? error.message : String(error)}`); }
     }
     if (!checks.some(check => check.id === 'roadmap')) {
@@ -384,7 +417,8 @@ export class Autopilots {
     const checks = await this.readiness(autopilot);
     const blocked = checks.filter(check => check.level === 'blocked');
     if (blocked.length) { await this.save(); throw new Error(`Not ready: ${blocked.map(check => `${check.label}: ${check.detail}`).join(' ')}`); }
-    await this.locate(autopilot);
+    // An item in flight stays in the folder it started in; otherwise the start binds to where the branch is now.
+    if (!await this.locate(autopilot, this.inFlight(autopilot) ? 'verify' : 'bind')) { await this.save(); throw new Error(`Not ready: ${autopilot.hold}`); }
     if (autopilot.commit && autopilot.branch && !autopilot.workdir) {
       const current = (await this.git(['rev-parse', '--abbrev-ref', 'HEAD'], autopilot.repositoryPath)).trim();
       if (current !== autopilot.branch) {
@@ -569,9 +603,12 @@ export class Autopilots {
       // Save (and repaint views) only when something actually changed, not on every tick.
       const before = JSON.stringify(running);
       for (const autopilot of running) {
-        await this.locate(autopilot);
-        try { await this.syncRoadmap(autopilot); } catch (error) { this.note(autopilot, `Cannot read the roadmap file: ${error instanceof Error ? error.message : String(error)}`, 'bad'); }
-        await this.reconcile(autopilot);
+        // A lost or moved branch worktree pauses the Autopilot; the roadmap is neither read nor written (completed() and
+        // applyProposals() tick it) until you resume. Missions already running keep their own workdir.
+        if (await this.locate(autopilot, 'verify')) {
+          try { await this.syncRoadmap(autopilot); } catch (error) { this.note(autopilot, `Cannot read the roadmap file: ${error instanceof Error ? error.message : String(error)}`, 'bad'); }
+          await this.reconcile(autopilot);
+        }
         await this.timeouts(autopilot);
         this.stall(autopilot);
         this.digest(autopilot);
@@ -860,7 +897,7 @@ export class Autopilots {
     return `${clip(parts.join('\n'), OBJECTIVE_LIMIT - rules.length - 1)}\n${rules}`;
   }
   private async begin(autopilot: Autopilot, item: AutopilotItem, agent: AgentId) {
-    await this.locate(autopilot);
+    if (!await this.locate(autopilot, 'verify')) { await this.save(); return; }
     let name = `${autopilot.name}-${++autopilot.seq}`;
     const taken = new Set(this.host.missions.list().map(mission => mission.name));
     while (taken.has(name)) name = `${autopilot.name}-${++autopilot.seq}`;
