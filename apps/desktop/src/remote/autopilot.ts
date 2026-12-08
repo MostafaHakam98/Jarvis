@@ -361,12 +361,12 @@ export class Autopilots {
   /**
    * Commits a roadmap tick made outside an item (a gate that opened, your answer to a gate or a set-aside item, a skip or
    * retry, a late roadmap proposal), so the file is clean when the next item starts and that item's own tick goes into its
-   * commit. While an item is in flight, or the Autopilot is not running, the tick waits for the next item commit in the
-   * working folder, or for the end of the run.
+   * commit. While an item is in flight, or the Autopilot is paused or not running, nothing is staged or committed: the
+   * tick waits for the next item commit in the working folder, or for the end of the run.
    */
   private async commitRoadmap(autopilot: Autopilot, why: string): Promise<void> {
     if (!autopilot.commit || !autopilot.roadmapFile) return;
-    if (this.inFlight(autopilot) || !this.live(autopilot)) { autopilot.roadmapPending = true; return; }
+    if (this.inFlight(autopilot) || autopilot.state !== 'running') { autopilot.roadmapPending = true; return; }
     await this.commitRoadmapNow(autopilot, why);
   }
   /**
@@ -518,6 +518,8 @@ export class Autopilots {
       if (['active', 'waiting', 'review', 'finishing'].includes(item.state)) { item.state = item.kind === 'gate' ? 'todo' : 'failed'; item.note = 'Stopped by you.'; }
     }
     autopilot.decisions = []; autopilot.escalated = []; autopilot.state = 'stopped'; delete autopilot.hold; autopilot.finishedAt = this.now();
+    // Stopping never commits: a roadmap tick still waiting for an item commit stays for you, and the log says where.
+    if (autopilot.roadmapPending) this.note(autopilot, `A roadmap tick is still uncommitted in ${this.place(autopilot, this.dir(autopilot))}; it stays for you.`, 'warn');
     this.note(autopilot, 'Stopped by you. Changes already made stay in the repository.', 'warn');
     await this.save(); await this.report(autopilot, 'stopped');
   }
@@ -1211,7 +1213,7 @@ export class Autopilots {
   }
   private async finish(autopilot: Autopilot, verdict: NonNullable<Autopilot['verdict']>) {
     // A roadmap tick still waiting for an item commit is committed alone before the run ends; a failure pauses instead.
-    if (autopilot.roadmapPending && autopilot.commit && autopilot.roadmapFile && !await this.commitRoadmapNow(autopilot, 'ticks made while items ran')) { await this.save(); return; }
+    if (autopilot.roadmapPending && autopilot.commit && autopilot.roadmapFile && !await this.commitRoadmapNow(autopilot, 'ticks made outside an item')) { await this.save(); return; }
     autopilot.state = 'done'; autopilot.verdict = verdict; autopilot.finishedAt = this.now(); delete autopilot.hold; autopilot.decisions = [];
     this.note(autopilot, `Finished: endpoint ${verdict === 'reached' ? 'reached' : verdict === 'partial' ? 'partly reached' : 'not reached'}.`, verdict === 'reached' ? 'good' : 'warn');
     await this.save(); await this.report(autopilot, verdict);

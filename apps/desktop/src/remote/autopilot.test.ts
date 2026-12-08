@@ -550,6 +550,72 @@ test('branch worktree: an item you skip is committed alone in the worktree, and 
   r.mainUntouched();
 });
 
+test('roadmap tick while paused: a skip waits for resume and goes into the next item commit', async context => {
+  const r = await worktreeRoadmap(context, '# Roadmap\n- [ ] Forms finish\n- [ ] Forms polish\n- [ ] Forms extra\n', { rules: { ...presetRules('hands-off'), item: 'stop' } });
+  r.f.override(r.step('Finished Forms.'), r.step('Added the extra.'));
+  await r.f.autopilots.start('hive-fe');
+  await r.f.until(() => r.f.autopilots.decisions().some(entry => entry.decision.kind === 'item'), 'item question');
+  await r.f.autopilots.pause('hive-fe');
+  const calls = r.w.calls.length;
+  await r.f.autopilots.itemAction('hive-fe', r.f.autopilots.find('hive-fe').items[1]!.id, 'skip');
+  assert.ok(!r.w.calls.slice(calls).some(call => /^forms: (add|commit)\b/.test(call)), 'nothing is staged or committed while paused');
+  assert.equal(r.f.autopilots.find('hive-fe').roadmapPending, true, 'the tick waits for resume');
+  assert.equal(r.file(), '# Roadmap\n- [x] Forms finish\n- [-] Forms polish\n- [ ] Forms extra\n', 'the skip is written in the worktree');
+  await r.f.autopilots.resume('hive-fe');
+  await r.f.autopilots.decide('hive-fe', r.f.autopilots.decisions().find(entry => entry.decision.kind === 'item')!.decision.id, 'continue');
+  await r.f.until(() => r.f.autopilots.find('hive-fe').state === 'done', 'done');
+  assert.deepEqual(r.w.commits().map(commit => commit.title), ['Forms finish', 'Forms extra'], 'no commit of its own for the skip');
+  assert.ok(r.w.commits()[1]!.paths.includes('docs/roadmap.md'), 'the waiting tick goes into the next item commit');
+  assert.equal(r.file(), '# Roadmap\n- [x] Forms finish\n- [-] Forms polish\n- [x] Forms extra\n');
+  assert.equal(r.f.autopilots.find('hive-fe').roadmapPending, undefined, 'the flag is cleared once committed');
+  r.mainUntouched();
+});
+
+test('roadmap tick while paused: a skip of the last item is committed alone when the run finishes', async context => {
+  const r = await worktreeRoadmap(context, '# Roadmap\n- [ ] Forms finish\n- [ ] Forms polish\n', { rules: { ...presetRules('hands-off'), item: 'stop' } });
+  r.f.override(r.step('Finished Forms.'));
+  await r.f.autopilots.start('hive-fe');
+  await r.f.until(() => r.f.autopilots.decisions().some(entry => entry.decision.kind === 'item'), 'item question');
+  await r.f.autopilots.pause('hive-fe');
+  await r.f.autopilots.itemAction('hive-fe', r.f.autopilots.find('hive-fe').items[1]!.id, 'skip');
+  assert.deepEqual(r.w.commits().map(commit => commit.title), ['Forms finish'], 'nothing is committed while paused');
+  assert.equal(r.f.autopilots.find('hive-fe').roadmapPending, true, 'the tick waits');
+  await r.f.autopilots.resume('hive-fe');
+  await r.f.autopilots.decide('hive-fe', r.f.autopilots.decisions().find(entry => entry.decision.kind === 'item')!.decision.id, 'continue');
+  // finish() commits from the tick resume() started in the background, while the fixture's own ticks return at once; let
+  // that tick's real file I/O (the pathspec file) complete between rounds.
+  for (const end = Date.now() + 5_000; Date.now() < end && r.f.autopilots.find('hive-fe').state !== 'done';) { await r.f.cycle(1); await new Promise(resolve => setTimeout(resolve, 5)); }
+  await r.f.until(() => r.f.autopilots.find('hive-fe').state === 'done', 'done');
+  assert.deepEqual(r.w.commits(), [
+    { title: 'Forms finish', paths: ['docs/roadmap.md', 'src/forms.ts'] },
+    { title: 'Roadmap: ticks made outside an item', paths: ['docs/roadmap.md'] },
+  ], 'the waiting tick is committed alone when the run finishes');
+  assert.equal(r.file(), '# Roadmap\n- [x] Forms finish\n- [-] Forms polish\n');
+  assert.equal(r.f.autopilots.find('hive-fe').roadmapPending, undefined, 'the flag is cleared once committed');
+  r.mainUntouched();
+});
+
+test('roadmap tick when stopped: a waiting tick stays uncommitted and is logged', async context => {
+  const r = await worktreeRoadmap(context, '# Roadmap\n- [ ] Forms finish\n- [ ] Forms polish\n- [ ] Forms extra\n', { rules: { ...presetRules('hands-off'), item: 'stop' } });
+  r.f.override(r.step('Finished Forms.'));
+  await r.f.autopilots.start('hive-fe');
+  await r.f.until(() => r.f.autopilots.decisions().some(entry => entry.decision.kind === 'item'), 'item question');
+  await r.f.autopilots.pause('hive-fe');
+  await r.f.autopilots.itemAction('hive-fe', r.f.autopilots.find('hive-fe').items[1]!.id, 'skip');
+  assert.equal(r.f.autopilots.find('hive-fe').roadmapPending, true, 'the tick waits for resume');
+  await r.f.autopilots.stop('hive-fe');
+  await r.f.cycle(3);
+  const autopilot = r.f.autopilots.find('hive-fe');
+  assert.equal(autopilot.state, 'stopped');
+  assert.deepEqual(r.w.commits().map(commit => commit.title), ['Forms finish'], 'stopping makes no roadmap-only commit');
+  assert.equal(r.file(), '# Roadmap\n- [x] Forms finish\n- [-] Forms polish\n- [ ] Forms extra\n', 'the tick stays written in the worktree');
+  const warning = autopilot.log.findIndex(entry => entry.text === 'A roadmap tick is still uncommitted in worktree .wt/forms; it stays for you.');
+  assert.ok(warning >= 0, 'the log says the tick stays uncommitted');
+  assert.equal(autopilot.log[warning]!.level, 'warn');
+  assert.ok(autopilot.log.findIndex(entry => entry.text.startsWith('Stopped by you.')) > warning, 'the note comes before "Stopped by you"');
+  r.mainUntouched();
+});
+
 test('branch worktree: a tick made while an item is in flight waits and goes into the next item commit, not a commit of its own', async context => {
   const r = await worktreeRoadmap(context, '# Roadmap\n- [ ] Forms finish\n- [ ] Forms polish\n- [ ] Forms extra\n', { preset: 'balanced' });
   // The first item waits for your answer (its mission stays open); the second may start only when the test allows it.
@@ -619,6 +685,60 @@ test('a checkout the agent left on a detached HEAD is never committed to', async
   assert.ok(autopilot.log.some(entry => /Not committed: the main checkout is on a detached HEAD/.test(entry.text)));
   const checks = await f.autopilots.readiness(autopilot);
   assert.match(checks.find(check => check.id === 'branch')?.detail ?? '', /detached HEAD/, 'and a run cannot start that way');
+});
+
+/**
+ * A roadmap-only commit (a tick made outside an item) in the main checkout: item 1 commits on the Autopilot's branch, then
+ * the checkout's branch is set to `branch` and item 2 is skipped. `failCommit` makes Git fail on the roadmap-only commit.
+ */
+async function roadmapOnly(context: { after(action: () => Promise<void>): void }, branch: string, failCommit = false) {
+  let current = 'FT-forms-HA';
+  const roadmapCommit = (args: string[]) => {
+    const list = args.find(arg => arg.startsWith('--pathspec-from-file='));
+    return !!list && readFileSync(list.slice('--pathspec-from-file='.length), 'utf8') === ':(literal)docs/roadmap.md';
+  };
+  const f = await fixture(context, { files: { 'docs/roadmap.md': '# Roadmap\n- [ ] Forms finish\n- [ ] Forms polish\n- [ ] Forms extra\n' },
+    git: args => {
+      if (args[0] === 'rev-parse' && args.includes('--abbrev-ref')) return `${current}\n`;
+      // The roadmap file differs from HEAD once the skip is ticked.
+      if (args[0] === 'diff' && args.includes('--name-only') && args.includes(':(literal)docs/roadmap.md')) return 'docs/roadmap.md\n';
+      if (failCommit && args[0] === 'commit' && roadmapCommit(args)) throw new Error('fatal: cannot lock ref HEAD');
+      return undefined;
+    } });
+  await f.autopilots.define(f.spec({ roadmapFile: 'docs/roadmap.md', roadmap: undefined, branch: 'FT-forms-HA', rules: { ...presetRules('hands-off'), item: 'stop' } }), '/repos/hive');
+  await f.autopilots.start('hive-fe');
+  await f.until(() => f.autopilots.decisions().some(entry => entry.decision.kind === 'item'), 'item question');
+  assert.equal(f.git.filter(call => call[0] === 'commit').length, 1, 'item 1 is committed on the Autopilot branch');
+  current = branch;
+  const calls = f.git.length;
+  await f.autopilots.itemAction('hive-fe', f.autopilots.find('hive-fe').items[1]!.id, 'skip');
+  return { f, autopilot: f.autopilots.find('hive-fe'), after: f.git.slice(calls), roadmap: () => f.files.get('/repos/hive/docs/roadmap.md') };
+}
+
+for (const [label, branch, message] of [
+  ['detached HEAD', 'HEAD', /Roadmap tick not committed: the main checkout is on a detached HEAD, so it stays uncommitted for you\./],
+  ['protected branch', 'main', /Roadmap tick not committed: the main checkout is on main, which Autopilot never commits to, so it stays uncommitted for you\./],
+  ['another branch', 'FT-other-HA', /Roadmap tick not committed: the main checkout is on FT-other-HA, not FT-forms-HA, so it stays uncommitted for you\./],
+] as const) {
+  test(`roadmap-only commit refused: ${label}`, async context => {
+    const { autopilot, after, roadmap } = await roadmapOnly(context, branch);
+    assert.ok(!after.some(call => call[0] === 'add' || call[0] === 'commit'), `nothing is staged or committed: ${after.map(call => call.join(' ')).join(' | ')}`);
+    assert.ok(autopilot.log.some(entry => entry.level === 'warn' && message.test(entry.text)), `log: ${autopilot.log.map(entry => entry.text).join(' | ')}`);
+    assert.equal(autopilot.roadmapPending, true, 'the tick stays pending');
+    assert.equal(roadmap(), '# Roadmap\n- [x] Forms finish\n- [-] Forms polish\n- [ ] Forms extra\n', 'the skip is ticked and left uncommitted');
+    assert.notEqual(autopilot.state, 'paused', 'a refusal does not pause the Autopilot');
+    assert.notEqual(autopilot.hold, 'A commit failed.');
+  });
+}
+
+test('roadmap-only commit refused: a failed commit pauses and keeps the tick pending', async context => {
+  const { autopilot, after, roadmap } = await roadmapOnly(context, 'FT-forms-HA', true);
+  assert.ok(after.some(call => call[0] === 'commit'), 'the roadmap-only commit was tried');
+  assert.equal(autopilot.state, 'paused');
+  assert.equal(autopilot.hold, 'A commit failed.');
+  assert.equal(autopilot.roadmapPending, true, 'the tick stays pending');
+  assert.ok(autopilot.log.some(entry => entry.level === 'bad' && entry.text.startsWith('Commit failed:') && /cannot lock ref HEAD/.test(entry.text)), `log: ${autopilot.log.map(entry => entry.text).join(' | ')}`);
+  assert.equal(roadmap(), '# Roadmap\n- [x] Forms finish\n- [-] Forms polish\n- [ ] Forms extra\n');
 });
 
 test('in order: the same block twice sets the item aside, later items wait for your answer, and skipping continues', async context => {
