@@ -628,6 +628,8 @@ export class AutopilotView {
     const list = node('ol', '', 'apPreviewList');
     for (const item of open.slice(0, 12)) { const entry = node('li', `${item.gate ? 'Gate: ' : ''}${item.text}`); if (item.partial) entry.append(node('span', 'partly done', 'apTag')); list.append(entry); }
     const parts: HTMLElement[] = [node('p', head, `apPreviewHead${preview.found && open.length ? '' : ' warn'}`)];
+    // The section name fits more than one heading: the host names them and the one Autopilot uses.
+    if (preview.found && preview.warning) parts.push(node('p', preview.warning, 'apHint warn'));
     if (open.length) parts.push(list);
     if (open.length > 12) parts.push(node('p', `…and ${open.length - 12} more.`, 'apHint'));
     if (criteria.length) { const more = node('details'); more.append(node('summary', 'Acceptance criteria every step sees')); const items = node('ul'); for (const item of criteria.slice(0, 12)) items.append(node('li', item.text)); more.append(items); parts.push(more); }

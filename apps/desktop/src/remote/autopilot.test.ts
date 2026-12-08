@@ -290,6 +290,27 @@ test('a roadmap section: only its checklist is work, its acceptance criteria bri
   }), /blocked as expected/);
 });
 
+test('a section name picks the exact heading; one that matches several headings warns in the preview and in readiness', async context => {
+  const file = '# Plan\n\n## M10 - Later\n- [ ] Not now\n\n## M1 - Foundations\n- [ ] Settings page\n\n## M2 - Old\n- [ ] Old work\n\n## M2 - New\n- [ ] New work\n';
+  const f = await fixture(context, { files: { 'docs/plan.md': file } });
+  await f.autopilots.define(f.spec({ roadmapFile: 'docs/plan.md', roadmapSection: 'M1', roadmap: undefined }), '/repos/hive');
+  assert.deepEqual(items(f.autopilots.find('hive-fe')), ['Settings page:todo'], '"M1" is the M1 heading, not the earlier M10');
+  let checks = await f.autopilots.readiness(f.autopilots.find('hive-fe'));
+  assert.equal(checks.find(check => check.id === 'section'), undefined, 'a single exact match does not warn');
+  assert.equal(checks.find(check => check.id === 'roadmap')!.level, 'ok');
+  const one = await f.autopilots.preview('/repos/hive', 'docs/plan.md', 'M1');
+  assert.deepEqual(one.work.map(item => item.text), ['Settings page']); assert.equal(one.warning, undefined);
+  const twin = await f.autopilots.preview('/repos/hive', 'docs/plan.md', 'M2');
+  assert.match(twin.warning!, /"M2 - Old"[\s\S]*"M2 - New"/); assert.match(twin.warning!, /uses "M2 - Old"/);
+  assert.deepEqual(twin.work.map(item => item.text), ['Old work'], 'the first of the matching headings is used');
+  await f.autopilots.define(f.spec({ name: 'twin', roadmapFile: 'docs/plan.md', roadmapSection: 'M2', roadmap: undefined }), '/repos/hive');
+  checks = await f.autopilots.readiness(f.autopilots.find('twin'));
+  const section = checks.find(check => check.id === 'section')!;
+  assert.equal(section.level, 'warning'); assert.match(section.detail, /M2 - Old[\s\S]*M2 - New/);
+  assert.equal(checks.find(check => check.id === 'roadmap')!.level, 'ok', 'the roadmap check is unchanged');
+  assert.ok(!checks.some(check => check.level === 'blocked'), 'an ambiguous section warns, it does not block');
+});
+
 test('suggestions cover every field, are validated, and become a draft spec', async () => {
   const draft = parseDraft('Found the roadmap.\n```json\n' + JSON.stringify({ name: 'HIVE M5!', endpoint: 'M5 done.', roadmapFile: 'docs/architecture/frontend-roadmap.md', roadmapSection: 'M5', roadmap: [], doneWhen: 'make check',
     acceptance: ['e2e green'], playbook: 'One module per item.', branch: 'FT-frontend-m5-HA', preset: 'balanced', rules: { roadmap: 'ask', bogus: 'stop', plan: 'never' }, reasons: ['Ask before changing the design record.'],

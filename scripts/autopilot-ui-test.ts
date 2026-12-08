@@ -179,6 +179,10 @@ try {
       assert.deepEqual((await posted(page)).at(-1), { type: 'autopilot', action: 'preview', preview: { repository: 'hive', roadmapFile: M5, roadmapSection: 'M7' } });
       await emit(page, { type: 'autopilot', snapshot, done: 'preview', preview: { ...suggestion.preview, section: 'M7', found: false, work: [], criteria: [] } });
       assert.match(await editor.locator('.apPreviewHead').textContent() ?? '', /No heading matches "M7"/);
+      // A section name that fits more than one heading shows the host's warning under the summary.
+      const ambiguous = '"M7" matches 2 headings ("M7 - Wiki", "M7 - Later"); Autopilot uses "M7 - Wiki". Name the whole heading to choose another.';
+      await emit(page, { type: 'autopilot', snapshot, done: 'preview', preview: { ...suggestion.preview, section: 'M7', warning: ambiguous } });
+      assert.equal(await editor.locator('.apPreview .apHint.warn').textContent(), ambiguous);
       await editor.locator('button', { hasText: 'Cancel' }).click();
 
       // Filling it in yourself: a template fills a workplace shape with a gate and interruption handling.

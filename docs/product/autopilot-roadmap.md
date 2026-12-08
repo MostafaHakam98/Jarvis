@@ -36,7 +36,7 @@ Nothing in this section is work: Autopilot reads only the milestone section you 
 - [x] Add a test that a roadmap tick made outside an item is not committed when the working folder is on a detached HEAD, a protected branch or another branch, stays pending, and logs "Roadmap tick not committed
 - [x] When commits are on and the main checkout is dirty, offer to start in a new branch worktree instead of only refusing
   Readiness currently blocks on a dirty tree. Offer a one-click action that runs `git worktree add` under the repository's ignored `.tmp/` with the Autopilot's branch, then starts there. Never stash, reset or commit the user's changes. Show the worktree path on the card.
-- [ ] Warn when a roadmap section name matches more than one heading, and prefer an exact heading match
+- [x] Warn when a roadmap section name matches more than one heading, and prefer an exact heading match
   `hasSection()` and `parseRoadmap()` in `apps/desktop/src/remote/roadmap.ts` take the first heading whose text contains the section, so `M1` also matches `M10`. Prefer a heading whose first word or whole text equals the section; keep the current substring match as the fallback; show the warning in the pane preview and in readiness. Tests in `roadmap.test.ts`.
 - [ ] Gate: Review the J1 commits on the branch and publish them as a draft PR yourself
 

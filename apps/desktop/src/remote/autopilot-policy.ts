@@ -69,6 +69,8 @@ export interface RoadmapPreview {
   work: { text: string; mark: 'todo' | 'done' | 'dropped'; partial?: boolean; gate?: boolean }[];
   criteria: { text: string; mark: 'todo' | 'done' | 'dropped' }[];
   sections: { title: string; todo: number; done: number; criteria: number }[];
+  /** Set when the section name matches more than one heading: names them and the one Autopilot uses (the first exact match). */
+  warning?: string;
 }
 /**
  * What the drafting agent suggests when you define an Autopilot together: every field of steps 1 to 4, each one yours to

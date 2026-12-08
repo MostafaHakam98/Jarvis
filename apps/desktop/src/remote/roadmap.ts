@@ -21,7 +21,10 @@ export interface RoadmapLine {
   /** The item's full wording and its indented paragraphs, for the agent. */
   detail?: string;
 }
-/** Options: section limits the roadmap to one heading (and its sub-headings), such as "M3" in a long design document. */
+/**
+ * Options: section limits the roadmap to one heading (and its sub-headings), such as "M3" in a long design document.
+ * The heading is chosen by findSection: an exact match (whole text or first word) first, else the first containing it.
+ */
 export interface RoadmapScope { section?: string | undefined }
 const ITEM = /^(\s*)([-*+])\s+\[([ xX~>\u2192-])\]\s+(.+?)\s*$/;
 const HEADING = /^(#{1,6})\s+(.+?)\s*#*\s*$/;
@@ -51,15 +54,17 @@ export function parseItem(raw: string): { text: string; kind: 'task' | 'gate'; u
 export function parseRoadmap(markdown: string, scope: RoadmapScope = {}): RoadmapLine[] {
   const found: RoadmapLine[] = []; const seen = new Set<string>();
   const lines = markdown.split(/\r?\n/);
-  const wanted = scope.section ? plain(scope.section) : '';
-  let inside = !wanted; let level = 0; let criteria = false; let done = false;
+  const scoped = !!scope.section;
+  const start = scoped ? findSection(markdown, scope.section!) : undefined;
+  if (scoped && !start) return [];
+  let inside = !scoped; let level = 0; let criteria = false; let done = false;
   for (let index = 0; index < lines.length && !done; index++) {
     const source = lines[index]!;
     const heading = HEADING.exec(source);
     if (heading) {
       const depthOf = heading[1]!.length;
-      if (wanted && !inside && plain(heading[2]!).includes(wanted)) { inside = true; level = depthOf; criteria = false; continue; }
-      if (wanted && inside && depthOf <= level) { done = true; break; }
+      if (start && !inside && index === start.line) { inside = true; level = start.level; criteria = false; continue; }
+      if (scoped && inside && depthOf <= level) { done = true; break; }
       criteria = /acceptance criteria|definition of done|exit criteria/i.test(heading[2]!);
       continue;
     }
@@ -91,10 +96,42 @@ export function parseRoadmap(markdown: string, scope: RoadmapScope = {}): Roadma
   }
   return found;
 }
-/** Whether the document has a heading matching the section. */
+/** The heading a section name chose, and the other headings it also matched (so the choice can be questioned). */
+export interface SectionMatch {
+  /** Zero-based line of the heading, as in parseRoadmap. */
+  line: number; title: string; level: number;
+  /** True when the heading's whole text or first word equals the section; false when only a substring matched. */
+  exact: boolean;
+  /** The other headings in the tier that decided: other exact matches, or other substring matches when none was exact. */
+  others: string[];
+}
+/**
+ * The heading a section name stands for. Matching ignores case, emphasis and punctuation. An exact heading wins: its whole
+ * text or its first word equals the section, so "M1" finds "M1 - Foundations" and not an earlier "M10 - Later". Without
+ * one, the first heading whose text contains the section is used.
+ */
+export function findSection(markdown: string, section: string): SectionMatch | undefined {
+  const wanted = plain(section); if (!wanted) return undefined;
+  const exact: { line: number; title: string; level: number }[] = []; const partial: typeof exact = [];
+  markdown.split(/\r?\n/).forEach((source, line) => {
+    const heading = HEADING.exec(source); if (!heading) return;
+    const text = plain(heading[2]!); const found = { line, title: heading[2]!.trim(), level: heading[1]!.length };
+    if (text === wanted || text.split(' ')[0] === wanted) exact.push(found);
+    else if (text.includes(wanted)) partial.push(found);
+  });
+  const tier = exact.length ? exact : partial; const [first, ...rest] = tier;
+  return first ? { ...first, exact: tier === exact, others: rest.map(heading => heading.title) } : undefined;
+}
+/** A one-sentence warning when the section name matches more than one heading, naming them and the one Autopilot uses. */
+export function sectionWarning(markdown: string, section: string): string | undefined {
+  const match = findSection(markdown, section); if (!match?.others.length) return undefined;
+  const titles = [match.title, ...match.others];
+  const listed = titles.slice(0, 4).map(title => `"${clip(title, 80)}"`).join(', ') + (titles.length > 4 ? ', ...' : '');
+  return `"${section.trim()}" matches ${titles.length} headings (${listed}); Autopilot uses "${clip(match.title, 80)}". Name the whole heading to choose another.`;
+}
+/** Whether the document has a heading matching the section, by the rule of findSection. */
 export function hasSection(markdown: string, section: string): boolean {
-  const wanted = plain(section);
-  return markdown.split(/\r?\n/).some(line => { const heading = HEADING.exec(line); return !!heading && plain(heading[2]!).includes(wanted); });
+  return !!findSection(markdown, section);
 }
 /** Headings that hold checklist work, with what is left: for the section picker and the drafting agent. */
 export function roadmapSections(markdown: string, limit = 40): { title: string; level: number; todo: number; done: number; criteria: number }[] {

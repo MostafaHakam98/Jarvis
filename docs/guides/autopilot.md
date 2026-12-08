@@ -37,7 +37,7 @@ The editor has six short sections:
 
 ### Long design documents (for example the HIVE frontend roadmap)
 
-Point Autopilot at the document and name the milestone heading, for example `docs/architecture/frontend-roadmap.md` with section `M5`. The match ignores case and punctuation, so `m5` finds the M5 milestone heading whatever dashes or emphasis surround it.
+Point Autopilot at the document and name the milestone heading, for example `docs/architecture/frontend-roadmap.md` with section `M5`. The match ignores case and punctuation, so `m5` finds the M5 milestone heading whatever dashes or emphasis surround it. A heading whose whole text or first word equals the section wins, so `M1` picks `M1 - Foundations` and not an earlier `M10 - Later`. Only when no heading matches that way does Autopilot fall back to the first heading that contains the name. If the name still fits more than one heading, the preview and **Check readiness** warn, list the headings it matched and name the one Autopilot uses. To choose another one, type that heading's whole text as the section.
 - Unchecked items are the work. `[~]` (partly done) is still work, and stays `[~]` until finished.
 - A checklist under **Acceptance criteria** (or "Definition of done") is not work. Every step sees it as the section's criteria.
 - Pointers (`[→]`, `[>]`) and items handed to other work ("Split to #113", "Owned by M2", "Moved to", "Tracked in") are skipped.

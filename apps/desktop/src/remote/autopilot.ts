@@ -9,7 +9,7 @@ import type { JsonFile } from '../store.js';
 import type { Pairing } from './bridge.js';
 import type { Outbox } from './outbox.js';
 import { runCommand, MAX_ACTIVE, type DecisionOption, type Evidence, type Mission, type MissionSpec, type Missions } from './missions.js';
-import { hasSection, insertItems, parseItem, parseProposals, parseRoadmap, roadmapKey, roadmapSections, setMark, type RoadmapMark } from './roadmap.js';
+import { hasSection, insertItems, parseItem, parseProposals, parseRoadmap, roadmapKey, roadmapSections, sectionWarning, setMark, type RoadmapMark } from './roadmap.js';
 import { choose, observe, quotaLines, refused, succeeded, type QuotaBook } from './quota.js';
 import { baseFor, changes, excluding, parseWorktrees, pathspecFile, samePath, snapshot, type WorktreeChange, type WorktreeState } from './worktrees.js';
 import { AUTOPILOT_OPTION_LABEL, DEFAULT_ANSWER_HOURS, DEFAULT_LIMITS, PRESETS, PROTECTED_BRANCHES, RULE_KEYS, presetOf, presetRules,
@@ -437,6 +437,11 @@ export class Autopilots {
     if (path && !located) add('location', 'Working folder', 'warning', autopilot.hold ?? 'The working folder changed since the start.');
     if (autopilot.roadmapFile && located) {
       try { await this.syncRoadmap(autopilot); } catch (error) { add('roadmap', 'Roadmap', 'blocked', `Cannot read ${autopilot.roadmapFile}: ${error instanceof Error ? error.message : String(error)}`); }
+      // A section name that matches several headings only warns: the run uses the first exact match.
+      if (autopilot.roadmapSection && !checks.some(check => check.id === 'roadmap')) {
+        const warning = await Promise.resolve().then(() => this.read(this.roadmapPath(autopilot))).then(text => sectionWarning(text, autopilot.roadmapSection!), () => undefined);
+        if (warning) add('section', 'Roadmap section', 'warning', warning);
+      }
     }
     if (!checks.some(check => check.id === 'roadmap')) {
       const todo = autopilot.items.filter(item => item.state === 'todo');
@@ -1319,7 +1324,8 @@ export class Autopilots {
     const text = await this.read(path);
     const found = !section || hasSection(text, section);
     const lines = found ? parseRoadmap(text, { section }) : [];
-    return { file, ...(section ? { section } : {}), found,
+    const warning = section && found ? sectionWarning(text, section) : undefined;
+    return { file, ...(section ? { section } : {}), found, ...(warning ? { warning } : {}),
       work: lines.filter(line => !line.criterion).slice(0, MAX_ITEMS).map(line => ({ text: line.text, mark: line.mark, ...(line.partial ? { partial: true } : {}), ...(line.kind === 'gate' ? { gate: true } : {}) })),
       criteria: lines.filter(line => line.criterion).slice(0, 30).map(line => ({ text: line.text, mark: line.mark })),
       sections: roadmapSections(text, 40).map(({ title, todo, done, criteria }) => ({ title, todo, done, criteria })) };
