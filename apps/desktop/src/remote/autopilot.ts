@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { AgentId, Usage } from '../../../vscode/src/agents/types.js';
 import type { DesktopState } from '../platform.js';
 import type { JsonFile } from '../store.js';
@@ -84,6 +84,8 @@ export interface Autopilot extends Omit<AutopilotSpec, 'roadmap'> {
   workdir?: string;
   /** The roadmap section's own acceptance criteria, read from the file; every step sees them. */
   criteria?: { text: string; mark: RoadmapMark }[];
+  /** A roadmap tick made outside an item's own commit is still uncommitted: the next item commit in the working folder, or the end of the run, takes it. */
+  roadmapPending?: boolean;
 }
 export interface AutopilotHost {
   state: JsonFile<DesktopState>; pairing(): Pairing | undefined; available(): boolean; outbox: Outbox; missions: Missions;
@@ -349,6 +351,61 @@ export class Autopilots {
     await this.write(path, text);
     autopilot.roadmapStamp = createHash('sha256').update(`${autopilot.roadmapSection ?? ''}\n${text}`).digest('hex');
   }
+  /** The roadmap file as a Git path relative to a checkout, or undefined when it does not resolve inside it. */
+  private roadmapIn(autopilot: Autopilot, base: string): string | undefined {
+    try {
+      const inside = relative(base, this.roadmapPath(autopilot));
+      return inside && !inside.startsWith('..') && !isAbsolute(inside) ? inside.split(sep).join('/') : undefined;
+    } catch { return undefined; }
+  }
+  /**
+   * Commits a roadmap tick made outside an item (a gate that opened, your answer to a gate or a set-aside item, a skip or
+   * retry, a late roadmap proposal), so the file is clean when the next item starts and that item's own tick goes into its
+   * commit. While an item is in flight, or the Autopilot is not running, the tick waits for the next item commit in the
+   * working folder, or for the end of the run.
+   */
+  private async commitRoadmap(autopilot: Autopilot, why: string): Promise<void> {
+    if (!autopilot.commit || !autopilot.roadmapFile) return;
+    if (this.inFlight(autopilot) || !this.live(autopilot)) { autopilot.roadmapPending = true; return; }
+    await this.commitRoadmapNow(autopilot, why);
+  }
+  /**
+   * Commits the roadmap file alone in the working folder, leaving anything else you had staged out of the commit. Nothing
+   * is committed on a detached HEAD, a protected branch or another branch than the Autopilot's. Returns false when the
+   * Autopilot paused (its worktree is lost or moved, or Git failed).
+   */
+  private async commitRoadmapNow(autopilot: Autopilot, why: string): Promise<boolean> {
+    // A lost or moved branch worktree pauses the run; nothing is committed, and never in the main checkout instead.
+    if (!await this.locate(autopilot, 'verify')) { autopilot.roadmapPending = true; return false; }
+    const where = this.dir(autopilot);
+    const file = this.roadmapIn(autopilot, where);
+    if (!file) return true;
+    const place = this.place(autopilot, where);
+    try {
+      const branch = (await this.git(['rev-parse', '--abbrev-ref', 'HEAD'], where)).trim();
+      const refused = branch === 'HEAD' ? `${place} is on a detached HEAD`
+        : PROTECTED_BRANCHES.test(branch) ? `${place} is on ${branch}, which Autopilot never commits to`
+          : autopilot.branch && branch !== autopilot.branch ? `${place} is on ${branch}, not ${autopilot.branch}` : undefined;
+      if (refused) { autopilot.roadmapPending = true; this.note(autopilot, `Roadmap tick not committed: ${refused}, so it stays uncommitted for you.`, 'warn'); return true; }
+      if (!(await this.git(['diff', '--name-only', 'HEAD', '--', `:(literal)${file}`], where)).trim()) { delete autopilot.roadmapPending; return true; }
+      const temp = await mkdtemp(join(tmpdir(), 'jarvis-autopilot-'));
+      try {
+        const list = join(temp, 'paths'); await writeFile(list, pathspecFile([file]));
+        const only = [`--pathspec-from-file=${list}`, '--pathspec-file-nul'];
+        await this.git(['add', '-A', ...only], where);
+        await this.git(['commit', '-q', '-m', `${clip(`Roadmap: ${why}`, 70)}\n\nAutopilot ${autopilot.name}: roadmap tick`, ...only], where);
+      } finally { await rm(temp, { recursive: true, force: true }).catch(() => {}); }
+      const sha = (await this.git(['rev-parse', '--short', 'HEAD'], where)).trim();
+      delete autopilot.roadmapPending;
+      this.note(autopilot, `Committed ${sha} (roadmap tick) on ${branch}${samePath(where, autopilot.repositoryPath) ? '' : ` in ${place}`}: ${clip(why, 120)}`);
+      return true;
+    } catch (error) {
+      autopilot.roadmapPending = true;
+      this.note(autopilot, `Commit failed: ${error instanceof Error ? error.message : String(error)}`, 'bad');
+      autopilot.state = 'paused'; autopilot.hold = 'A commit failed.'; this.notify(autopilot, `paused: committing the roadmap tick (${clip(why, 120)}) failed. Check the repository, then resume.`);
+      return false;
+    }
+  }
 
   /** What must be true before starting, and what you should know. Nothing here changes the repository. */
   async readiness(autopilot: Autopilot): Promise<ReadinessCheck[]> {
@@ -477,13 +534,13 @@ export class Autopilots {
     if (action === 'skip') {
       if (!['todo', 'failed', 'waiting'].includes(item.state) || (item.state === 'waiting' && item.kind !== 'gate')) throw new Error('Only items that are not running can be skipped.');
       item.state = 'skipped'; item.note = 'Skipped by you.'; autopilot.decisions = autopilot.decisions.filter(decision => decision.item !== item.id);
-      await this.markRoadmap(autopilot, { key: roadmapKey(item.text), mark: 'dropped' }).catch(() => {});
+      await this.markRoadmap(autopilot, { key: roadmapKey(item.text), mark: 'dropped' }).then(() => this.commitRoadmap(autopilot, `skipped "${item.text}"`), () => {});
     } else {
       if (item.state !== 'failed' && item.state !== 'skipped') throw new Error('Only set-aside or skipped items can be retried.');
       item.state = 'todo'; item.passes = 0; item.retries = 0; item.extended = 0; delete item.note; delete item.blocked;
       // A retry answers the "set aside, retry or skip?" question; leaving it open would hold the run.
       autopilot.decisions = autopilot.decisions.filter(decision => decision.item !== item.id || decision.kind !== 'order');
-      await this.markRoadmap(autopilot, { key: roadmapKey(item.text), mark: 'todo' }).catch(() => {});
+      await this.markRoadmap(autopilot, { key: roadmapKey(item.text), mark: 'todo' }).then(() => this.commitRoadmap(autopilot, `queued again "${item.text}"`), () => {});
     }
     this.note(autopilot, `${action === 'skip' ? 'Skipped' : 'Queued again'} by you: ${item.text}`); await this.save();
   }
@@ -502,9 +559,13 @@ export class Autopilots {
     switch (decision.kind) {
       case 'gate':
         if (item) { item.state = option === 'done' ? 'done' : 'skipped'; item.endedAt = this.now(); item.note = option === 'done' ? 'Opened by you.' : 'Skipped by you.';
-          await this.markRoadmap(autopilot, { key: roadmapKey(item.text), mark: option === 'done' ? 'done' : 'dropped' }).catch(() => {}); }
+          await this.markRoadmap(autopilot, { key: roadmapKey(item.text), mark: option === 'done' ? 'done' : 'dropped' })
+            .then(() => this.commitRoadmap(autopilot, `gate ${option === 'done' ? 'opened' : 'skipped'} "${item.text}"`), () => {}); }
         reply = `${autopilot.name}: ${option === 'done' ? 'gate passed' : 'gate skipped'}; continuing.`; break;
-      case 'roadmap': if (option === 'apply' && item) await this.applyProposals(autopilot, item, decision.payload ?? {}); break;
+      case 'roadmap':
+        // A late answer: the item's own commit may already be made, so the proposal's ticks get a commit of their own.
+        if (option === 'apply' && item) { await this.applyProposals(autopilot, item, decision.payload ?? {}); await this.commitRoadmap(autopilot, `changes proposed after "${item.text}"`); }
+        break;
       case 'review': if (option === 'fix' && item) this.addAfter(autopilot, item, `Address the review of "${clip(item.text, 120)}"`, 'review', decision.payload?.findings); break;
       case 'endpoint':
         if (option === 'fix') { autopilot.endpointRounds++; this.addEndpointFix(autopilot); }
@@ -517,9 +578,11 @@ export class Autopilots {
         break;
       case 'order':
         if (item && option === 'retry') { item.state = 'todo'; item.passes = 0; item.retries = 0; item.extended = 0; delete item.note; delete item.blocked;
-          await this.markRoadmap(autopilot, { key: roadmapKey(item.text), mark: 'todo' }).catch(() => {}); reply = `${autopilot.name}: "${clip(item.text, 80)}" runs again.`; }
+          await this.markRoadmap(autopilot, { key: roadmapKey(item.text), mark: 'todo' }).then(() => this.commitRoadmap(autopilot, `queued again "${item.text}"`), () => {});
+          reply = `${autopilot.name}: "${clip(item.text, 80)}" runs again.`; }
         if (item && option === 'skip') { item.state = 'skipped'; item.note = 'Skipped by you after it was set aside.';
-          await this.markRoadmap(autopilot, { key: roadmapKey(item.text), mark: 'dropped' }).catch(() => {}); reply = `${autopilot.name}: skipped "${clip(item.text, 80)}"; the next item starts.`; }
+          await this.markRoadmap(autopilot, { key: roadmapKey(item.text), mark: 'dropped' }).then(() => this.commitRoadmap(autopilot, `skipped "${item.text}"`), () => {});
+          reply = `${autopilot.name}: skipped "${clip(item.text, 80)}"; the next item starts.`; }
         break;
       case 'item': case 'quota': break;
     }
@@ -814,7 +877,7 @@ export class Autopilots {
         gate.state = 'done'; gate.endedAt = this.now(); gate.note = `Opened: \`${gate.until}\` passed.`;
         autopilot.decisions = autopilot.decisions.filter(item => item.item !== gate.id);
         this.note(autopilot, `Gate passed by itself: ${gate.text}`, 'good'); this.notify(autopilot, `gate passed ("${gate.text}"); continuing.`);
-        await this.markRoadmap(autopilot, { key: roadmapKey(gate.text), mark: 'done' }).catch(() => {});
+        await this.markRoadmap(autopilot, { key: roadmapKey(gate.text), mark: 'done' }).then(() => this.commitRoadmap(autopilot, `gate passed "${gate.text}"`), () => {});
       }
       return true;
     }
@@ -1059,23 +1122,29 @@ export class Autopilots {
     else if (target) {
       // Stage and commit only the paths this item changed. A commit with pathspecs leaves anything you had staged before
       // out of it (and staged), and a pathspec file has no command-line length limit.
-      const mine = new Set(target.added);
+      // A roadmap tick made outside an item and not committed yet joins this commit when it lands in the working folder,
+      // even though the snapshot listed the roadmap file as changed before the item.
+      const roadmap = autopilot.roadmapPending && samePath(target.path, this.dir(autopilot)) ? this.roadmapIn(autopilot, target.path) : undefined;
+      const paths = roadmap && !target.added.includes(roadmap) ? [...target.added, roadmap] : target.added;
+      const mine = new Set(paths);
       const dir = await mkdtemp(join(tmpdir(), 'jarvis-autopilot-'));
       try {
         // Paths still on disk are added; removed ones (deleted, or the old side of a rename) are staged as removals.
-        const removed = target.removed ?? []; const present = target.added.filter(path => !removed.includes(path));
-        const fileOf = async (name: string, paths: string[]) => { const file = join(dir, name); await writeFile(file, pathspecFile(paths)); return [`--pathspec-from-file=${file}`, '--pathspec-file-nul']; };
+        const removed = target.removed ?? []; const present = paths.filter(path => !removed.includes(path));
+        const fileOf = async (name: string, list: string[]) => { const file = join(dir, name); await writeFile(file, pathspecFile(list)); return [`--pathspec-from-file=${file}`, '--pathspec-file-nul']; };
         if (present.length) await this.git(['add', '-A', ...await fileOf('present', present)], target.path);
         if (removed.length) await this.git(['rm', '--cached', '-q', '--ignore-unmatch', ...await fileOf('removed', removed)], target.path);
-        const spec = await fileOf('paths', target.added);
+        const spec = await fileOf('paths', paths);
         const staged = (await this.git(['diff', '--cached', '--name-only', '-z'], target.path)).split(/[\0\n]/).some(path => mine.has(path));
         if (staged) {
           await this.git(['commit', '-q', '-m', `${clip(item.text, 70)}\n\nAutopilot ${autopilot.name}: roadmap item ${item.verdict ? `(${item.verdict})` : ''}`.trim(), ...spec], target.path);
           item.commit = (await this.git(['rev-parse', '--short', 'HEAD'], target.path)).trim();
           this.note(autopilot, `Committed ${item.commit} on ${target.branch}${samePath(target.path, autopilot.repositoryPath) ? '' : ` in ${this.place(autopilot, target.path)}`}: ${clip(item.text, 100)}`);
         }
+        if (roadmap) delete autopilot.roadmapPending;
       } finally { await rm(dir, { recursive: true, force: true }).catch(() => {}); }
-      if (target.before.length) this.note(autopilot, `Left ${target.before.length} file(s) out of the commit: they had uncommitted changes before the item started.`);
+      const left = target.before.filter(path => path !== roadmap);
+      if (left.length) this.note(autopilot, `Left ${left.length} file(s) out of the commit: they had uncommitted changes before the item started.`);
     } else if (edits.length) this.note(autopilot, `Not committed: the changes in ${edits.map(change => this.place(autopilot, change.path)).join(', ')} are not on ${autopilot.branch ?? 'the main checkout'}; they stay for you.`, 'warn');
     // Only a commit on the Autopilot's branch (or, without one, in the main checkout) stands for the item: your own
     // commits in other worktrees during a long item are not the agent's.
@@ -1141,6 +1210,8 @@ export class Autopilots {
       text: `Every item ran, but \`${autopilot.doneWhen}\` ${evidence.timedOut ? 'timed out' : `exited ${evidence.exitCode}`}.\n${clip(evidence.output.slice(-700), 700)}\n${room ? 'Try another fix round, or finish and report?' : 'The fix-round limit is reached. Finish and report?'}` });
   }
   private async finish(autopilot: Autopilot, verdict: NonNullable<Autopilot['verdict']>) {
+    // A roadmap tick still waiting for an item commit is committed alone before the run ends; a failure pauses instead.
+    if (autopilot.roadmapPending && autopilot.commit && autopilot.roadmapFile && !await this.commitRoadmapNow(autopilot, 'ticks made while items ran')) { await this.save(); return; }
     autopilot.state = 'done'; autopilot.verdict = verdict; autopilot.finishedAt = this.now(); delete autopilot.hold; autopilot.decisions = [];
     this.note(autopilot, `Finished: endpoint ${verdict === 'reached' ? 'reached' : verdict === 'partial' ? 'partly reached' : 'not reached'}.`, verdict === 'reached' ? 'good' : 'warn');
     await this.save(); await this.report(autopilot, verdict);

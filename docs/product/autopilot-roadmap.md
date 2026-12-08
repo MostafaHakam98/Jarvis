@@ -32,7 +32,8 @@ Nothing in this section is work: Autopilot reads only the milestone section you 
 
 - [x] Run missions and read and tick the roadmap in the worktree where the Autopilot's branch is checked out
   In `apps/desktop/src/remote/autopilot.ts`, `branchWorktree()` and `commitItem()` send commits to another worktree when the branch lives there, but `missions.create()` still receives `repositoryPath` and `roadmapPath()` resolves against it. So the agent edits the main checkout, the branch worktree has no changes to commit, and ticks land in the main checkout. Give missions and the roadmap the same workdir that commits use, keep the inside-the-repository check, and cover the branch-worktree case in `autopilot.test.ts`.
-- [ ] Run the after-item command, gate checks, the endpoint (`doneWhen`) check and the review…
+- [x] Run the after-item command, gate checks, the endpoint (`doneWhen`) check and the review…
+- [ ] Add a test that a roadmap tick made outside an item is not committed when the working folder is on a detached HEAD, a protected branch or another branch, stays pending, and logs "Roadmap tick not committed
 - [ ] When commits are on and the main checkout is dirty, offer to start in a new branch worktree instead of only refusing
   Readiness currently blocks on a dirty tree. Offer a one-click action that runs `git worktree add` under the repository's ignored `.tmp/` with the Autopilot's branch, then starts there. Never stash, reset or commit the user's changes. Show the worktree path on the card.
 - [ ] Warn when a roadmap section name matches more than one heading, and prefer an exact heading match
