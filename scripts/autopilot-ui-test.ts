@@ -111,6 +111,12 @@ try {
     assert.match(await card.locator('.apRules').textContent() ?? '', /The agent needs information or accessAsk me/);
     await card.screenshot({ path: `.tmp/ui/autopilot-card-${name}.png` });
     if (name === 'dark') {
+      // The matching card opens a linked foreground chat; other repositories require switching folders first.
+      assert.ok(await pane.locator(`.apCard[data-name="${aramco.name}"]`).getByRole('button', { name: 'Chat about this' }).isDisabled());
+      await card.getByRole('button', { name: 'Chat about this' }).click();
+      assert.deepEqual((await posted(page)).at(-1), { type: 'autopilot', action: 'chat', name: 'hive-frontend' });
+      await emit(page, { type: 'autopilot', snapshot, done: 'chat', notice: 'Chat opened for hive-frontend.' });
+      assert.ok(await pane.isVisible(), 'wide views keep Autopilot docked beside the chat');
       // Answering in the queue sends exactly that decision.
       await pane.locator('.apDecision button', { hasText: 'Apply changes' }).click();
       assert.deepEqual((await posted(page)).at(-1), { type: 'autopilot', action: 'decide', decision: 'd1e2f3a4', option: 'apply' });
@@ -235,6 +241,10 @@ try {
       await page.setViewportSize({ width: 760, height: 900 });
       assert.ok(await page.locator('iframe[data-chat="main"]').isHidden());
       await page.screenshot({ path: `.tmp/ui/autopilot-narrow-${name}.png` });
+      await card.getByRole('button', { name: 'Chat about this' }).click();
+      await emit(page, { type: 'autopilot', snapshot, done: 'chat' });
+      assert.ok(await pane.isHidden(), 'a narrow view switches back to the chat after opening it');
+      assert.ok(await page.locator('iframe[data-chat="main"]').isVisible());
       await page.setViewportSize({ width: 1360, height: 960 });
       await page.locator('#catchupButton').click();
       assert.ok(await pane.isHidden()); assert.equal(await toggle.getAttribute('aria-pressed'), 'false');

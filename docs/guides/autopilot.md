@@ -4,6 +4,16 @@ Autopilot carries a repository through a roadmap to an endpoint you define, for 
 
 Autopilot runs in the desktop app, the VS Code extension and the [server executor](server.md). It needs a paired Telegram account, which is where it asks and reports, and an approved repository. Open it with **Autopilot** in the workspace bar. The pane docks beside your chats; closing it never affects running work.
 
+## Chat while it works
+
+Chats in the same repository automatically receive fresh context from its running or paused Autopilots before each message is delivered. Ask what is ready, why an item is waiting, or **“Run the forms locally so I can view them; give me the URL.”** The chat sees the endpoint, roadmap progress, working checkout, current mission steps and checks, recent results and notes. A notice in the conversation identifies the Autopilot context used. Queued messages and **Send now** refresh it when delivered. Native provider commands such as `/compact` pass through without added context.
+
+**Chat about this** on a card opens a separate chat linked to that run without sending a request. Reopening the card returns to the same chat, and the link survives reloads and follows the run after it finishes. Open the run's repository first. If the run is removed, ownership changes, or repository approval is revoked, a linked request waits rather than running without its context; open a regular chat to start unrelated work.
+
+Autopilot continues independently. This chat uses its existing permission mode: context grants no additional access. For local previews the agent is instructed to inspect the actual worktree, reuse an existing server when possible, bind to loopback, verify the response and return a URL. The preview can contain unfinished work. With a remote host, the URL belongs to that host and may need port forwarding.
+
+Chat messages do not change Autopilot's plan or answer its decisions. Use its controls for those actions. While it is running, the chat is instructed to avoid edits, commits and branch changes that could race with its work; pause Autopilot before requesting those changes.
+
 ## Define it with Jarvis
 
 **New Autopilot** asks one question: what do you want done? **Suggest everything** has an agent read the repository (read-only, with your own sign-in) and suggest every field of the form:

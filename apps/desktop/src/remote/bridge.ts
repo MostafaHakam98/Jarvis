@@ -1,6 +1,6 @@
 import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { AGENT_IDS, type AgentId, type Answer, type Ask, type Mode, type Question } from '../../../vscode/src/agents/types.js';
-import type { RemoteRequest } from '../../../vscode/src/chat.js';
+import type { RemoteRequest, TurnContext } from '../../../vscode/src/chat.js';
 import { fileAttachment, MAX_IMAGE_BYTES, MAX_TEXT_BYTES } from '../../../vscode/src/attachments.js';
 import type { RemoteChat } from '../../../vscode/src/workspace.js';
 import type { Turn, TurnEvent } from '../turns.js';
@@ -10,6 +10,9 @@ import type { ChannelAdapter, Choice, Inbound, Outbound, Sender } from './types.
 
 /** What the bridge needs from `ChatWorkspace.remote`. */
 export interface RemoteWorkspace {
+  setContext?(reader: (name?: string) => Promise<TurnContext | undefined>): void;
+  /** Opens or focuses a foreground chat; never sends a request or changes its mode. */
+  compose?(title: string, text: string, context: string): string | undefined;
   queue?(paneId: string): { id: string; text: string; attachments: string[]; interrupted?: boolean; reviewKey?: string }[];
   recover?(paneId: string, action: 'resume' | 'remove' | 'retry', id: string | undefined, ceiling: 'ask' | 'auto'): Promise<void>;
   providers?(ids: AgentId[]): Promise<import('../../../vscode/src/away.js').AwayCheck[]>;

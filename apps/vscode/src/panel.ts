@@ -106,7 +106,7 @@ export class JarvisPanel {
             await run.finish(); await platform.workspaceState.update('jarvis.lastCheckpoint', run.id);
             this.post({ type: 'checkpointReady', id: run.id });
           } };
-        }, journal, () => config.get<string>('remoteModeCeiling', 'ask') === 'auto' ? 'auto' : 'ask');
+        }, journal, () => config.get<string>('remoteModeCeiling', 'ask') === 'auto' ? 'auto' : 'ask', platform.turnContext);
     }
     this.voice = new Voice(platform.secrets, config, new LocalSpeech(platform.storage, resource('speech-worker.py'), () => config.get('localSpeechModel', 'small')), {
       changed: () => this.update(),

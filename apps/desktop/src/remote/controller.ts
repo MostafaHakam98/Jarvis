@@ -228,6 +228,7 @@ export class RemoteControl {
   attach(workspace: RemoteWorkspace | undefined, folder: string | undefined) {
     if (this.folder !== folder || this.workspace !== workspace) this.away?.reset();
     this.workspace = workspace; this.folder = folder;
+    workspace?.setContext?.(id => folder ? this.autopilots.chatContext(folder, id) : Promise.resolve(undefined));
     this.bridge.attach(workspace, folder);
   }
   turn(event: TurnEvent) {
@@ -858,6 +859,13 @@ export class RemoteControl {
     const need = <T>(value: T | undefined, what: string): T => { if (value === undefined || value === '') throw new Error(`Choose ${what} first.`); return value; };
     switch (request.action) {
       case 'status': return reply();
+      case 'chat': {
+        const autopilot = this.autopilots.find(need(request.name, 'an Autopilot'));
+        if (!this.folder || !this.workspace?.compose) throw new Error('Open the Autopilot repository in a chat window first.');
+        await this.autopilots.chatContext(this.folder, autopilot.id);
+        if (!this.workspace.compose(`Autopilot: ${autopilot.name}`, '', autopilot.id)) throw new Error('Close an idle chat first: the chat limit has been reached.');
+        return reply({ notice: `Chat opened for ${autopilot.name}. Ask about progress or request a local preview. Autopilot keeps its current state.` });
+      }
       case 'save': case 'check': {
         const spec = need(request.spec, 'the Autopilot settings') as AutopilotSpec;
         const repo = this.repositories.resolve(spec.repository);

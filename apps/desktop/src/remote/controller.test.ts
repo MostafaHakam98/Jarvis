@@ -10,6 +10,9 @@ import { JsonFile } from '../store.js';
 import { RemoteControl, TELEGRAM_TOKEN_ENV, TELEGRAM_TOKEN_KEY, type RemoteControlOptions } from './controller.js';
 import { TELEGRAM_CAPABILITIES, TelegramError } from './telegram.js';
 import type { Inbound, Outbound } from './types.js';
+import type { TurnContext } from '../../../vscode/src/chat.js';
+import type { RemoteWorkspace } from './bridge.js';
+import { DEFAULT_LIMITS, presetRules } from './autopilot-policy.js';
 
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
 async function fixture(env: NodeJS.ProcessEnv = {}, overrides: Partial<RemoteControlOptions> = {}) {
@@ -29,6 +32,37 @@ async function fixture(env: NodeJS.ProcessEnv = {}, overrides: Partial<RemoteCon
     }), ...overrides });
   return { sent, control, settings, state, secrets, stored, started, changes, userData };
 }
+
+test('Autopilot chat action binds live context to the current approved repository without starting work', async () => {
+  const f = await fixture();
+  f.state.data.global.remotePairing = { userId: '42', chatId: '42', pairedAt: 0 };
+  f.control.attach(undefined, f.userData); await f.control.allowCurrentFolder();
+  const repository = f.control.repositories.list()[0]!.name;
+  const autopilot = await f.control.autopilots.define({ name: 'forms', repository, endpoint: 'Forms work locally', acceptance: [],
+    roadmap: '- [ ] Forms', playbook: '', agent: 'claude', fallbacks: [], mode: 'ask', rules: presetRules('balanced'),
+    answerWithinHours: 0, whileWaiting: 'hold', digestHours: 0, destinations: ['telegram'], commit: false, limits: { ...DEFAULT_LIMITS } }, f.userData);
+  autopilot.state = 'running';
+  let read!: (id?: string) => Promise<TurnContext | undefined>;
+  const drafts: { title: string; text: string; context: string }[] = [];
+  const workspace: RemoteWorkspace = { chats: () => [], create: () => undefined, send: async () => { assert.fail('Opening a chat must not send a request'); }, handle: async () => {},
+    setContext: reader => { read = reader; }, compose: (title, text, context) => { drafts.push({ title, text, context }); return 'chat1'; } };
+  f.control.attach(workspace, f.userData);
+  assert.match((await read())!.label, /forms \(running\)/);
+  const result = await f.control.autopilotAction({ action: 'chat', name: 'forms' });
+  assert.equal(result.done, 'chat');
+  assert.deepEqual(drafts, [{ title: 'Autopilot: forms', text: '', context: autopilot.id }]);
+  assert.equal(autopilot.state, 'running');
+  assert.equal(f.control.missions.list().length, 0);
+  f.control.attach({ ...workspace, compose: () => undefined }, f.userData);
+  await assert.rejects(f.control.autopilotAction({ action: 'chat', name: 'forms' }), /chat limit/);
+  f.control.attach(workspace, '/somewhere-else');
+  assert.equal(await read(), undefined);
+  await assert.rejects(f.control.autopilotAction({ action: 'chat', name: 'forms' }), /Open the Autopilot repository/);
+  f.control.attach(workspace, f.userData);
+  await f.control.repositories.remove(repository);
+  await assert.rejects(read(autopilot.id), /approved|repository/i);
+  assert.equal(drafts.length, 1);
+});
 
 test('the remote polls only while it is on and has a token, and restarts when the token changes', async () => {
   const f = await fixture();

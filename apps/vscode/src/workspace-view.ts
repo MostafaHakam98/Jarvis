@@ -269,7 +269,7 @@ export async function startWorkspace() {
     }
     if (message.type === 'routinesStatus') { for (const id of frames.keys()) deliver(id, message); return; }
     switch (message.type) {
-      case 'autopilot': autopilot.receive(message); paintAutopilotButton(message.snapshot); return;
+      case 'autopilot': autopilot.receive(message); paintAutopilotButton(message.snapshot); if (message.done === 'chat' && !message.problem) toChats(); return;
       case 'catchupPanel': showCatchup(message.open, false); return;
       case 'catchupBusy': catchup.loading(message.text); return;
       case 'catchup':

@@ -189,7 +189,7 @@ export const AutopilotSpecSchema = z.object({
 /** The Autopilot view's requests. check: readiness without starting. draft: define the workflow together with an agent. */
 export const AutopilotRequestSchema = z.object({
   type: z.literal('autopilot'),
-  action: z.enum(['status', 'save', 'check', 'start', 'pause', 'resume', 'stop', 'remove', 'decide', 'item', 'draft', 'preview', 'ping', 'allowAuto']),
+  action: z.enum(['status', 'chat', 'save', 'check', 'start', 'pause', 'resume', 'stop', 'remove', 'decide', 'item', 'draft', 'preview', 'ping', 'allowAuto']),
   name: z.string().min(1).max(28).optional(), spec: AutopilotSpecSchema.optional(),
   decision: z.string().max(20).optional(), option: z.enum(['approve', 'replan', 'continue', 'retry', 'skip', 'abort', 'extend', 'done', 'apply', 'ignore', 'fix', 'finish']).optional(),
   item: z.string().max(20).optional(), itemAction: z.enum(['skip', 'retry']).optional(),
