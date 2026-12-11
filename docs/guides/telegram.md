@@ -48,6 +48,8 @@ If Telegram is connected to **VS Code**, keep that VS Code window running. Hidin
 
 If Telegram is connected to **desktop**, close its window to the tray. Do not choose **Quit Jarvis**. Optional **Start Jarvis at login** starts that profile after login; it does not wake the computer.
 
+The VS Code connection is stored per folder path. If you move the project folder, the extension offers once to copy it, with the folder's chats and saved work, to the new location; the old copy stays in place and approved repositories are not changed. See [after you move a project folder](recovery.md#after-you-move-a-project-folder) for the conditions, including opening the folder once with a current build before the move.
+
 Test `/status` from mobile data before leaving. Switching hosts preserves the bot and pairing, but does not copy one host's chat history into another. If changing hosts, open the same repository and paste a short handoff into the destination chat before clicking Connect. Avoid concurrent edits to the same files from separate agents.
 
 ## Updates, approvals and attachments from the phone

@@ -5,6 +5,7 @@ import { checkSync, lockSync } from 'proper-lockfile';
 import { z } from 'zod';
 import { ActionFailure } from '@jarvis/audio/errors';
 import { imageInput } from './attachments.js';
+import { workStoreDirectory } from './workspace-stores.js';
 
 const text = z.string().max(200_000);
 const id = z.string().min(1).max(200);
@@ -27,6 +28,8 @@ const work = z.object({
   handoff: z.object({ text, title: text }).optional(),
   queue: z.array(WorkItemSchema).max(11), active: WorkItemSchema.optional(),
 });
+/** A saved work record, as RecoveryStore reads it; moving a store validates each record with it. */
+export const WorkRecordSchema = work;
 export type WorkRecovery = Omit<z.infer<typeof work>, 'version' | 'workspace' | 'pane' | 'revision'>;
 export interface WorkJournal { load(): WorkRecovery | undefined; save(value: WorkRecovery): void; dispose?(): void }
 export const MAX_RECOVERY_BYTES = 64 * 1024 * 1024;
@@ -41,7 +44,7 @@ export class RecoveryStore implements WorkJournal {
   private disposed = false;
   private releaseRun: (() => void) | undefined;
   constructor(root: string, private readonly workspace: string, private readonly pane: string) {
-    this.path = join(root, 'work', hash(workspace), `${hash(pane)}.json`);
+    this.path = join(workStoreDirectory(root, workspace), `${hash(pane)}.json`);
   }
   private read() {
     try {

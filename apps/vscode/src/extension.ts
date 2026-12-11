@@ -5,7 +5,41 @@ import { ChatWorkspace } from './workspace.js';
 import { VOICE_KEY } from './voice.js';
 import { renderWorkspace } from './view.js';
 import { MAX_IMAGE_BYTES, readSelectedFiles } from './attachments.js';
+import { repositoryIdentity } from './repository-identity.js';
+import { prepareWorkspaceStores, type MoveAnswer } from './workspace-stores.js';
 import type { EditorContext, Platform, PickItem, Secrets } from './platform.js';
+
+/** How long the Jarvis view waits for the store check before it opens anyway (unless a move offer is on screen). */
+const STORE_WAIT_MS = 15_000;
+
+/**
+ * When this window's folder moved, offer once to copy its chats, saved work and Telegram connection from
+ * the old path, before those stores open; then record the folder's identity. `offering` is called when the
+ * offer is shown. Never rejects: every error is logged and the stores open as they are.
+ */
+async function prepareStores(context: vscode.ExtensionContext, offering: () => void): Promise<void> {
+  const folder = vscode.workspace.workspaceFolders?.[0];
+  if (!folder || !vscode.workspace.isTrusted || process.env.JARVIS_SMOKE) return;
+  try {
+    const identity = await repositoryIdentity(folder.uri.fsPath);
+    const outcome = await prepareWorkspaceStores({
+      storage: context.globalStorageUri.fsPath, identity, folderPath: folder.uri.fsPath,
+      confirm: async (oldPath, newPath): Promise<MoveAnswer> => {
+        offering();
+        const answer = await vscode.window.showInformationMessage(`This repository moved from ${oldPath} to ${newPath}. Move its Jarvis data to the new location?`, {
+          modal: true,
+          detail: 'Jarvis copies the chats, saved work and Telegram connection of the old location to the new one. The old copy stays where it is. Not now keeps this location empty and does not ask again for it.',
+        }, 'Move', 'Not now');
+        return answer === 'Move' ? 'move' : answer === 'Not now' ? 'decline' : 'dismiss';
+      },
+    });
+    if (outcome.kind === 'failed') void vscode.window.showErrorMessage(`Jarvis could not move the data of ${outcome.from}: ${outcome.reason}`);
+    else if (outcome.kind === 'moved') {
+      const left = outcome.skipped.length ? ` ${outcome.skipped.length} unreadable file(s) stayed at the old location.` : '';
+      void vscode.window.showInformationMessage(`Jarvis copied ${outcome.chats} chat(s), ${outcome.work} saved work record(s)${outcome.telegram ? ' and the Telegram connection' : ''} from ${outcome.from}. The old copy stays there.${left}`);
+    }
+  } catch (error) { console.warn('Jarvis could not check whether this folder moved:', error); }
+}
 
 /** Saycraft became Jarvis: copy settings people chose under saycraft.* once. The old values are left in place. */
 async function migrateSettings(context: vscode.ExtensionContext) {
@@ -158,9 +192,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<{ pane
   const idle = () => { status.text = '$(mic) Jarvis'; status.tooltip = 'Talk to your coding agent (Ctrl+Alt+Space)'; };
   idle(); status.show();
 
+  // One check per activation. The stores open after it, or after STORE_WAIT_MS when Git is slow; once the
+  // move offer is on screen, they wait for the answer and the copy, so they never open in the middle of it.
+  let offering = false;
+  const storesReady = prepareStores(context, () => { offering = true; });
+  const waitForStores = async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(true), STORE_WAIT_MS); });
+    try { if (await Promise.race([storesReady.then(() => false), late]) && offering) await storesReady; }
+    finally { clearTimeout(timer); }
+  };
+
   let viewCreated: (() => void) | undefined;
   // Focusing the view creates it asynchronously the first time; wait for it so the first shortcut press works.
   const open = async (): Promise<ChatWorkspace | undefined> => {
+    await waitForStores();
     const ready = panel ? Promise.resolve() : new Promise<void>(resolve => { viewCreated = resolve; setTimeout(resolve, 5000); });
     await vscode.commands.executeCommand('saycraft.voice.focus');
     await ready;
@@ -170,7 +216,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<{ pane
     status,
     vscode.window.onDidChangeActiveTextEditor(editor => { if (editor?.document.uri.scheme === 'file') sourceEditor = editor; }),
     vscode.window.registerWebviewViewProvider('saycraft.voice', {
-      resolveWebviewView(view) {
+      async resolveWebviewView(view) {
+        // The chat, work and Telegram stores open at this folder's path only after a confirmed move finished.
+        let disposed = false;
+        const closed = view.onDidDispose(() => { disposed = true; });
+        await waitForStores();
+        closed.dispose();
+        if (disposed) return;
         telegram?.dispose(); panel?.dispose();
         const platform = vscodePlatform(context, view, () => vscode.window.activeTextEditor ?? sourceEditor);
         platform.connections = { connect: async pane => { await telegram?.connect(pane); }, show: async () => { await telegram?.show(); } };

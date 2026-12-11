@@ -38,4 +38,28 @@ The journal is bounded to 64 MB per chat, with the existing ten pending-request 
 
 A short execution lease rejects recovery while another owner is running; after a crash it must expire before recovery. Revision checks reject stale windows sharing the same journal. This does not coordinate distinct profiles/machines or independent provider processes. Disk-full, hardware loss, unsupported storage semantics, provider-side effects and abrupt power loss cannot be made transactional with a local file. No exactly-once external execution guarantee is made.
 
+## After you move a project folder
+
+Chats, saved work and the VS Code Telegram connection are stored per folder path, so a project opened from a new location starts empty. The VS Code extension can bring them along once (source only, not yet in an installed build).
+
+Before you move the folder, open it once in VS Code with a build that contains this change. Jarvis then records the repository's identity (its root commit and normalized remote) next to the old path. After the move the old path is gone, so its identity can no longer be read; a folder that was never opened with such a build cannot be matched.
+
+When you then open the moved folder in a trusted VS Code window, Jarvis asks before it opens the Jarvis view: "This repository moved from `<old path>` to `<new path>`. Move its Jarvis data to the new location?"
+
+- **Move** copies the chats, saved work and Telegram connection to the new location and reports how many were copied. Unreadable files stay at the old location and are counted in that message. Recovered requests come back paused, as after a restart.
+- **Not now** leaves the new location empty and does not ask again for this location.
+- **Escape** (closing the dialog) changes nothing; Jarvis asks again the next time this folder is opened.
+
+The old copy always stays where it was, in the host profile's `chats/` and `work/` directories and the old `telegram-*.json` file; Jarvis never deletes it. Remove it yourself once you no longer need it.
+
+Jarvis offers the move only when all of these hold, and otherwise opens the new location as it is:
+
+- the folder is in Git, has commits and a usable remote, and Git answered in time (a folder without that identity is never matched);
+- exactly one earlier location holds the same repository (the same root commits and remote); a different repository with the same remote, such as a fresh repository pushed to it, is never offered another repository's data;
+- the old location is gone or holds a different repository; a linked worktree or a copy that still exists is not a move;
+- the new location has no chats, saved work or Telegram connection of its own; two locations' data are never merged;
+- no saved work of the old location is still running in another window (close that window, or wait for its short lease to expire, then reopen the folder).
+
+The desktop app and the executor do not offer this move. Autopilot and Telegram approvals of a moved repository are not changed by it; re-approving a moved repository is a separate step.
+
 See [automated coverage and manual acceptance](../verification/recovery.md).

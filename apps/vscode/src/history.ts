@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { ActionFailure } from '@jarvis/audio/errors';
 import type { Entry } from './chat.js';
 import { AnswerSchema } from './protocol.js';
+import { chatStoreDirectory } from './workspace-stores.js';
 
 const text = z.string().max(200_000);
 const question = z.object({ question: text, header: z.string().optional(), options: z.array(z.object({ label: text, description: text.optional() })).max(100), multiSelect: z.boolean() });
@@ -33,6 +34,8 @@ const snapshot = z.object({
   updatedAt: z.number().finite(), source: z.enum(['jarvis', 'claude', 'codex', 'gemini']),
   conversation: z.object({ id: z.string(), title: z.string() }).optional(), entries: z.array(entry).max(100_000),
 });
+/** A saved chat archive, as HistoryStore reads it; moving a store validates each archive with it. */
+export const HistorySnapshotSchema = snapshot;
 export type HistorySnapshot = z.infer<typeof snapshot>;
 export type HistoryItem = Pick<HistorySnapshot, 'id' | 'title' | 'agent' | 'updatedAt' | 'source'> & { messages: number };
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -45,13 +48,13 @@ export function inactiveEntries(entries: Entry[]): Entry[] {
     : item.kind === 'tool' && item.status === 'running' ? { ...item, status: 'error', output: 'Interrupted before completion.' } : item);
 }
 
-/** One atomic file per chat, isolated by workspace. Writes coalesce while tokens stream. */
+/** One atomic file per chat under `<storage>/chats/<workspace hash>`, isolated by workspace. Writes coalesce while tokens stream. */
 export class HistoryStore {
   private readonly directory: string;
   private readonly pending = new Map<string, HistorySnapshot>();
   private timer: ReturnType<typeof setTimeout> | undefined;
-  constructor(root: string, workspace: string, private readonly problem: (text: string) => void = () => {}) {
-    this.directory = join(root, hash(workspace));
+  constructor(storage: string, workspace: string, private readonly problem: (text: string) => void = () => {}) {
+    this.directory = chatStoreDirectory(storage, workspace);
   }
   save(value: HistorySnapshot) {
     this.pending.set(value.id, { ...value, entries: [...value.entries] });

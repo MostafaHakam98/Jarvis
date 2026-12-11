@@ -1,9 +1,9 @@
 import { nativePowerProbe, powerReadiness } from '../power-readiness.js';
 import * as vscode from 'vscode';
-import { createHash } from 'node:crypto';
 import { SleepInhibitor } from '../sleep-inhibitor.js';
 import { basename, join } from 'node:path';
 import { TelegramConnection } from './telegram.js';
+import { telegramStoreFile } from '../workspace-stores.js';
 import { JsonFile, memento } from '../../../desktop/src/store.js';
 import type { DesktopState } from '../../../desktop/src/platform.js';
 import { RemoteSpeech } from '../../../desktop/src/remote/speech.js';
@@ -25,8 +25,7 @@ export class ExtensionTelegram {
   private readonly replies: RemoteReplies;
   constructor(context: vscode.ExtensionContext, base: Platform, private readonly workspace: ChatWorkspace,
     private readonly post: (message: WorkspaceHostMessage | DesktopHostMessage) => void) {
-    const key = createHash('sha256').update(base.folder?.path ?? 'no-folder').digest('hex').slice(0, 24);
-    const state = new JsonFile<DesktopState>(join(base.storage, `telegram-${key}.json`), { global: {}, folders: {} }, message => { void vscode.window.showWarningMessage(message); });
+    const state = new JsonFile<DesktopState>(telegramStoreFile(base.storage, base.folder?.path ?? 'no-folder'), { global: {}, folders: {} }, message => { void vscode.window.showWarningMessage(message); });
     const listeners = new Set<(affects: (key: string) => boolean) => void>();
     // Each VS Code window owns its enable flag. A global flag would make all windows compete on a click.
     const settings: Settings = {
