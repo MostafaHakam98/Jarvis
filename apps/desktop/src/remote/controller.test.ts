@@ -1,12 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Secrets } from '../../../vscode/src/platform.js';
 import type { DesktopState } from '../platform.js';
 import { DesktopSettings } from '../settings.js';
 import { JsonFile } from '../store.js';
+import type { AutopilotRequest } from '../../../vscode/src/protocol.js';
+import { DEFAULT_ANSWER_HOURS, DEFAULT_LIMITS, presetRules } from './autopilot-policy.js';
 import { RemoteControl, TELEGRAM_TOKEN_ENV, TELEGRAM_TOKEN_KEY, type RemoteControlOptions } from './controller.js';
 import { TELEGRAM_CAPABILITIES, TelegramError } from './telegram.js';
 import type { Inbound, Outbound } from './types.js';
@@ -375,4 +379,157 @@ test('calendar routines, the agenda and a full mission run through Telegram with
   const snapshot = f.control.routinesSnapshot();
   assert.equal(snapshot.missions![0]!.verdict, 'verified'); assert.equal(snapshot.routines[0]!.every, 'weekdays 08:00 UTC'); assert.equal(snapshot.routines[0]!.notify, 'changes');
   f.control.stop();
+});
+
+test('the session workdir: a mission runs in the branch worktree it names, and a folder outside the repository is refused before any session', async context => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'jarvis-session-workdir-'))); context.after(() => rm(root, { recursive: true, force: true }));
+  const repo = join(root, 'repo'); const worktree = join(repo, '.tmp', 'branch'); const away = join(root, 'away'); const outside = join(root, 'outside');
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' });
+  execFileSync('git', ['init', '-q', '-b', 'main', repo]); git('config', 'user.email', 'test@example.com'); git('config', 'user.name', 'Test');
+  await writeFile(join(repo, 'README.md'), 'base\n'); git('add', '-A'); git('-c', 'core.hooksPath=.no-hooks', 'commit', '-q', '-m', 'base');
+  git('worktree', 'add', '-q', '-b', 'FT-x-HA', worktree); git('worktree', 'add', '-q', '-b', 'FT-away-HA', away); execFileSync('git', ['init', '-q', outside]);
+  const sessions: string[] = [];
+  const f = await fixture({}, { openRepository: () => {}, routineSession: (task, path) => (sessions.push(path), {
+    workspace: { chats: () => [], create: () => undefined, send: async () => {}, handle: async () => {} },
+    observe: () => ({ dispose() {} }), dispose() {}, run: async () => `No plan for ${task.name}.`,
+  }) });
+  context.after(() => f.control.stop());
+  f.state.data.global.remotePairing = { userId: '42', chatId: '42', pairedAt: 0 };
+  f.stored.set(TELEGRAM_TOKEN_KEY, 'saved-token');
+  f.control.attach(undefined, repo); await f.control.allowCurrentFolder();
+  const repository = f.control.repositories.list()[0]!;
+  await f.settings.update('remoteEnabled', true); await f.control.refresh(); await tick(); await tick();
+  const mission = (name: string, workdir: string) => f.control.missions.create({ name, repository: repository.name, repositoryPath: repository.path,
+    objective: 'Inspect the README.', agent: 'codex', mode: 'ask', workdir });
+
+  await mission('inside', worktree); await f.control.missions.tick();
+  assert.deepEqual(sessions, [worktree], 'the turn runs in the branch worktree, not the approved root');
+  await f.control.missions.abort('inside');
+
+  await mission('outside', outside); await f.control.missions.tick();
+  assert.deepEqual(sessions, [worktree], 'no session is created for a folder outside the repository');
+  assert.match(f.control.missions.find('outside').decision?.text ?? '', /The worktree is not part of the approved repository/);
+
+  await mission('away', away); await f.control.missions.tick();
+  assert.deepEqual(sessions, [worktree], 'a registered worktree outside the approved folder gets no session either');
+  assert.match(f.control.missions.find('away').decision?.text ?? '', /The worktree is not part of the approved repository/);
+});
+
+/**
+ * A real repository whose main checkout is dirty and on another branch than the Autopilot's: one commit (with a .gitignore),
+ * the main checkout on feature/main, and an uncommitted change to README.md. The remote runs and is paired, so the owner
+ * check passes; every agent turn is scripted, so no provider is reached. Cleanup stops the remote, then removes the folders.
+ */
+async function dirtyCheckout(context: { after(action: () => Promise<void>): void }, options: { gitignore?: string; tmp?: 'symlink' } = {}) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'jarvis-autopilot-worktree-')));
+  let stop = () => {};
+  context.after(async () => { stop(); await rm(root, { recursive: true, force: true }); });
+  const repo = join(root, 'repo'); const outside = join(root, 'outside');
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const main = (...args: string[]) => git(repo, ...args);
+  execFileSync('git', ['init', '-q', '-b', 'feature/main', repo]); main('config', 'user.email', 'test@example.com'); main('config', 'user.name', 'Test');
+  // A missing hooks folder keeps your global Git hooks (post-checkout runs on worktree add) out of the test.
+  main('config', 'core.hooksPath', join(root, '.no-hooks'));
+  await writeFile(join(repo, '.gitignore'), options.gitignore ?? '.tmp/\n'); await writeFile(join(repo, 'README.md'), 'base\n');
+  main('add', '-A'); main('commit', '-q', '-m', 'base');
+  if (options.tmp === 'symlink') { await mkdir(outside); await symlink(outside, join(repo, '.tmp')); }
+  await writeFile(join(repo, 'README.md'), 'base\nyour unfinished change\n');
+  const sessions: string[] = [];
+  const f = await fixture({}, { openRepository: () => {}, routineSession: (task, path) => (sessions.push(path), {
+    workspace: { chats: () => [], create: () => undefined, send: async () => {}, handle: async () => {} },
+    observe: () => ({ dispose() {} }), dispose() {}, run: async () => `No plan for ${task.name}.`,
+  }) });
+  stop = () => f.control.stop();
+  const phone = { channel: 'telegram' as const, userId: '42', chatId: '42' };
+  f.state.data.global.remotePairing = { userId: '42', chatId: '42', pairedAt: 0 };
+  f.stored.set(TELEGRAM_TOKEN_KEY, 'saved-token');
+  f.control.attach(undefined, repo); await f.control.allowCurrentFolder();
+  const repository = f.control.repositories.list()[0]!.name;
+  await f.settings.update('remoteEnabled', true); await f.control.refresh(); await tick(); await tick();
+  const spec = (branch: string): NonNullable<AutopilotRequest['spec']> => ({ name: 'wt', repository, endpoint: 'The README describes the project.', acceptance: [],
+    roadmap: '- [ ] Describe the project in the README', playbook: '', agent: 'codex', fallbacks: [], mode: 'ask', rules: presetRules('balanced'),
+    answerWithinHours: DEFAULT_ANSWER_HOURS, whileWaiting: 'hold', digestHours: 6, destinations: ['telegram'], commit: true, branch, limits: { ...DEFAULT_LIMITS } });
+  const before = { status: main('status', '--porcelain'), readme: await readFile(join(repo, 'README.md')) };
+  /** The main checkout is exactly as you left it: same branch, same status byte for byte, nothing stashed, your change in place. */
+  const unchanged = async () => {
+    assert.equal(main('rev-parse', '--abbrev-ref', 'HEAD').trim(), 'feature/main', 'the main checkout stays on its branch');
+    assert.equal(main('status', '--porcelain'), before.status, 'the main checkout\'s status is byte-identical');
+    assert.equal(main('stash', 'list'), '', 'nothing was stashed');
+    assert.deepEqual(await readFile(join(repo, 'README.md')), before.readme, 'your uncommitted change is untouched');
+  };
+  const worktrees = () => main('worktree', 'list', '--porcelain').split('\n').filter(line => line.startsWith('worktree ')).map(line => line.slice('worktree '.length));
+  const branchExists = (branch: string) => { try { main('rev-parse', '--verify', '--quiet', `refs/heads/${branch}`); return true; } catch { return false; } };
+  const deliver = async (name: string, args: string) => { await f.started.at(-1)!.deliver({ kind: 'command', from: phone, name, args }); await f.control.bridge.flush(); };
+  const texts = () => f.sent.flatMap(message => message.kind === 'text' ? [message.text] : []);
+  return { f, repo, outside, git, main, spec, unchanged, worktrees, branchExists, deliver, texts, sessions, target: join(repo, '.tmp/autopilot-wt') };
+}
+
+test('Autopilot startWorktree: the sent settings are saved first, the run starts in a new worktree on its branch, and the dirty main checkout is untouched', async context => {
+  const d = await dirtyCheckout(context);
+  await d.f.control.autopilotAction({ action: 'save', spec: d.spec('FT-old-HA') });
+  assert.equal(d.f.control.autopilots.find('wt').branch, 'FT-old-HA');
+  const result = await d.f.control.autopilotAction({ action: 'startWorktree', name: 'wt', spec: d.spec('FT-x-HA') });
+  assert.equal(result.problem, undefined);
+  const autopilot = d.f.control.autopilots.find('wt');
+  assert.equal(autopilot.branch, 'FT-x-HA', 'the sent settings were saved before starting, replacing the saved branch');
+  assert.ok(existsSync(d.target), 'the worktree folder exists');
+  assert.deepEqual(d.worktrees(), [d.repo, d.target]);
+  assert.equal(d.git(d.target, 'rev-parse', '--abbrev-ref', 'HEAD').trim(), 'FT-x-HA', 'the worktree is on the Autopilot\'s branch');
+  assert.ok(!d.branchExists('FT-old-HA'), 'nothing was made from the replaced settings');
+  assert.equal(autopilot.workdir, d.target, 'the run is bound to the new worktree');
+  assert.equal(autopilot.state, 'running');
+  assert.equal(result.notice, 'wt started in the worktree .tmp/autopilot-wt. Your main checkout is untouched. Jarvis reports on your channel.');
+  assert.equal(result.checks?.name, 'wt');
+  await d.unchanged();
+  await d.f.control.autopilots.stop('wt');
+  for (const path of d.sessions) assert.equal(path, d.target, 'any agent turn ran in the worktree');
+});
+
+test('Autopilot startWorktree refused (.tmp/ is not ignored): a problem and the readiness checks come back, no worktree is added, and the Autopilot stays a draft', async context => {
+  const d = await dirtyCheckout(context, { gitignore: 'node_modules/\n' });
+  const result = await d.f.control.autopilotAction({ action: 'startWorktree', name: 'wt', spec: d.spec('FT-x-HA') });
+  assert.match(result.problem ?? '', /Add \.tmp\/ to \.gitignore first/);
+  assert.equal(result.notice, undefined);
+  assert.equal(result.checks?.name, 'wt');
+  assert.equal(result.checks?.items.find(check => check.id === 'worktree')?.level, 'blocked', 'the checks still show the way out');
+  assert.deepEqual(d.worktrees(), [d.repo], 'no worktree was added');
+  assert.ok(!existsSync(join(d.repo, '.tmp')));
+  assert.ok(!d.branchExists('FT-x-HA'), 'no branch was created');
+  const autopilot = d.f.control.autopilots.find('wt');
+  assert.equal(autopilot.state, 'draft'); assert.equal(autopilot.workdir, undefined);
+  assert.deepEqual(d.sessions, [], 'no agent turn started');
+  await d.unchanged();
+});
+
+test('Autopilot startWorktree refused (.tmp is a symlink out of the repository): nothing is created there and the main checkout is untouched', async context => {
+  const d = await dirtyCheckout(context, { tmp: 'symlink' });
+  const result = await d.f.control.autopilotAction({ action: 'startWorktree', name: 'wt', spec: d.spec('FT-x-HA') });
+  assert.match(result.problem ?? '', /\.tmp\/autopilot-wt does not resolve inside the repository/);
+  assert.deepEqual(d.worktrees(), [d.repo], 'no worktree was added');
+  assert.ok(!existsSync(join(d.outside, 'autopilot-wt')), 'nothing was created in the folder the symlink points to');
+  assert.ok(!d.branchExists('FT-x-HA'), 'no branch was created');
+  assert.equal(d.f.control.autopilots.find('wt').state, 'draft');
+  await d.unchanged();
+});
+
+test('/autopilot: start on a dirty main checkout points at /autopilot worktree, which starts in a new worktree and leaves the main checkout alone', async context => {
+  const d = await dirtyCheckout(context);
+  await d.f.control.autopilotAction({ action: 'save', spec: d.spec('FT-x-HA') });
+  await d.deliver('autopilot', 'start wt');
+  const refusal = d.texts().find(text => text.includes('Not ready')) ?? '';
+  assert.match(refusal, /Working folder: 1 uncommitted change\(s\) in the main checkout, which is on feature\/main, not FT-x-HA/);
+  assert.ok(refusal.includes('/autopilot worktree wt'), `the refusal names the way out: ${refusal}`);
+  assert.equal(d.f.control.autopilots.find('wt').state, 'draft');
+  assert.deepEqual(d.worktrees(), [d.repo]);
+  await d.unchanged();
+
+  await d.deliver('autopilot', 'worktree wt');
+  const started = d.texts().find(text => text.startsWith('wt started in the worktree')) ?? '';
+  assert.match(started, /^wt started in the worktree \.tmp\/autopilot-wt\. Your main checkout and its changes are untouched\./);
+  const autopilot = d.f.control.autopilots.find('wt');
+  assert.equal(autopilot.state, 'running'); assert.equal(autopilot.workdir, d.target);
+  assert.deepEqual(d.worktrees(), [d.repo, d.target]);
+  assert.equal(d.git(d.target, 'rev-parse', '--abbrev-ref', 'HEAD').trim(), 'FT-x-HA');
+  await d.unchanged();
+  await d.f.control.autopilots.stop('wt');
 });

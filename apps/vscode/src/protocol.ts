@@ -154,6 +154,8 @@ export interface AutopilotView {
   agent: AgentId; fallbacks: AgentId[]; reviewer?: AgentId; mode: 'ask' | 'auto' | 'full';
   rules: Record<AutopilotRuleKey, AutopilotRuleAction>; preset: string; answerWithinHours: number; whileWaiting: 'continue' | 'hold'; digestHours: number; destinations: string[];
   commit: boolean; branch?: string; afterItem?: string; pushBranches?: boolean; limits: import('../../desktop/src/remote/autopilot-policy.js').Limits;
+  /** The working folder relative to the repository, when it is not the main checkout (the worktree holding the Autopilot's branch). */
+  workdir?: string;
   state: import('../../desktop/src/remote/autopilot-policy.js').AutopilotState; hold?: string; verdict?: string;
   items: AutopilotItemView[]; decisions: AutopilotDecisionView[]; quota: { agent: AgentId; text: string; out: boolean }[];
   log: { at: number; text: string; level: 'info' | 'good' | 'warn' | 'bad' }[];
@@ -186,10 +188,14 @@ export const AutopilotSpecSchema = z.object({
   destinations: z.array(z.string().min(1).max(260)).min(1).max(6), commit: z.boolean(), branch: z.string().max(100).optional(), afterItem: command.optional(), pushBranches: z.boolean().optional(),
   limits: z.object({ itemMinutes: z.number().int().min(10).max(480), hours: z.number().int().min(1).max(336), retries: z.number().int().min(0).max(5), endpointRounds: z.number().int().min(0).max(5), reserve: z.number().int().min(0).max(50) }),
 });
-/** The Autopilot view's requests. check: readiness without starting. draft: define the workflow together with an agent. */
+/**
+ * The Autopilot view's requests. check: readiness without starting. draft: define the workflow together with an agent.
+ * startWorktree: the dirty-main-checkout way out; creates a worktree on the Autopilot's branch under .tmp/ and starts there.
+ * Like start, it may carry the editor's spec, which the host saves before starting; without one it starts with the saved settings.
+ */
 export const AutopilotRequestSchema = z.object({
   type: z.literal('autopilot'),
-  action: z.enum(['status', 'save', 'check', 'start', 'pause', 'resume', 'stop', 'remove', 'decide', 'item', 'draft', 'preview', 'ping', 'allowAuto']),
+  action: z.enum(['status', 'save', 'check', 'start', 'startWorktree', 'pause', 'resume', 'stop', 'remove', 'decide', 'item', 'draft', 'preview', 'ping', 'allowAuto']),
   name: z.string().min(1).max(28).optional(), spec: AutopilotSpecSchema.optional(),
   decision: z.string().max(20).optional(), option: z.enum(['approve', 'replan', 'continue', 'retry', 'skip', 'abort', 'extend', 'done', 'apply', 'ignore', 'fix', 'finish']).optional(),
   item: z.string().max(20).optional(), itemAction: z.enum(['skip', 'retry']).optional(),

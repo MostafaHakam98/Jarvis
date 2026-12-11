@@ -179,6 +179,10 @@ try {
       assert.deepEqual((await posted(page)).at(-1), { type: 'autopilot', action: 'preview', preview: { repository: 'hive', roadmapFile: M5, roadmapSection: 'M7' } });
       await emit(page, { type: 'autopilot', snapshot, done: 'preview', preview: { ...suggestion.preview, section: 'M7', found: false, work: [], criteria: [] } });
       assert.match(await editor.locator('.apPreviewHead').textContent() ?? '', /No heading matches "M7"/);
+      // A section name that fits more than one heading shows the host's warning under the summary.
+      const ambiguous = '"M7" matches 2 headings ("M7 - Wiki", "M7 - Later"); Autopilot uses "M7 - Wiki". Name the whole heading to choose another.';
+      await emit(page, { type: 'autopilot', snapshot, done: 'preview', preview: { ...suggestion.preview, section: 'M7', warning: ambiguous } });
+      assert.equal(await editor.locator('.apPreview .apHint.warn').textContent(), ambiguous);
       await editor.locator('button', { hasText: 'Cancel' }).click();
 
       // Filling it in yourself: a template fills a workplace shape with a gate and interruption handling.
@@ -227,7 +231,40 @@ try {
       assert.ok(await editor.isVisible());
       assert.equal(await editor.locator('.apCheckItem[data-level="blocked"]').count(), 1);
       await editor.locator('.apEditorFooter').screenshot({ path: `.tmp/ui/autopilot-checks-${name}.png` });
+      // The dirty-checkout way out starts with the form as it is when clicked (saved first), not with the settings of the last check.
+      await editor.locator('button', { hasText: 'Check readiness' }).click();
+      assert.equal((await posted(page)).at(-1)!.action, 'check');
+      const worktreeCheck = { id: 'worktree', label: 'Main checkout', level: 'blocked', detail: '2 uncommitted change(s) in the main checkout.', action: { kind: 'worktree', path: '.tmp/autopilot-aramco-migration', label: 'Start in a new worktree' } };
+      // The host saved it during the check, so the snapshot now lists it; its name must not count as taken.
+      const saved = { ...snapshot, autopilots: [...snapshot.autopilots, { ...hive, name: 'aramco-migration', repository: 'work', state: 'draft', items: [], decisions: [] }] };
+      await emit(page, { type: 'autopilot', snapshot: saved, done: 'check', checks: { name: 'aramco-migration', items: [worktreeCheck] } });
+      const worktree = editor.locator('.apCheckAction', { hasText: 'Start in a new worktree' });
+      assert.ok(await worktree.isEnabled(), 'the worktree button is usable right after the check');
+      await editor.locator('input[placeholder="FT-roadmap-HA"]').fill('devel');
+      assert.ok(await worktree.isDisabled(), 'an invalid form disables the worktree button like Save and start');
+      await editor.locator('input[placeholder="FT-roadmap-HA"]').fill('FT-other-HA');
+      await editor.locator('textarea[placeholder^="How to work"]').fill('Edited after the check.');
+      assert.ok(await worktree.isEnabled());
+      await worktree.click();
+      const fromEditor = (await posted(page)).at(-1)!;
+      assert.equal(fromEditor.action, 'startWorktree'); assert.equal(fromEditor.name, 'aramco-migration');
+      const parsedWorktree = AutopilotRequestSchema.parse(fromEditor);
+      assert.equal(parsedWorktree.spec!.name, 'aramco-migration'); assert.equal(parsedWorktree.spec!.branch, 'FT-other-HA'); assert.equal(parsedWorktree.spec!.playbook, 'Edited after the check.');
+      assert.equal(await editor.locator('.apCheckAction', { hasText: 'Starting…' }).count(), 1);
+      // A refusal keeps the editor with every field as typed; a start that went through closes it.
+      await emit(page, { type: 'autopilot', snapshot: saved, done: 'startWorktree', problem: 'The branch FT-other-HA is checked out elsewhere.', checks: { name: 'aramco-migration', items: [worktreeCheck] } });
+      assert.ok(await editor.isVisible(), 'a refused worktree start keeps the editor');
+      assert.equal(await editor.locator('input[placeholder="FT-roadmap-HA"]').inputValue(), 'FT-other-HA');
+      assert.match(await pane.locator('.apNotice').textContent() ?? '', /checked out elsewhere/);
+      await editor.locator('.apCheckAction', { hasText: 'Start in a new worktree' }).click();
+      assert.equal((await posted(page)).at(-1)!.action, 'startWorktree');
+      await emit(page, { type: 'autopilot', snapshot: saved, done: 'startWorktree', notice: 'aramco-migration started in the worktree .tmp/autopilot-aramco-migration.', checks: { name: 'aramco-migration', items: [] } });
+      assert.equal(await pane.locator('.apEditor').count(), 0, 'a successful worktree start closes the editor');
+      // Save and start that went through closes the editor too (reopened on the saved card).
+      await pane.locator('.apCard[data-name="aramco-migration"]').locator('button', { hasText: 'Edit' }).click();
+      editor = pane.locator('.apEditor'); await editor.waitFor();
       await editor.locator('button', { hasText: 'Save and start' }).click();
+      assert.equal((await posted(page)).at(-1)!.action, 'start');
       await emit(page, { type: 'autopilot', snapshot, done: 'start', notice: 'aramco-migration started.', checks: { name: 'aramco-migration', items: [] } });
       assert.equal(await pane.locator('.apEditor').count(), 0, 'a successful start closes the editor');
       assert.ok(await pane.locator('.apList').isVisible());

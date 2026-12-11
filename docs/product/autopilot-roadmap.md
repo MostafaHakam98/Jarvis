@@ -9,7 +9,7 @@ The order is deliberate. J1 fixes what preparing this file revealed about runnin
 Nothing in this section is work: Autopilot reads only the milestone section you name.
 
 1. Install a build that contains PR #4 (it fixes running roadmaps in order and committing where the work is). The installed 0.14.0 extension does not contain it. Reload VS Code when idle.
-2. Start in the main checkout itself, clean and on a branch made from `FT-jarvis-next-level-roadmap-HA`. Until J1 is done, missions and the roadmap use the main checkout even when the branch lives in another worktree, so a separate worktree does not work yet. Autopilot runs only in the VS Code window that holds the Telegram connection; move it there (Connections, then "Connect this chat") only while the other window's Autopilots are paused.
+2. Start in the main checkout itself, clean and on a branch made from `FT-jarvis-next-level-roadmap-HA`. Once the first J1 item is in the installed build, the branch may instead live in another worktree: missions, the roadmap and commits then all use that worktree and the main checkout is left alone. Autopilot runs only in the VS Code window that holds the Telegram connection; move it there (Connections, then "Connect this chat") only while the other window's Autopilots are paused.
 3. In the Autopilot pane choose **Work through a roadmap**. Roadmap file `docs/product/autopilot-roadmap.md`, section `J1` (then `J2`, and so on). Section names are unique tokens; do not use a longer phrase.
 4. Done-when command: `npm run check && npm run test:ui` (typecheck, unit tests, build and the browser view tests; the browser tests need Chrome or `JARVIS_CHROME_PATH`).
 5. Suggested settings: Balanced rules; Claude works and Codex reviews (or the reverse); commit each finished item on a feature branch ending in `-HA`, for example `FT-autopilot-j1-HA`; no after-item command, so nothing is pushed.
@@ -30,11 +30,13 @@ Nothing in this section is work: Autopilot reads only the milestone section you 
 
 ## J1: Autopilot runs Jarvis itself
 
-- [ ] Run missions and read and tick the roadmap in the worktree where the Autopilot's branch is checked out
+- [x] Run missions and read and tick the roadmap in the worktree where the Autopilot's branch is checked out
   In `apps/desktop/src/remote/autopilot.ts`, `branchWorktree()` and `commitItem()` send commits to another worktree when the branch lives there, but `missions.create()` still receives `repositoryPath` and `roadmapPath()` resolves against it. So the agent edits the main checkout, the branch worktree has no changes to commit, and ticks land in the main checkout. Give missions and the roadmap the same workdir that commits use, keep the inside-the-repository check, and cover the branch-worktree case in `autopilot.test.ts`.
-- [ ] When commits are on and the main checkout is dirty, offer to start in a new branch worktree instead of only refusing
+- [x] Run the after-item command, gate checks, the endpoint (`doneWhen`) check and the review…
+- [x] Add a test that a roadmap tick made outside an item is not committed when the working folder is on a detached HEAD, a protected branch or another branch, stays pending, and logs "Roadmap tick not committed
+- [x] When commits are on and the main checkout is dirty, offer to start in a new branch worktree instead of only refusing
   Readiness currently blocks on a dirty tree. Offer a one-click action that runs `git worktree add` under the repository's ignored `.tmp/` with the Autopilot's branch, then starts there. Never stash, reset or commit the user's changes. Show the worktree path on the card.
-- [ ] Warn when a roadmap section name matches more than one heading, and prefer an exact heading match
+- [x] Warn when a roadmap section name matches more than one heading, and prefer an exact heading match
   `hasSection()` and `parseRoadmap()` in `apps/desktop/src/remote/roadmap.ts` take the first heading whose text contains the section, so `M1` also matches `M10`. Prefer a heading whose first word or whole text equals the section; keep the current substring match as the fallback; show the warning in the pane preview and in readiness. Tests in `roadmap.test.ts`.
 - [ ] Gate: Review the J1 commits on the branch and publish them as a draft PR yourself
 

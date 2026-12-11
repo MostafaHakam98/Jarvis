@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { hasSection, insertItems, parseItem, parseProposals, parseRoadmap, renderRoadmap, roadmapKey, roadmapSections, setMark } from './roadmap.js';
+import { findSection, hasSection, insertItems, parseItem, parseProposals, parseRoadmap, renderRoadmap, roadmapKey, roadmapSections, sectionWarning, setMark } from './roadmap.js';
 import { choose, observe, outUntil, refused, succeeded, type QuotaBook } from './quota.js';
 
 const ROADMAP = `# HIVE frontend roadmap
@@ -108,4 +108,76 @@ test('a long design document: one section, criteria apart from work, partial and
   assert.equal(setMark(DESIGN, work[1]!.key, 'todo', { section: 'M1' }), DESIGN, 'a partial item is not reset to unchecked');
   const inserted = insertItems(DESIGN, ['Date library codemod'], work[2]!.key, { section: 'M1' }).split('\n');
   assert.equal(inserted[inserted.indexOf('- [ ] Date library codemod') - 1], '  **Detail paragraph:** convert once at the presentation edge.');
+});
+
+test('a section name prefers an exact heading, falls back to a substring, and warns when it matches more than one', () => {
+  const doc = `# Plan
+
+### M10 - Later
+- [ ] Later work
+
+### M1 - Foundations
+- [ ] Foundation work
+
+## M2 - Old
+- [ ] Old work
+
+## M2 - New
+- [ ] New work
+
+## Extras: foundations of the docs
+- [ ] Docs work
+`;
+  // "M1" does not take the earlier "M10" heading.
+  assert.deepEqual(parseRoadmap(doc, { section: 'M1' }).map(item => item.text), ['Foundation work']);
+  const match = findSection(doc, 'M1')!;
+  assert.equal(match.title, 'M1 - Foundations'); assert.equal(match.level, 3); assert.equal(match.exact, true); assert.deepEqual(match.others, []);
+  assert.equal(doc.split('\n')[match.line], '### M1 - Foundations', 'the line number agrees with the document');
+  assert.equal(sectionWarning(doc, 'M1'), undefined);
+  const marked = setMark(doc, roadmapKey('Foundation work'), 'done', { section: 'M1' });
+  assert.match(marked, /- \[x\] Foundation work/); assert.match(marked, /- \[ \] Later work/);
+  assert.equal(setMark(doc, roadmapKey('Later work'), 'done', { section: 'M1' }), doc, 'an item of M10 is not marked through M1');
+  const inserted = insertItems(doc, ['More foundations'], undefined, { section: 'M1' }).split('\n');
+  assert.equal(inserted[inserted.indexOf('- [ ] More foundations') - 1], '- [ ] Foundation work');
+  // Whole-text match.
+  assert.equal(findSection(doc, 'm1 foundations')!.title, 'M1 - Foundations');
+  // Two exact headings: the first is used, the warning names both.
+  assert.deepEqual(parseRoadmap(doc, { section: 'M2' }).map(item => item.text), ['Old work']);
+  assert.deepEqual(findSection(doc, 'M2')!.others, ['M2 - New']);
+  const warning = sectionWarning(doc, 'M2')!;
+  assert.match(warning, /"M2" matches 2 headings \("M2 - Old", "M2 - New"\); Autopilot uses "M2 - Old"\. Name the whole heading/);
+  assert.equal(findSection(doc, 'M2 New')!.title, 'M2 - New', 'naming the whole heading chooses the other');
+  assert.equal(sectionWarning(doc, 'M2 New'), undefined);
+  // Substring fallback: still works, and warns only when the word is in more than one heading.
+  const fallback = findSection(doc, 'foundations')!;
+  assert.equal(fallback.title, 'M1 - Foundations'); assert.equal(fallback.exact, false); assert.deepEqual(fallback.others, ['Extras: foundations of the docs']);
+  assert.match(sectionWarning(doc, 'foundations')!, /matches 2 headings .*Autopilot uses "M1 - Foundations"/);
+  assert.equal(findSection(doc, 'docs')!.title, 'Extras: foundations of the docs');
+  assert.equal(sectionWarning(doc, 'docs'), undefined);
+  // Nothing matches.
+  assert.equal(hasSection(doc, 'M7'), false); assert.deepEqual(parseRoadmap(doc, { section: 'M7' }), []);
+  assert.equal(sectionWarning(doc, 'M7'), undefined); assert.equal(findSection(doc, '  --  '), undefined);
+  // Many matches: at most four are listed, long titles are clipped.
+  const many = Array.from({ length: 6 }, (_, index) => `## Task ${index} ${'x'.repeat(index === 0 ? 100 : 1)}\n- [ ] Item ${index}`).join('\n');
+  const listed = sectionWarning(many, 'task')!;
+  assert.match(listed, /^"task" matches 6 headings \(/); assert.match(listed, /"Task 3 x", \.\.\.\)/); assert.ok(!listed.includes('Task 4'));
+  assert.ok(!listed.includes('x'.repeat(100)), 'a long title is clipped');
+  // The section picker's view of the design document is unchanged.
+  assert.deepEqual(roadmapSections(DESIGN), [
+    { title: 'Frontend roadmap', level: 1, todo: 4, done: 1, criteria: 2 },
+    { title: '0. Summary', level: 2, todo: 1, done: 0, criteria: 0 },
+    { title: '9. Milestones', level: 2, todo: 3, done: 1, criteria: 2 },
+    { title: 'M1 \u2014 Foundations', level: 3, todo: 2, done: 1, criteria: 2 },
+    { title: 'M2 \u2014 Shared UI kit', level: 3, todo: 1, done: 0, criteria: 0 }]);
+});
+
+test('a whole-heading match beats an earlier first-word match, so naming the whole heading always selects it', () => {
+  const doc = '# R\n## Setup steps\n- [ ] Install\n## Setup\n- [ ] Configure\n## Setup notes\n- [ ] Write down\n';
+  const match = findSection(doc, 'Setup')!;
+  assert.equal(match.title, 'Setup'); assert.equal(match.exact, true); assert.deepEqual(match.others, [], 'no warning: the name is a whole heading');
+  assert.equal(sectionWarning(doc, 'Setup'), undefined);
+  assert.deepEqual(parseRoadmap(doc, { section: 'Setup' }).map(item => item.text), ['Configure']);
+  const doc2 = '# R\n## Setup steps\n- [ ] Install\n## Setup notes\n- [ ] Write down\n';
+  assert.match(sectionWarning(doc2, 'Setup') ?? '', /matches 2 headings/, 'two first-word matches still warn');
+  assert.equal(findSection(doc2, 'Setup notes')!.title, 'Setup notes', 'and the whole heading resolves it');
 });

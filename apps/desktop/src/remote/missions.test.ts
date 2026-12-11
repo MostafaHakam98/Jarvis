@@ -267,3 +267,35 @@ test('a retry keeps what the last attempt reported, every run is counted, reason
   assert.deepEqual(timeouts, [25 * 60_000, 20 * 60_000], 'the planner\'s verification times are used');
   assert.equal(f.missions.find('fix-bug').state, 'done');
 });
+
+test('a mission workdir carries into every agent turn and verification, while the approval check stays on the repository', async context => {
+  const f = await fixture(context);
+  const cwds: string[] = [];
+  Object.assign(f.host, { verify: async (command: string, cwd: string) => { f.verified.push(command); cwds.push(cwd); return { exitCode: 0, passed: true, output: 'ok', durationMs: 5 }; } });
+  const workdir = '/repos/hive/.wt/forms';
+  await f.create({ name: 'forms', repository: 'hive', repositoryPath: '/repos/hive', workdir });
+  assert.equal(f.missions.find('forms').workdir, workdir, 'the mission records its workdir');
+  f.reply(plan([{ title: 'Forms', instructions: 'Fix the form tabs.', verify: 'npm test -- forms' }], { finalVerify: 'npm run check' }));
+  await f.missions.tick(); await f.missions.decide('forms', undefined, 'approve');
+  f.reply('Fixed.\nSTEP RESULT: done');
+  await f.missions.tick(); await f.missions.tick();
+  assert.equal(f.missions.find('forms').state, 'done');
+  assert.equal(f.specs.length, 2, 'a plan and one step');
+  assert.deepEqual(f.specs.map(spec => spec.workdir), [workdir, workdir], 'the plan and the step both work in the workdir');
+  assert.deepEqual(f.specs.map(spec => spec.repositoryPath), ['/repos/hive', '/repos/hive'], 'the approved repository is unchanged');
+  assert.deepEqual(cwds, [workdir, workdir], 'step and final verification run in the workdir');
+
+  // Without a workdir (or with one equal to the repository) nothing changes: no workdir on specs, checks in the repository.
+  const g = await fixture(context);
+  const plain: string[] = [];
+  Object.assign(g.host, { verify: async (_command: string, cwd: string) => { plain.push(cwd); return { exitCode: 0, passed: true, output: 'ok', durationMs: 5 }; } });
+  await g.create({ workdir: '/repos/app' });
+  assert.equal('workdir' in g.missions.find('fix-bug'), false, 'a workdir equal to the repository is not stored');
+  g.reply(plan([{ title: 'Fix', instructions: 'Fix it.', verify: 'npm test' }], { finalVerify: 'npm run check' }));
+  await g.missions.tick(); await g.missions.decide('fix-bug', undefined, 'approve');
+  g.reply('Fixed.\nSTEP RESULT: done');
+  await g.missions.tick(); await g.missions.tick();
+  assert.equal(g.specs.length, 2);
+  assert.ok(g.specs.every(spec => !('workdir' in spec)), 'plain missions build specs without a workdir');
+  assert.deepEqual(plain, ['/repos/app', '/repos/app'], 'plain missions verify in the repository path');
+});

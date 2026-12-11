@@ -31,13 +31,13 @@ The editor has six short sections:
    - **Edit without asking; ask before commands.** Claude steps wait for your phone at every shell command.
    - **Ask my phone before each edit and command.**
 5. **When Jarvis comes back to you.** A preset (**Hands-off**, **Balanced**, **Close watch**) or a choice per situation; what happens when you do not answer; digests; destinations.
-6. **Delivery and limits.** Commit each finished item (only the files the item changed), the branch, an optional after-item command, and the time, retry and fix-round limits.
+6. **Delivery and limits.** Commit each finished item (only the files the item changed), the branch, an optional after-item command, and the time, retry and fix-round limits. When the branch is checked out in another worktree, Autopilot works and commits in that worktree, including each item's roadmap tick, and leaves the main checkout alone (see [Safety](#safety)).
 
 **Check readiness** shows what would block a start without changing anything. **Save and start** saves, then starts.
 
 ### Long design documents (for example the HIVE frontend roadmap)
 
-Point Autopilot at the document and name the milestone heading, for example `docs/architecture/frontend-roadmap.md` with section `M5`. The match ignores case and punctuation, so `m5` finds the M5 milestone heading whatever dashes or emphasis surround it.
+Point Autopilot at the document and name the milestone heading, for example `docs/architecture/frontend-roadmap.md` with section `M5`. The match ignores case and punctuation, so `m5` finds the M5 milestone heading whatever dashes or emphasis surround it. A heading whose whole text equals the section wins first, then one whose first word equals it, so `M1` picks `M1 - Foundations` and not an earlier `M10 - Later`, and `Setup` picks `Setup` even after `Setup steps`. Only when no heading matches that way does Autopilot fall back to the first heading that contains the name. If the name still fits more than one heading, the preview and **Check readiness** warn, list the headings it matched and name the one Autopilot uses. To choose another one, type that heading's whole text as the section.
 - Unchecked items are the work. `[~]` (partly done) is still work, and stays `[~]` until finished.
 - A checklist under **Acceptance criteria** (or "Definition of done") is not work. Every step sees it as the section's criteria.
 - Pointers (`[→]`, `[>]`) and items handed to other work ("Split to #113", "Owned by M2", "Moved to", "Tracked in") are skipped.
@@ -90,7 +90,7 @@ For each situation choose **Handle it** (it appears in the next digest), **Handl
 
 **A frontend roadmap (for example HIVE).**
 - **Setup:** choose *Work through a roadmap*, point it at `docs/roadmap.md`, add a done-when check, choose a reviewer and Balanced.
-- **What Jarvis does:** each item sees the roadmap with its own position marked. Jarvis ticks items in the file, inserts the agent's additions after the item that revealed them, commits each item on your feature branch, and follows edits you make to the file mid-run.
+- **What Jarvis does:** each item sees the roadmap with its own position marked. Jarvis ticks items in the file, inserts the agent's additions after the item that revealed them, commits each item on your feature branch, and follows edits you make to the file mid-run. If the feature branch is checked out in another worktree, the roadmap file is read and ticked there and each tick is committed with its item. Ticks made outside an item (a gate that opens by its check or that you answer, an item you skip or retry, roadmap changes you approve later) are committed in that worktree as well, in a commit holding only the roadmap file. A tick made while an item is running or the Autopilot is paused waits for the next item's commit (or the end of the run), so the branch carries every tick unless you stop the run first, and the main checkout is never touched.
 
 **An endpoint at work with interruptions (for example at Aramco).**
 - **Setup:** choose *Reach an endpoint at work* and draft the workflow together with Jarvis. Put gates where you must act, such as merging on GitLab or an approval, and write in the standing instructions how to handle pop-ups, logins and flaky checks. Choose what stops the run, and how long Jarvis waits for your answer before taking the default.
@@ -107,7 +107,8 @@ The **Ready for a real run** strip at the top of the pane shows what is missing,
 **Check readiness** in the editor (or **Start** on a card) also checks:
 - **Providers:** that the providers you chose are signed in.
 - **Power:** the power and automatic-sleep settings.
-- **Working tree:** that it is clean when items are committed.
+- **Working tree:** that it is clean when items are committed (the branch worktree when the branch is checked out in one).
+- **Working folder:** with commits on, a main checkout that has uncommitted changes and is on another branch than the Autopilot's blocks the start, because starting would switch its branch under your changes. The check offers **Start in a new worktree**: one click creates a branch worktree at `.tmp/autopilot-<name>` and starts the run there (see "Branch worktrees" under Safety). In the editor, **Start in a new worktree** first saves the settings currently in the form, like **Save and start**, so edits you made after the check are kept; on a card or from the phone it uses the saved settings. The card then shows the working folder.
 - **Branch:** that the branch is not a protected one.
 
 ## Quota
@@ -123,8 +124,10 @@ Plain missions also stop failing on usage limits now: they wait for the reset.
 
 - **Pushing and merging:** Autopilot never pushes or merges by itself. Your after-item command may (for example `git push -u origin HEAD`), and gates are where merges happen.
 - **Branches:** it never commits to `main`, `master`, `devel`, `develop`, `staging`, `production` or `release`. With commits on, each commit contains only the files the item changed: files you had changed or staged before the item stay out of it (and stay staged). A checkout with more than 5,000 uncommitted files is not committed, because the item's own changes cannot be told apart. With pushing allowed, a push must name a feature branch or be on one; force pushes, deletions and protected branches stay refused. Branch protection on the server remains the real safeguard.
-- **Edits and tools:** it stays within your phone permission ceiling: anything beyond "Ask" requires "Phone requests may: Auto" in settings. Unattended runs are approved by Jarvis within the refusal list above. Agents run in the approved repository and are told not to push, merge, deploy or contact anyone.
-- **Commands:** done-when, gate and after-item commands run like verification commands: in the repository, with a time limit, and without `JARVIS_*` variables (the bot token and SMTP credentials).
+- **Branch worktrees:** when commits are on and the branch is checked out in another worktree, Autopilot plans, runs missions, reviews, reads and ticks the roadmap, and runs the after-item, gate and done-when commands in that worktree. It commits each item there, including its roadmap tick, and never modifies the main checkout. Roadmap ticks Autopilot makes outside an item (a gate that opens by its check or that you answer, an item you skip or retry, roadmap changes you approve after an item) are committed too, in the same worktree, in a commit that contains only the roadmap file; anything else you had staged stays out of it. A tick made while an item is running, or while the Autopilot is paused, waits: it is committed with the next item (after you resume, if the Autopilot is paused), or in a roadmap-only commit when the run finishes. If you stop the run instead, the waiting tick stays uncommitted for you and the log says so. Ticks are never committed on a detached HEAD, a protected branch or a branch other than the Autopilot's: the tick stays uncommitted for you and the log says why. A tick is committed only while the roadmap file differs from its last commit by Autopilot's own changes alone: if you edited the file yourself (before the run or during it), the file and its ticks stay uncommitted for you and the log says so. A new run never commits a tick a stopped run left waiting. The roadmap file must be inside that worktree, and the worktree must be inside the approved repository folder: a branch worktree elsewhere blocks the start, and missions never run there. The working folder is fixed when the Autopilot starts. If that worktree is removed or moved, the branch shows up in a worktree while the run works in the main checkout, or Git cannot list the worktrees, Autopilot pauses and tells you; it never falls back to the main checkout. The same holds before the start: if Git cannot list the worktrees, **Check readiness** blocks the start and says why. Restore the worktree and resume, or stop and start again to work where the branch is now.
+- **Dirty main checkout:** Autopilot never switches the branch of a main checkout that has uncommitted changes, and never stashes, resets, stages or commits your changes there. When the main checkout is on another branch, the start is refused and the readiness check offers **Start in a new worktree** (or `/autopilot worktree <name>` from the phone). From the editor it saves the settings in the form first; from a card or the phone it uses the saved settings. That action runs `git worktree add` at `.tmp/autopilot-<name>` in the repository: on the Autopilot's branch when it exists, or on a new branch made from the main checkout's HEAD commit. It refuses if `.tmp/` is not ignored by Git (add `.tmp/` to `.gitignore` first), so the worktree never shows up as untracked files; it refuses if a worktree already exists at that path; and it refuses before creating anything if `.tmp` or the worktree path resolves outside the repository (for example, `.tmp` is a symlink to another folder). Your uncommitted changes are not copied into the new worktree. The run then plans, works and commits there as described under "Branch worktrees", and the card shows the working folder. The new worktree has no installed dependencies (`node_modules`, virtual environments, build folders), so a verification, after-item or done-when command may need an install step first. A main checkout that is already on the Autopilot's branch is not blocked: it only gets the usual "Working tree" warning, and the item commits leave your earlier changes out.
+- **Edits and tools:** it stays within your phone permission ceiling: anything beyond "Ask" requires "Phone requests may: Auto" in settings. Unattended runs are approved by Jarvis within the refusal list above. Agents run in the approved repository, or in the branch worktree when there is one, and are told not to push, merge, deploy or contact anyone. A session refuses a folder that is not a registered worktree of the approved repository.
+- **Commands:** done-when, gate and after-item commands run like verification commands: in the repository (the branch worktree when there is one), with a time limit, and without `JARVIS_*` variables (the bot token and SMTP credentials).
 - **Untrusted text:** text from the repository or an agent cannot change your rules. Roadmap proposals and review findings become items only by your rules, and every answer Jarvis takes for you is logged and reported.
 - **One per checkout:** only one Autopilot can run in a checkout at a time.
 - **Stopping:** **Stop** aborts the open missions; changes already made stay in the repository. **Pause** lets the current step finish and starts nothing new.
@@ -133,6 +136,7 @@ Plain missions also stop failing on usage limits now: they wait for the reset.
 
 ~~~text
 /autopilot list | show <name> | start <name> | pause <name> | resume <name> | stop <name>
+/autopilot worktree <name>   start in a new branch worktree under .tmp/
 /autopilot new <name> <repository> -- <endpoint>
 - [ ] first item
 - [ ] Gate: merge on GitLab
@@ -142,6 +146,8 @@ Plain missions also stop failing on usage limits now: they wait for the reset.
 ~~~
 
 `/autopilot new` uses the Balanced rules without commits; the full options are in the pane.
+
+`/autopilot worktree <name>` starts the Autopilot in a new worktree on its branch at `.tmp/autopilot-<name>` when your main checkout has uncommitted changes on another branch; your changes are left alone. When `/autopilot start` is refused for that reason, its reply suggests this command.
 
 ## Is a web UI the right surface?
 
