@@ -22,12 +22,15 @@ Desktop (`apps/desktop/src/main.ts`), VS Code (`apps/vscode/src/extension.ts`) a
 | Host readiness and current-session oversight | `apps/vscode/src/away.ts`, `away-view.ts`, `power-readiness.ts` |
 | Missions: plan, verified steps, decision queue, usage-limit waits | `apps/desktop/src/remote/missions.ts` |
 | Autopilot: roadmap to endpoint, rules, gates, review, commits | `remote/autopilot.ts`, browser-safe `autopilot-policy.ts`, `roadmap.ts`, `quota.ts`; pane `apps/vscode/src/autopilot-view.ts` |
+| Repository identity (root commits, normalized remote, path fallback) shared by both hosts | `apps/vscode/src/repository-identity.ts` |
 
 Telegram uses outbound long polling, paired private-sender authorization and an Ask/Auto ceiling. Only one host owns a bot locally; authenticated OS-socket handoff transfers secrets directly to the receiver's secret store. That local ownership mechanism does not coordinate different machines. Use a separate server bot initially.
 
 Desktop secret storage uses the OS keyring and refuses its plaintext fallback. VS Code uses SecretStorage; the executor reads its token from a private environment file. Credentials are not portable conversation context. No “Always allow” or Full access is exposed from the phone.
 
 Desktop Remote/background behavior preserves access through the tray, with explicit quit/off/unpair controls. Away adds session-scoped readiness and sleep-inhibitor demand. Neither mode guarantees survival of manual suspend, lid closure, shutdown or network failure.
+
+Repository identity records who a folder is alongside where it is. `repositoryIdentity()` reads Git read-only and keys a folder by its sorted root commits, its normalized remote (`origin`, otherwise the alphabetically first usable remote, reduced by `normalizeRemoteUrl()` to `host[:port]/path` or `file:` plus an absolute path) and its place inside the repository, so the key survives a move of the repository folder. It falls back to a hash of the real path when the folder is not in Git, the repository has no commits, it has no usable remote, or Git fails or times out; a path key changes when the folder moves. The same remote with different root commits gives different repositories, a subfolder differs from its repository root, and a linked worktree shares its main checkout's identity. User names, passwords and tokens in a remote URL are dropped before anything is kept, so credentials are never stored. The module uses no host API, so the VS Code and desktop hosts can share it. No store or approval uses it yet: letting per-workspace stores find their data after a move and offering desktop re-approval of a moved repository come next in milestone J2 of the [Autopilot roadmap](../product/autopilot-roadmap.md).
 
 ## Recovery boundaries
 

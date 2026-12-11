@@ -48,7 +48,7 @@ Nothing in this section is work: Autopilot reads only the milestone section you 
 
 ## J2: Repository identity that survives moves and renames
 
-- [ ] Derive a stable repository identity from the Git root commit and the normalized remote URL, alongside the path
+- [x] Derive a stable repository identity from the Git root commit and the normalized remote URL, alongside the path
   Put it in one module shared by the VS Code and desktop hosts. A repository without commits or remotes falls back to its path. Two repositories with the same remote but different root commits are different repositories.
 - [ ] Let per-workspace stores keyed by a hash of the folder path find their data after the folder moves
   Found on 6 December 2026: the Telegram connection (`apps/vscode/src/connections/vscode.ts`, `telegram-<sha256(path)>.json`), chat archives (`chats/<hash>`) and work records (`work/<hash>`) are keyed by `sha256` of the absolute folder path, so moving the folder orphans them. On first open at a new path, find stores whose recorded identity matches and offer a one-time move with confirmation. Never merge stores of two different identities, and never delete the old store automatically.
