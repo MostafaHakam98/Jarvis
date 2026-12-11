@@ -36,9 +36,12 @@ const CONTROL = /[\u0000-\u001f\u007f]/;
  * - local remotes (an absolute path or a file:// URL) become `file:` plus the absolute path.
  *
  * The host is lowercased, the default port of the scheme is dropped, and the path keeps
- * its case but loses a trailing `.git`, trailing slashes and repeated slashes. User names,
- * passwords, tokens, query strings and fragments never reach the result. Returns undefined
- * for an empty value or one that is not a recognizable remote.
+ * its case but loses trailing slashes and repeated slashes. Only a network path also loses a
+ * trailing `.git`, because hosting services serve `repo` and `repo.git` as one repository. A
+ * local path keeps it, because a filesystem can hold `project` and `project.git` as separate
+ * repositories: splitting one remote into two keys is safe, merging two repositories is not.
+ * User names, passwords, tokens, query strings and fragments never reach the result. Returns
+ * undefined for an empty value or one that is not a recognizable remote.
  */
 export function normalizeRemoteUrl(url: string): string | undefined {
   const value = typeof url === 'string' ? url.trim() : '';
@@ -102,7 +105,7 @@ function splitHostPort(hostPort: string): { host: string; port: string | undefin
 }
 
 function joinNetwork(host: string, port: string | undefined, rawPath: string): string | undefined {
-  const path = normalizePath(rawPath.replace(/\\/g, '/'));
+  const path = normalizePath(rawPath.replace(/\\/g, '/'), { stripGitSuffix: true });
   if (!path) return undefined;
   return `${host.toLowerCase()}${port ? `:${port}` : ''}/${path}`;
 }
@@ -148,12 +151,14 @@ function normalizeShare(raw: string): string | undefined {
 }
 
 /**
- * Resolve "." and "..", collapse repeated slashes, then drop trailing slashes and a
- * trailing ".git". The result has no leading or trailing slash and keeps its case.
+ * Resolve "." and "..", collapse repeated slashes and drop trailing slashes. With
+ * `stripGitSuffix` (network paths only) a trailing ".git" is dropped as well; local paths
+ * keep it, since `project` and `project.git` can be separate repositories on a filesystem.
+ * The result has no leading or trailing slash and keeps its case.
  */
-function normalizePath(path: string): string {
+function normalizePath(path: string, { stripGitSuffix = false }: { stripGitSuffix?: boolean } = {}): string {
   let result = posix.normalize(`/${path}`).replace(/\/+$/, '');
-  if (result.endsWith('.git')) result = result.slice(0, -'.git'.length).replace(/\/+$/, '');
+  if (stripGitSuffix && result.endsWith('.git')) result = result.slice(0, -'.git'.length).replace(/\/+$/, '');
   return result.replace(/^\/+/, '');
 }
 

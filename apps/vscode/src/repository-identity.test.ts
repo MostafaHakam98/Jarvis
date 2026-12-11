@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, realpath, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { testGit } from './fixtures/git.js';
 import { normalizeRemoteUrl, repositoryIdentity, sameRepository } from './repository-identity.js';
 
@@ -83,38 +84,74 @@ test('user names, passwords and tokens never appear in the result', () => {
   assert.equal(normalizeRemoteUrl(`https://user:${token}@github.com/Owner/Repo.git`), 'github.com/Owner/Repo');
 });
 
-test('absolute local paths and file URLs become file: plus the normalized absolute path', () => {
+test('absolute local paths and file URLs become file: plus the normalized absolute path, keeping .git', () => {
   for (const url of [
-    '/srv/git/Project.git',
     '/srv/git/Project',
     '/srv/git/Project/',
-    '//srv//git/./Project.git/',
     '/srv/git/tmp/../Project',
-    'file:///srv/git/Project.git',
     'file://localhost/srv/git/Project',
     'FILE:///srv/git/Project/',
     'file:/srv/git/Project',
   ]) {
     assert.equal(normalizeRemoteUrl(url), 'file:/srv/git/Project', url);
   }
+  for (const url of [
+    '/srv/git/Project.git',
+    '/srv/git/Project.git/',
+    '//srv//git/./Project.git/',
+    'file:///srv/git/Project.git',
+  ]) {
+    assert.equal(normalizeRemoteUrl(url), 'file:/srv/git/Project.git', url);
+  }
   assert.equal(normalizeRemoteUrl('/home/me/My Repo'), 'file:/home/me/My Repo');
-  assert.equal(normalizeRemoteUrl('file:///home/me/My%20Repo.git'), 'file:/home/me/My Repo');
+  assert.equal(normalizeRemoteUrl('file:///home/me/My%20Repo.git'), 'file:/home/me/My Repo.git');
+  assert.equal(normalizeRemoteUrl('file:///home/me/My%20Repo'), 'file:/home/me/My Repo');
   assert.notEqual(normalizeRemoteUrl('/srv/git/Project'), normalizeRemoteUrl('/srv/git/project'));
   assert.notEqual(normalizeRemoteUrl('/srv/git/Project'), normalizeRemoteUrl('srv.example.com:git/Project'));
 });
 
 test('Windows drive paths, drive file URLs and network shares are local remotes', () => {
-  for (const url of ['C:\\Users\\Me\\Repo.git', 'c:/Users/Me/Repo/', 'file:///C:/Users/Me/Repo.git', 'file:///c:/Users/Me/Repo']) {
+  for (const url of ['C:\\Users\\Me\\Repo', 'c:/Users/Me/Repo/', 'file:///c:/Users/Me/Repo']) {
     assert.equal(normalizeRemoteUrl(url), 'file:C:/Users/Me/Repo', url);
   }
-  assert.equal(normalizeRemoteUrl('\\\\Server\\Share\\Repo.git'), 'file://server/Share/Repo');
+  for (const url of ['C:\\Users\\Me\\Repo.git', 'c:/Users/Me/Repo.git/', 'file:///C:/Users/Me/Repo.git']) {
+    assert.equal(normalizeRemoteUrl(url), 'file:C:/Users/Me/Repo.git', url);
+  }
+  assert.equal(normalizeRemoteUrl('\\\\Server\\Share\\Repo'), 'file://server/Share/Repo');
   assert.equal(normalizeRemoteUrl('file://Server/Share/Repo'), 'file://server/Share/Repo');
+  assert.equal(normalizeRemoteUrl('\\\\Server\\Share\\Repo.git'), 'file://server/Share/Repo.git');
+  assert.equal(normalizeRemoteUrl('file://Server/Share/Repo.git/'), 'file://server/Share/Repo.git');
 });
 
 test('a normalized key reads back to itself when it is a local remote', () => {
-  for (const key of ['file:/srv/git/Project', 'file:C:/Users/Me/Repo', 'file://server/Share/Repo']) {
+  for (const key of [
+    'file:/srv/git/Project',
+    'file:/srv/git/Project.git',
+    'file:C:/Users/Me/Repo',
+    'file:C:/Users/Me/Repo.git',
+    'file://server/Share/Repo',
+    'file://server/Share/Repo.git',
+  ]) {
     assert.equal(normalizeRemoteUrl(key), key);
   }
+});
+
+test('a local remote with and without .git stays two remotes, a network remote does not', () => {
+  const pairs: Array<[string, string]> = [
+    ['/srv/git/project', '/srv/git/project.git'],
+    ['file:///srv/git/project', 'file:///srv/git/project.git'],
+    ['C:\\repos\\project', 'C:\\repos\\project.git'],
+    ['\\\\server\\share\\project', '\\\\server\\share\\project.git'],
+    ['file://server/share/project', 'file://server/share/project.git'],
+  ];
+  for (const [plain, suffixed] of pairs) {
+    const a = normalizeRemoteUrl(plain);
+    const b = normalizeRemoteUrl(suffixed);
+    assert.ok(a && b, `${plain} | ${suffixed}`);
+    assert.notEqual(a, b, `${plain} | ${suffixed}`);
+  }
+  assert.equal(normalizeRemoteUrl('https://github.com/O/R'), normalizeRemoteUrl('https://github.com/O/R.git'));
+  assert.equal(normalizeRemoteUrl('git@github.com:O/R'), normalizeRemoteUrl('git@github.com:O/R.git'));
 });
 
 test('a remote helper address is normalized without its transport prefix', () => {
@@ -211,6 +248,37 @@ test('a clone whose remote is written in another URL form is the same repository
   assert.equal(b.kind, 'git');
   assert.equal(b.remote, a.remote);
   assert.equal(b.key, a.key);
+});
+
+test('local remotes project and project.git sharing a root commit are different repositories', async t => {
+  const root = await realpath(await scratch(t));
+  const source = await repository(root, 'source');
+  const plainRemote = join(root, 'remotes', 'project');
+  const suffixedRemote = join(root, 'remotes', 'project.git');
+  await testGit(['clone', '--bare', '-q', source, plainRemote]);
+  await testGit(['clone', '--bare', '-q', source, suffixedRemote]);
+  const plainClone = join(root, 'plain-clone');
+  const suffixedClone = join(root, 'suffixed-clone');
+  await testGit(['clone', '-q', plainRemote, plainClone]);
+  await testGit(['clone', '-q', suffixedRemote, suffixedClone]);
+  const plain = await repositoryIdentity(plainClone);
+  const suffixed = await repositoryIdentity(suffixedClone);
+  assert.equal(plain.kind, 'git');
+  assert.equal(suffixed.kind, 'git');
+  assert.deepEqual(plain.rootCommits, suffixed.rootCommits);
+  assert.notEqual(plain.remote, suffixed.remote);
+  assert.notEqual(plain.key, suffixed.key);
+  assert.ok(!sameRepository(plain, suffixed));
+
+  // The same project.git remote written as a file:// URL is still the same repository.
+  const urlClone = join(root, 'url-clone');
+  await testGit(['clone', '-q', suffixedRemote, urlClone]);
+  await git(urlClone, 'remote', 'set-url', 'origin', pathToFileURL(suffixedRemote).href);
+  const viaUrl = await repositoryIdentity(urlClone);
+  assert.equal(viaUrl.kind, 'git');
+  assert.equal(viaUrl.remote, suffixed.remote);
+  assert.equal(viaUrl.key, suffixed.key);
+  assert.ok(sameRepository(viaUrl, suffixed));
 });
 
 test('a repository without commits falls back to its path', async t => {
