@@ -18,7 +18,7 @@ import { CodexAgent } from './agents/codex.js';
 import { GeminiAgent } from './agents/gemini.js';
 import { AGENT_IDS } from './agents/types.js';
 import type { Agent, AgentId, Mode } from './agents/types.js';
-import { ClientMessageSchema, type ClientMessage, type HostMessage, type ViewState } from './protocol.js';
+import { ClientMessageSchema, type AccountState, type ClientMessage, type HostMessage, type ViewState } from './protocol.js';
 import { Voice } from './voice.js';
 import { LocalSpeech } from './local-speech.js';
 import { imageInput, attachPickedFiles, attachmentBytes, type PickedFile } from './attachments.js';
@@ -379,43 +379,59 @@ export class JarvisPanel {
   private async account(message: Extract<ClientMessage, { type: 'account' }>) {
     if (message.action === 'cancel') { this.authentication?.abort(); return; }
     if (this.authentication) throw new ActionFailure('Finish or cancel the current account change first.');
+    if (message.action === 'login' || message.action === 'logout') return this.signIn(message.agent, message.action, message.account);
     const id = message.agent; const name = this.agents[id].label;
-    // Choosing, adding and removing accounts touch no running login: a running turn keeps its account until it ends.
-    if (message.action === 'add') {
-      const added = this.accounts.add(id, message.label ?? '');
-      this.post({ type: 'toast', text: `Added "${added.label}". Choose Sign in on it to connect that ${name} login.` }); return;
-    }
-    if (message.action === 'use') {
-      this.accounts.use(id, message.account ?? MAIN_ACCOUNT);
-      this.post({ type: 'toast', text: `${name} now uses "${this.accounts.active(id).label}" for new requests.` }); return;
-    }
-    if (message.action === 'remove') {
-      if (!message.account) return;
-      this.accounts.remove(id, message.account); this.limits.forget({ agent: id, account: message.account }); return;
-    }
+    const report = (state: Omit<AccountState, 'agent' | 'busy'>) => this.post({ type: 'account', state: { agent: id, busy: false, ...state } });
+    // Choosing, adding and removing stored accounts touch no running login: a running turn keeps its account until it ends.
+    try {
+      if (message.action === 'use') {
+        this.accounts.use(id, message.account ?? MAIN_ACCOUNT);
+        report({ action: 'use', message: `${name} now uses "${this.accounts.active(id).label}" for new requests.` });
+      } else if (message.action === 'remove') {
+        const removed = this.accounts.list(id).find(account => account.id === message.account);
+        if (!removed) return;
+        this.accounts.remove(id, removed.id); this.limits.forget({ agent: id, account: removed.id });
+        report({ action: 'remove', message: `Removed "${removed.label}" and the sign-in Jarvis kept for it.` });
+      } else {
+        const added = this.accounts.add(id, message.label ?? '');
+        // With nothing running, the new account signs in at once; otherwise from its line once the work is done.
+        if (message.signIn !== false && !this.busy && !this.queueRunning) return await this.signIn(id, 'login', added.id);
+        report({ action: 'add', account: added.id, message: `Added "${added.label}". Choose Sign in on it once the current work has finished.` });
+      }
+    } catch (error) { report({ action: message.action, error: error instanceof Error ? error.message : 'Account change failed.' }); }
+  }
+  /**
+   * Signs one stored account in or out through its CLI. The CLI acts on the active home, so a non-active account is active
+   * only while the browser sign-in runs; afterwards the account in use is the one it was before.
+   */
+  private async signIn(id: AgentId, action: 'login' | 'logout', target?: string) {
     // A paused queue (for example after a usage limit) may change accounts: switching accounts is how people get past a limit.
     if (this.busy || this.queueRunning) throw new ActionFailure('Stop active work and finish or remove queued requests before changing accounts.');
-    // Sign-in and sign-out act on the active account; acting on another one makes it active first.
-    if (message.account) this.accounts.use(id, message.account);
-    const account = this.accounts.active(id).id;
+    const previous = this.accounts.active(id).id; const account = target ?? previous;
+    const label = this.accounts.list(id).find(item => item.id === account)?.label ?? 'This account';
+    this.accounts.use(id, account);
     this.holdQueue();
-    const agent = this.agents[message.agent];
+    const agent = this.agents[id];
     const controller = new AbortController(); this.authentication = controller;
-    const state = { agent: message.agent, busy: true, action: message.action };
+    const state: AccountState = { agent: id, busy: true, action, account };
     this.post({ type: 'account', state });
     try {
-      if (message.action === 'login') {
+      if (action === 'login') {
         if (!agent.login) throw new ActionFailure('This agent does not support sign-in from Jarvis.');
         await agent.login({ signal: controller.signal, link: url => this.post({ type: 'account', state: { ...state, url } }) });
       } else {
         if (!agent.logout) throw new ActionFailure('This agent does not support sign-out from Jarvis.');
         await agent.logout();
       }
-      this.accounts.signedIn(id, account, message.action === 'login');
-      this.post({ type: 'account', state: { ...state, busy: false } });
+      this.accounts.signedIn(id, account, action === 'login');
+      const done = action === 'logout' ? `"${label}" is signed out.` : account === previous ? `"${label}" is signed in.` : `"${label}" is signed in. Choose Use to switch ${agent.label} to it.`;
+      this.post({ type: 'account', state: { ...state, busy: false, message: done } });
     } catch (error) {
       this.post({ type: 'account', state: { ...state, busy: false, error: controller.signal.aborted ? 'Sign-in cancelled.' : error instanceof Error ? error.message : 'Account change failed.' } });
-    } finally { this.authentication = undefined; }
+    } finally {
+      this.authentication = undefined;
+      if (account !== previous) try { this.accounts.use(id, previous); } catch { /* Removed meanwhile: the main login stays in use. */ }
+    }
   }
 
   /** Where a new attachment goes: the composer, or the queued request being edited. */

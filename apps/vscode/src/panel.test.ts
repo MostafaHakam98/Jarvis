@@ -231,3 +231,46 @@ test('after a restart the panel still knows which login is out and sends the fir
   assert.equal(registry.list('claude').find(account => account.id === work.id)?.signedIn, false);
   assert.equal(panel.queued, 0);
 });
+
+test('adding an account signs it in at once without changing the account in use, and every result reaches the sheet', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'jarvis-panel-accounts-')); t.after(() => rm(root, { recursive: true, force: true }));
+  const { AccountRegistry } = await import('./agents/accounts.js');
+  const { LimitBook } = await import('./agents/failover.js');
+  const registry = new AccountRegistry(join(root, 'accounts'), { CLAUDE_CONFIG_DIR: join(root, 'claude'), CODEX_HOME: join(root, 'codex') });
+  const settings = memory(); await settings.update('refinePrompts', 'off');
+  const posted: HostMessage[] = [];
+  const platform: Platform = {
+    settings: { ...settings, onDidChange: () => ({ dispose() {} }) }, workspaceState: memory(), globalState: memory(),
+    folder: { path: root, name: 'scratch' }, storage: root, resource: name => join(root, name), remote: true,
+    secrets: { async get() { return undefined; }, async store() {}, async delete() {}, onDidChange: () => ({ dispose() {} }) },
+    post: message => posted.push(message), onMessage: () => ({ dispose() {} }), onHidden: () => ({ dispose() {} }),
+    async copy() {}, async pick() { return undefined; }, async chooseFiles() { return []; },
+    async saveFile() {}, async openSettings() {}, async voiceKey() {}, progress: (_, task) => task(),
+  };
+  const signedInAs: string[] = [];
+  const agent = (id: AgentId): Agent => ({ id, label: id === 'claude' ? 'Claude' : id, async check() {}, async list() { return []; }, async history() { return []; }, async complete() { return ''; }, dispose() {},
+    async run() {}, async login(action) { signedInAs.push(registry.active(id).label); action.link('https://claude.ai/oauth/authorize?state=fixture'); },
+  });
+  const panel = new JarvisPanel(platform, undefined, undefined, { claude: agent('claude'), codex: agent('codex'), gemini: agent('gemini') }, { registry, limits: new LimitBook() });
+  t.after(() => panel.dispose());
+  await panel.handle({ type: 'ready' });
+  const sheet = () => posted.filter((message): message is Extract<HostMessage, { type: 'account' }> => message.type === 'account').map(message => message.state);
+  await panel.handle({ type: 'account', agent: 'claude', action: 'add', label: 'Work' });
+  assert.deepEqual(signedInAs, ['Work'], 'the browser sign-in ran for the new account');
+  assert.equal(registry.active('claude').label, 'Main login', 'signing in does not switch the account in use');
+  assert.equal(registry.list('claude').find(account => account.label === 'Work')?.signedIn, true);
+  assert.equal(sheet().at(-1)?.message, '"Work" is signed in. Choose Use to switch Claude to it.');
+  assert.ok(sheet().some(state => state.busy && state.url?.startsWith('https://claude.ai/')), 'the sheet offered Continue in browser');
+  const work = registry.list('claude').find(account => account.label === 'Work')!;
+  await panel.handle({ type: 'account', agent: 'claude', action: 'use', account: work.id });
+  assert.equal(sheet().at(-1)?.message, 'Claude now uses "Work" for new requests.');
+  await panel.handle({ type: 'account', agent: 'claude', action: 'add', label: 'work' });
+  assert.deepEqual([sheet().at(-1)?.action, sheet().at(-1)?.error], ['add', 'An account named "work" already exists.'], 'mistakes are reported in the sheet, not thrown away');
+  // Added while work is queued elsewhere: it waits for its own Sign in.
+  await panel.handle({ type: 'account', agent: 'claude', action: 'add', label: 'Spare', signIn: false });
+  assert.deepEqual(signedInAs, ['Work']);
+  assert.match(sheet().at(-1)!.message!, /Added "Spare"\. Choose Sign in on it/);
+  const spare = registry.list('claude').find(account => account.label === 'Spare')!;
+  await panel.handle({ type: 'account', agent: 'claude', action: 'remove', account: spare.id });
+  assert.equal(sheet().at(-1)?.message, 'Removed "Spare" and the sign-in Jarvis kept for it.');
+});

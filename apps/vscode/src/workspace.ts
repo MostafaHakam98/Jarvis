@@ -302,9 +302,11 @@ export class ChatWorkspace {
     if (message.action === 'cancel') { await this.accountPane?.panel?.handle(message); return; }
     // Choosing, adding or removing a stored account changes no running login: it applies to each chat's next request,
     // and every chat refreshes itself when the account registry changes.
-    if (message.action === 'use' || message.action === 'add' || message.action === 'remove') {
+    // Adding with nothing running signs the new account in at once, which is a guarded account change like any sign-in.
+    const idle = !this.accountPane && !this.busy && !this.queueRunning;
+    if (message.action === 'use' || message.action === 'remove' || message.action === 'add' && !idle) {
       if (this.accountPane) { this.toast('Finish or cancel the current account change first.'); return; }
-      try { await pane.panel?.handle(message); } catch (error) { this.toast(error instanceof Error ? error.message : 'Could not change accounts.'); }
+      try { await pane.panel?.handle(message.action === 'add' ? { ...message, signIn: false } : message); } catch (error) { this.toast(error instanceof Error ? error.message : 'Could not change accounts.'); }
       return;
     }
     if (this.accountPane) { this.toast('Finish or cancel the current account change first.'); return; }

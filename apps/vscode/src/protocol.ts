@@ -6,7 +6,8 @@ import type { CaptureFailure } from '@jarvis/audio';
 import type { RefineMode } from './refine.js';
 
 export type VoicePhase = 'idle' | 'preparing' | 'recording' | 'transcribing';
-export interface AccountState { agent: AgentId; busy: boolean; action: 'login' | 'logout'; url?: string; error?: string }
+/** An account change and its outcome. account: the stored account it concerns. message: what happened, for the sheet's status line. */
+export interface AccountState { agent: AgentId; busy: boolean; action: 'login' | 'logout' | 'use' | 'add' | 'remove'; account?: string; url?: string; error?: string; message?: string }
 export interface ViewState {
   composer?: { catalogs: Record<AgentId, AgentCatalog>; loading: boolean; execution: Record<AgentId, RunOptions>; enhance: { agent: AgentId | 'same'; model: string; provider: string } };
   workspace?: string;
@@ -241,7 +242,9 @@ export const ClientMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('restoreCheckpoint'), id: z.string().uuid(), paths: z.array(z.string().min(1).max(4000)).min(1).max(2000), confirmed: z.literal(true) }),
   /** account: which stored login (default: the active one). label: the name of an added account. */
   z.object({ type: z.literal('account'), agent: z.enum(['claude', 'codex', 'gemini']), action: z.enum(['login', 'logout', 'cancel', 'use', 'add', 'remove']),
-    account: z.string().regex(/^(?:main|[a-f0-9]{8})$/).optional(), label: z.string().max(40).optional() }),
+    account: z.string().regex(/^(?:main|[a-f0-9]{8})$/).optional(), label: z.string().max(40).optional(),
+    /** add: false when work is running, so the new account waits for its Sign in instead of starting one now. */
+    signIn: z.boolean().optional() }),
   z.object({ type: z.literal('failover'), accounts: z.boolean(), providers: z.boolean() }),
   z.object({ type: z.literal('ready') }),
   z.object({ type: z.literal('send'), text: z.string().max(100_000), voice: z.boolean().optional(), skill: z.string().max(4000).optional() }),
