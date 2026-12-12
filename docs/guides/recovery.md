@@ -65,4 +65,6 @@ A folder location reused by a different repository keeps its old data bound to t
 
 The desktop app and the executor do not offer this move. Autopilot and Telegram approvals of a moved repository are not changed by it; re-approving a moved repository is a separate step.
 
+An approved repository (the folders Telegram, routines, missions and Autopilots may use) is refused after a move until you open the moved folder on the computer and choose **Re-approve here** in **Connections** (source only, not yet in an installed build). The offer appears only when the folder has the same first commits and remote as the recorded approval, exactly one approved repository matches it, and the old path no longer holds the repository. Telegram and the phone can never approve or re-approve. Routines, missions and Autopilots created at the old path must be recreated. An approval made before this build learns its identity the next time Jarvis on the computer opens a folder while the approved folder is still at its old path; a repository without commits or a remote is never offered and must be allowed again. See [hourly repository updates](telegram.md#hourly-repository-updates) for the details.
+
 See [automated coverage and manual acceptance](../verification/recovery.md).

@@ -48,7 +48,7 @@ If Telegram is connected to **VS Code**, keep that VS Code window running. Hidin
 
 If Telegram is connected to **desktop**, close its window to the tray. Do not choose **Quit Jarvis**. Optional **Start Jarvis at login** starts that profile after login; it does not wake the computer.
 
-The VS Code connection is stored per folder path. If you move the project folder, the extension offers once to copy it, with the folder's chats and saved work, to the new location; the old copy stays in place and approved repositories are not changed. See [after you move a project folder](recovery.md#after-you-move-a-project-folder) for the conditions, including opening the folder once with a current build before the move.
+The VS Code connection is stored per folder path. If you move the project folder, the extension offers once to copy it, with the folder's chats and saved work, to the new location; the old copy stays in place. That move does not change approved repositories; a moved approved repository is re-approved separately in **Connections** (see [hourly repository updates](#hourly-repository-updates)). See [after you move a project folder](recovery.md#after-you-move-a-project-folder) for the conditions, including opening the folder once with a current build before the move.
 
 Test `/status` from mobile data before leaving. Switching hosts preserves the bot and pairing, but does not copy one host's chat history into another. If changing hosts, open the same repository and paste a short handoff into the destination chat before clicking Connect. Avoid concurrent edits to the same files from separate agents.
 
@@ -65,6 +65,16 @@ Agent answers and routine reports support emphasis, links and code formatting. L
 ## Hourly repository updates
 
 In **Connections**, click **Allow current folder** once. Telegram addresses approved names, never arbitrary paths.
+
+An approval names the folder's real path. If you move or rename an approved repository, Jarvis refuses it (`/open`, routines, missions and Autopilots report that the approved repository moved or changed) until you open the moved folder on the computer and choose **Re-approve here** in **Connections**. The approval then keeps its name and points at the new folder (source only, not yet in an installed build). The offer appears only when:
+
+- the open folder has the same first commits and remote as the repository recorded at approval;
+- exactly one approved repository matches it, and its old path no longer holds the repository (a linked worktree or a second clone that still exists is not a move);
+- the open folder is not approved already.
+
+Telegram and the phone can never approve or re-approve a repository; there is no command for it. Re-approval changes only the approval: routines, missions and Autopilots created at the old path still refuse to run and must be recreated for the moved folder.
+
+Approvals made before this build have no recorded identity. Each one learns it the next time Jarvis on the computer opens a folder (when it starts with a folder or you switch folders; any folder will do), as long as the approved folder is still at its old path. Open Jarvis once with this build before you move an approved repository. A repository without commits or without a remote has no such identity: it is never offered re-approval and must be allowed again with **Allow current folder** after a move (remove the old entry yourself).
 
 On the computer, click **Routines** above the chats, choose **New routine**, pick the approved repository, set **Every** to `1 hours`, enter the task and choose **Create routine**. The list then offers **Run now**, **Pause**/**Resume**, **Stop**, **Edit** and **Remove**.
 

@@ -121,6 +121,7 @@ export class ExtensionTelegram {
         case 'remoteConnect': await this.connect(this.workspace.activeChatId); break;
         case 'remoteDisconnect': await this.connection.disconnect(); break;
         case 'remoteAllowFolder': await remote.allowCurrentFolder(); break;
+        case 'remoteReapproveFolder': await remote.reapproveCurrentFolder(message.name); break;
         case 'remoteRevokeFolder': await remote.revokeRepository(message.name); break;
         default: return;
       }
