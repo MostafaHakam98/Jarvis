@@ -691,6 +691,8 @@ export class Chat {
     const at = error.resetsAt ?? limitResetsAt(this.usage[this.agent]);
     const others = this.queue.length - 1;
     const kept = others ? `This request and ${others} queued ${others === 1 ? 'request are' : 'requests are'} kept` : 'This request is kept in the queue';
+    // With failover, every login the settings allow is out: another signed-in account is the way to continue sooner.
+    const sooner = this.failover ? ' To continue sooner, sign in another account in Accounts.' : '';
     if (at && at > Date.now()) {
       const timer = setTimeout(() => {
         this.limitWait = undefined;
@@ -698,9 +700,9 @@ export class Chat {
       }, Math.min(at - Date.now() + LIMIT_GRACE, 2 ** 31 - 1));
       timer.unref?.();
       this.limitWait = { at, timer };
-      this.notice(`${error.message} ${kept} and will send after the limit resets at ${clock(at)}. Choose Resume to try sooner, or remove ${others ? 'them' : 'it'} to cancel.`, 'error');
+      this.notice(`${error.message} ${kept} and will send after the limit resets at ${clock(at)}. Choose Resume to try sooner, or remove ${others ? 'them' : 'it'} to cancel.${sooner}`, 'error');
     } else {
-      this.notice(`${error.message} ${kept}. Choose Resume once the limit resets, or remove ${others ? 'them' : 'it'} to cancel.`, 'error');
+      this.notice(`${error.message} ${kept}. Choose Resume once the limit resets, or remove ${others ? 'them' : 'it'} to cancel.${sooner}`, 'error');
     }
     this.changed();
   }

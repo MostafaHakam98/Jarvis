@@ -1348,7 +1348,7 @@ test('when nothing is free the chat keeps the request and waits for the reset as
   await chat.send('Do it');
   assert.deepEqual(calls.limited, [['claude', undefined]]);
   assert.equal(chat.state.queue?.length, 1); assert.equal(chat.state.queuePaused, true);
-  assert.match(notices(chat).at(-1)!, /Choose Resume once the limit resets/);
+  assert.match(notices(chat).at(-1)!, /Choose Resume once the limit resets, or remove it to cancel\. To continue sooner, sign in another account in Accounts\.$/);
   assert.equal(agents.claude.runs.length, 1);
 });
 
