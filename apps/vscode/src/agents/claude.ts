@@ -101,6 +101,15 @@ export function claudeFailure(detail: string, limited?: { resetsAt?: number | un
   return new UsageLimitReached(message.startsWith('Claude usage limit') ? message : `Claude usage limit reached. ${message}`, resetsAt ? resetsAt * 1000 : undefined);
 }
 
+/** `claude auth status --json` exits 1 when signed out but still prints its status: read that instead of failing. */
+export async function claudeAuthStatus(run: () => Promise<{ stdout: string }>): Promise<{ loggedIn?: boolean; authMethod?: string; subscriptionType?: string; email?: string }> {
+  const stdout = await run().then(result => result.stdout, (error: { stdout?: unknown }) => {
+    if (typeof error?.stdout === 'string' && error.stdout.trim().startsWith('{')) return error.stdout;
+    throw error;
+  });
+  return JSON.parse(stdout);
+}
+
 export class ClaudeAgent implements Agent {
   readonly id = 'claude' as const;
   readonly label = 'Claude';
@@ -147,8 +156,7 @@ export class ClaudeAgent implements Agent {
   async connection(): Promise<Connection> {
     const env = { ...childEnv(this.account()) }; delete env.CLAUDECODE;
     const { file, args } = await this.cli();
-    const { stdout } = await execute(file, [...args, 'auth', 'status', '--json'], { env, timeout: 15_000, maxBuffer: 64_000, windowsHide: true });
-    const status = JSON.parse(stdout) as { loggedIn?: boolean; authMethod?: string; subscriptionType?: string; email?: string };
+    const status = await claudeAuthStatus(() => execute(file, [...args, 'auth', 'status', '--json'], { env, timeout: 15_000, maxBuffer: 64_000, windowsHide: true }));
     if (status.loggedIn === false) throw new ActionFailure('Sign in to Claude Code once with "claude auth login". Jarvis automatically uses that account.');
     const usage = await this.planUsage().catch(() => undefined);
     return { label: status.email || (status.subscriptionType ? `Claude · ${status.subscriptionType}` : 'Claude Code login'), ...(usage?.windows?.length ? { usage } : {}) };

@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough, Writable } from 'node:stream';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
-import { ClaudeAgent, claudeFailure, claudeUsage, describeClaudeTool, friendlyClaudeError, type ClaudeSdk } from './claude.js';
+import { ClaudeAgent, claudeAuthStatus, claudeFailure, claudeUsage, describeClaudeTool, friendlyClaudeError, type ClaudeSdk } from './claude.js';
 import { tidyCommand, UsageLimitReached } from './types.js';
 import { ActionFailure } from '@jarvis/audio/errors';
 import { CodexAgent, PLAN_PREFIX, codexFailure, codexPolicy, codexItemEvent, friendlyCodexError, unwrapCommand, codexUsage } from './codex.js';
@@ -1090,4 +1090,13 @@ test('Codex keeps a running turn on its account and restarts the app-server for 
   assert.equal((await agent.connection()).label, 'ChatGPT · plus');
   assert.deepEqual(launches, [{}, { CODEX_HOME: '/accounts/codex/0badf00d' }], 'the next request starts a server under the new account');
   agent.dispose();
+});
+
+test('a signed-out Claude login reads as signed out, not as a failed command', async () => {
+  // Claude Code 2.1.332 prints its status and exits 1 when no one is signed in to that home.
+  const signedOut = Object.assign(new Error('Command failed: claude auth status --json'), { stdout: '{\n  "loggedIn": false,\n  "authMethod": "none"\n}\n' });
+  assert.deepEqual(await claudeAuthStatus(async () => { throw signedOut; }), { loggedIn: false, authMethod: 'none' });
+  assert.deepEqual(await claudeAuthStatus(async () => ({ stdout: '{"loggedIn":true,"email":"me@example.com"}' })), { loggedIn: true, email: 'me@example.com' });
+  // A missing or broken CLI still fails.
+  await assert.rejects(claudeAuthStatus(async () => { throw Object.assign(new Error('spawn claude ENOENT'), { stdout: '' }); }), /ENOENT/);
 });
