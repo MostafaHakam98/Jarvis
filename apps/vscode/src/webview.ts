@@ -1734,7 +1734,7 @@ function remoteSetting(remote: RemoteSheet): HTMLElement {
     approved.append(head, element('p', 'connectionHint', 'Only these folders can be opened remotely or used for routines.'));
     const moved = remote.movedRepository;
     if (moved) {
-      const notice = element('div', 'remoteMoved', `<p><strong>${escapeHtml(moved.name)}</strong> was approved at <code>${escapeHtml(moved.from)}</code>. This folder, <code>${escapeHtml(moved.to)}</code>, is the same repository (same first commit and remote). Work stays refused until you re-approve it here.</p>`);
+      const notice = element('div', 'remoteMoved', `<p><strong>${escapeHtml(moved.name)}</strong> was approved at <code>${escapeHtml(moved.from)}</code>. This folder, <code>${escapeHtml(moved.to)}</code>, looks like the same repository (same first commit and remote; that is not proof, so check it is yours). Work stays refused until you re-approve it here.</p>`);
       const reapprove = button('Re-approve here', 'secondary', () => ({ type: 'remoteReapproveFolder', name: moved.name }));
       reapprove.setAttribute('aria-label', `Re-approve ${moved.name} at this folder`);
       notice.append(reapprove); approved.append(notice);

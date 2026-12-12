@@ -71,9 +71,13 @@ const turns: { spec: string; agent: AgentId; ms: number; ok: boolean }[] = [];
 /** One real agent turn in its own background session, exactly as the hosts run mission steps. */
 const run = async (spec: MissionSpec, signal: AbortSignal) => {
   const scope = { workspace: {}, global: {} };
-  // The same per-provider mapping as the hosts: unattended Claude runs with Jarvis approving (within its refusal list); Codex keeps its sandbox.
-  const mode = spec.mode === 'full' && spec.agent !== 'claude' ? 'auto' : spec.mode;
-  const session = routineSession({ id: spec.session, name: spec.name, agent: spec.agent, mode, prompt: spec.prompt } as never, platform(spec.repositoryPath, scope), () => 'auto', () => {}, agents());
+  // The same per-provider mapping as the hosts (controller.ts): Claude and Codex run unattended in full mode, so Jarvis
+  // answers their requests within its refusal list (Codex in its sandbox without network); only Gemini, which cannot ask
+  // Jarvis, drops to auto. In auto mode nobody here would answer Codex's requests, so its turn would wait until it times out.
+  const mode = spec.mode === 'full' && spec.agent === 'gemini' ? 'auto' : spec.mode;
+  // The session works where the mission works: its branch worktree when it has one, as the host's worktreeOf() resolves it.
+  const session = routineSession({ id: spec.session, name: spec.name, agent: spec.agent, mode, prompt: spec.prompt, ...(spec.allow ? { allow: spec.allow } : {}) } as never,
+    platform(spec.workdir ?? spec.repositoryPath, scope), () => 'auto', () => {}, agents());
   const began = Date.now(); let ok = false;
   process.stdout.write(`  … ${spec.name} (${spec.agent}, ${mode})\n`);
   try { const reply = await session.run(signal); ok = true; return reply; }

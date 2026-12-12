@@ -155,10 +155,18 @@ export async function findMovedStore(query: MovedStoreQuery): Promise<WorkspaceI
   if (identity.kind !== 'git') return undefined;
   const index = await withIndex(storage, query, value => ({ value, write: false }));
   if (!index) return undefined;
-  const matches = Object.values(index.entries).filter(entry => entry.key === identity.key && entry.path !== identity.path && entry.movedTo === undefined && !entry.contested);
-  const [candidate] = matches;
-  if (!candidate || matches.length > 1 || candidate.declinedFor === identity.path) return undefined;
-  if (await stillHolds(candidate, query.identityOf ?? repositoryIdentity)) return undefined;
+  // Only entries that could be the moved folder count: not moved already, not contested, not declined for this
+  // path, gone from their old path, and still holding data. A removed linked worktree or an old clone that never
+  // held data must not make the real move look ambiguous.
+  const pool = Object.values(index.entries).filter(entry => entry.key === identity.key && entry.path !== identity.path && entry.movedTo === undefined && !entry.contested && entry.declinedFor !== identity.path);
+  const candidates: WorkspaceIdentityEntry[] = [];
+  for (const entry of pool) {
+    if (await stillHolds(entry, query.identityOf ?? repositoryIdentity)) continue;
+    if (await storesEmpty(storage, query.workStorage ?? storage, entry.path, [entry.path])) continue;
+    candidates.push(entry);
+  }
+  const [candidate] = candidates;
+  if (!candidate || candidates.length > 1) return undefined;
   const targets = [
     directoryIsEmpty(chatStoreDirectory(storage, identity.path)),
     directoryIsEmpty(workStoreDirectory(query.workStorage ?? storage, identity.path)),
@@ -174,7 +182,8 @@ async function stillHolds(candidate: WorkspaceIdentityEntry, identityOf: (path: 
   try {
     const there = await identityOf(candidate.path);
     // A path identity at an existing folder is not proof of a different repository: Git may have timed out.
-    return there.kind !== 'git' || there.key === candidate.key;
+    // The same repository at another real path (a symlink left at the old path) does not hold it there.
+    return there.kind !== 'git' || (there.key === candidate.key && there.path === candidate.path);
   } catch { return true; }
 }
 
@@ -402,6 +411,16 @@ export async function moveStores(candidate: WorkspaceIdentityEntry, target: Move
     for (const path of staged) await rm(path, { recursive: true, force: true }).catch(() => {});
     await release().catch(() => {});
   }
+}
+
+/** Forget every "Don't move" answered for `newPath`, so the offer can come back on the next window load. Returns how many were forgotten. */
+export async function forgetDeclines(newPath: string, options: IdentityIndexOptions & { storage: string }): Promise<number> {
+  const done = await withIndex(options.storage, options, index => {
+    let count = 0;
+    for (const entry of Object.values(index.entries)) if (entry.declinedFor === newPath) { delete entry.declinedFor; count++; }
+    return { value: count, write: count > 0 };
+  });
+  return done ?? 0;
 }
 
 /** Remember that the owner declined moving `candidate`'s stores to `newPath`, so that path is not asked again. */

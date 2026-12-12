@@ -6,7 +6,7 @@ import { VOICE_KEY } from './voice.js';
 import { renderWorkspace } from './view.js';
 import { MAX_IMAGE_BYTES, readSelectedFiles } from './attachments.js';
 import { repositoryIdentity } from './repository-identity.js';
-import { createStoreGate, prepareWorkspaceStores, type MoveAnswer } from './workspace-stores.js';
+import { createStoreGate, forgetDeclines, prepareWorkspaceStores, type MoveAnswer } from './workspace-stores.js';
 import type { EditorContext, Platform, PickItem, Secrets } from './platform.js';
 
 /** How long the Jarvis view waits for the store check before it opens anyway (unless a move offer is on screen). */
@@ -31,11 +31,11 @@ async function prepareStores(context: vscode.ExtensionContext, offer: () => bool
           console.info(`Jarvis postponed the offer to move the data of ${oldPath} to the next window load: the Jarvis view already opened this folder's stores.`);
           return 'dismiss';
         }
-        const answer = await vscode.window.showInformationMessage(`This repository moved from ${oldPath} to ${newPath}. Move its Jarvis data to the new location?`, {
+        const answer = await vscode.window.showInformationMessage(`${newPath} looks like the same repository as ${oldPath}, which is gone (same first commit and remote). Move its Jarvis data here?`, {
           modal: true,
-          detail: 'Jarvis copies the chats, saved work and Telegram connection of the old location to the new one. The old copy stays where it is. Not now keeps this location empty and does not ask again for it.',
-        }, 'Move', 'Not now');
-        return answer === 'Move' ? 'move' : answer === 'Not now' ? 'decline' : 'dismiss';
+          detail: 'Jarvis copies the chats, saved work and Telegram connection of the old location to this one. The old copy stays where it is. Check this is your repository moved, not another clone: the first commit and remote are not proof. Don\'t move keeps this location separate and does not ask again (the command "Jarvis: Offer to bring moved data again" undoes that). Cancel asks again on the next window load, as long as Jarvis has not stored anything here yet.',
+        }, 'Move', "Don't move");
+        return answer === 'Move' ? 'move' : answer === "Don't move" ? 'decline' : 'dismiss';
       },
     });
     if (outcome.kind === 'failed') void vscode.window.showErrorMessage(`Jarvis could not move the data of ${outcome.from}: ${outcome.reason}`);
@@ -245,6 +245,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<{ pane
     }, { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.commands.registerCommand('jarvis.connectTelegram', async () => { const workspace = await open(); if (workspace) { try { await telegram?.connect(workspace.activeChatId); } catch (error) { void vscode.window.showErrorMessage(error instanceof Error ? error.message : 'Could not connect Telegram.'); await telegram?.show(); } } }),
     vscode.commands.registerCommand('jarvis.connections', async () => { await open(); await telegram?.show(); }),
+    vscode.commands.registerCommand('jarvis.bringMovedData', async () => {
+      const folder = vscode.workspace.workspaceFolders?.[0]; if (!folder) return;
+      const identity = await repositoryIdentity(folder.uri.fsPath);
+      const forgotten = await forgetDeclines(identity.path, { storage: context.globalStorageUri.fsPath });
+      void vscode.window.showInformationMessage(forgotten
+        ? 'Jarvis will offer to bring this repository\'s moved data here again on the next window load, as long as Jarvis has not stored anything here yet.'
+        : 'No earlier "Don\'t move" answer was recorded for this folder. If its data was not offered, Jarvis has already stored chats, work or a Telegram connection here, and it never merges two locations.',
+        'Reload window').then(choice => { if (choice === 'Reload window') void vscode.commands.executeCommand('workbench.action.reloadWindow'); });
+    }),
     vscode.commands.registerCommand('jarvis.open', async () => (await open())?.focusComposer()),
     vscode.commands.registerCommand('jarvis.record', async () => (await open())?.toggleVoice()),
     vscode.commands.registerCommand('jarvis.askSelection', async () => {

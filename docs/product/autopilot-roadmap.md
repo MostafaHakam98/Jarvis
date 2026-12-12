@@ -156,4 +156,10 @@ Nothing in this section is work: Autopilot reads only the milestone section you 
 
 ## Beyond this roadmap
 
+Follow-ups from the J2 review, to schedule with the items below:
+
+- Offer the folder move in the desktop app and the executor too, with their own saved work and per-folder state, and confirm it there.
+- Record a move in progress, so an interrupted move is reported and can be finished on the next open.
+- Cache repository identity lookups for Connections, and give very large repositories a longer root-commit lookup instead of a silent path identity.
+
 Review the J3 outcome reports before choosing what follows the last milestone. Candidates from the [ordered roadmap](roadmap.md): the life inbox (item 4), GitHub and GitLab review loops for Autopilot, best-of-N for risky items, and more notification channels.

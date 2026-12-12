@@ -1,7 +1,7 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { testGit } from './fixtures/git.js';
@@ -12,7 +12,7 @@ import { Checkpoints } from './checkpoints.js';
 import { JsonFile } from '../../desktop/src/store.js';
 import type { DesktopState } from '../../desktop/src/platform.js';
 import {
-  IDENTITY_INDEX_FILE, chatStoreDirectory, createStoreGate, declineMove, findMovedStore, moveStores, prepareWorkspaceStores, recordIdentity, telegramStoreFile, workStoreDirectory,
+  IDENTITY_INDEX_FILE, chatStoreDirectory, createStoreGate, declineMove, findMovedStore, forgetDeclines, moveStores, prepareWorkspaceStores, recordIdentity, telegramStoreFile, workStoreDirectory,
   type MoveAnswer, type MovedStoreQuery, type PrepareStoresOptions, type WorkspaceIdentityEntry,
 } from './workspace-stores.js';
 
@@ -194,7 +194,7 @@ test('a separate work storage root is checked for the target work store', async 
   const storage = join(root, 'storage');
   const workStorage = join(root, 'work-storage');
   const old = await repository(root, 'old');
-  await seen(storage, old);
+  await seen(storage, old); await fillStores(storage, old);
   await rename(old, join(root, 'new'));
   const moved = await repositoryIdentity(join(root, 'new'));
   await mkdir(workStoreDirectory(workStorage, moved.path), { recursive: true });
@@ -207,7 +207,7 @@ test('an entry already moved, or declined for this path, is not offered again; a
   const root = await scratch(t);
   const storage = join(root, 'storage');
   const old = await repository(root, 'old');
-  await seen(storage, old);
+  await seen(storage, old); await fillStores(storage, old);
   await rename(old, join(root, 'new'));
   const moved = await repositoryIdentity(join(root, 'new'));
   const file = join(storage, IDENTITY_INDEX_FILE);
@@ -865,4 +865,47 @@ test('a check that fails still opens the stores', async () => {
   const gate = createStoreGate(60_000);
   gate.done(Promise.reject(new Error('check failed')));
   await gate.wait();
+});
+
+test('a removed linked worktree that never held data does not make a real move ambiguous', async t => {
+  const root = await scratch(t);
+  const storage = join(root, 'storage');
+  const old = await repository(root, 'old');
+  await seen(storage, old); await fillStores(storage, old);
+  // A linked worktree of the same repository, opened once (so it is in the index) and removed later, without data.
+  const linked = join(root, 'linked');
+  await git(old, 'worktree', 'add', '-q', '--detach', linked);
+  await seen(storage, linked);
+  await git(old, 'worktree', 'remove', '--force', linked);
+  await rename(old, join(root, 'new'));
+  const moved = await repositoryIdentity(join(root, 'new'));
+  assert.equal((await findMovedStore(query(storage, moved)))?.path, old, 'the one old path that holds data is offered');
+});
+
+test('a symlink left at the old path does not hide the move', async t => {
+  const root = await scratch(t);
+  const storage = join(root, 'storage');
+  const old = await repository(root, 'old');
+  await seen(storage, old); await fillStores(storage, old);
+  await rename(old, join(root, 'new'));
+  await symlink(join(root, 'new'), old);
+  const moved = await repositoryIdentity(join(root, 'new'));
+  assert.equal(moved.path, join(root, 'new'));
+  assert.equal((await findMovedStore(query(storage, moved)))?.path, old, 'the old path now resolves to the new folder, so it no longer holds the repository');
+});
+
+test('"Don\'t move" can be undone: forgetting the decline brings the offer back, and only for that path', async t => {
+  const root = await scratch(t);
+  const storage = join(root, 'storage');
+  const old = await repository(root, 'old');
+  await seen(storage, old); await fillStores(storage, old);
+  await rename(old, join(root, 'new'));
+  const moved = await repositoryIdentity(join(root, 'new'));
+  const candidate = await findMovedStore(query(storage, moved));
+  assert.ok(candidate);
+  assert.equal(await declineMove(candidate, moved.path, { storage, now: clock }), true);
+  assert.equal(await findMovedStore(query(storage, moved)), undefined, 'declined: not asked again');
+  assert.equal(await forgetDeclines(join(root, 'elsewhere'), { storage, now: clock }), 0, 'another path forgets nothing');
+  assert.equal(await forgetDeclines(moved.path, { storage, now: clock }), 1);
+  assert.equal((await findMovedStore(query(storage, moved)))?.path, old, 'offered again');
 });
