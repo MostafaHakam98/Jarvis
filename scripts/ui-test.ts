@@ -448,6 +448,8 @@ async function accountChecks(page: Page, app: string, theme: string) {
   await send(page, { type: 'view', state: { ...state(), accounts, failover } });
   await page.setViewportSize({ width: 320, height: 720 });
   assert.ok(await page.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'several accounts fit a narrow sidebar');
+  const narrowest = await page.locator('.accountName').evaluateAll(names => Math.min(...names.map(name => name.getBoundingClientRect().width)));
+  assert.ok(narrowest >= 100, `account names keep a readable width beside their actions (${narrowest}px)`);
   await page.screenshot({ path: `.tmp/ui/${app}-${theme}-accounts-multiple-narrow.png` });
   await claudeRow.screenshot({ path: `.tmp/ui/${app}-${theme}-accounts-multiple-claude.png` });
   await page.keyboard.press('Escape');

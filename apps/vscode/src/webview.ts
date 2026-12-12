@@ -1347,7 +1347,8 @@ function paintAccountList(id: AgentId, list: HTMLElement, locked: boolean) {
       remove.addEventListener('click', () => post({ type: 'account', agent: id, action: 'remove', account: item.id }));
       actions.append(remove);
     }
-    line.append(name, state, actions);
+    const who = element('span', 'accountWho'); who.append(name, state);
+    line.append(who, actions);
     return line;
   }));
 }
