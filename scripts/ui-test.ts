@@ -245,6 +245,16 @@ async function remoteChecks(page: Page, theme: string) {
   await send(page, { type: 'remoteSheet', remote: { token: 'saved', on: true, connected: true, paired: '@phone_owner', status: 'Connected.', canAllowFolder: true, currentRepository: '', repositories: [] } });
   await page.getByRole('button', { name: 'Allow current folder', exact: true }).click();
   assert.deepEqual((await posted(page)).at(-1), { type: 'remoteAllowFolder' });
+  // A moved approved repository: the desktop offers re-approval, and every path is shown as text.
+  await send(page, { type: 'remoteSheet', remote: { token: 'saved', on: true, connected: true, paired: '@phone_owner', status: 'Connected.', canAllowFolder: true, currentRepository: '',
+    repositories: [{ name: 'shop', path: '/home/developer/shop' }], movedRepository: { name: 'shop', from: '/home/developer/shop', to: '/home/developer/<b id="injected">moved</b>' } } });
+  const moved = (await page.locator('.remoteMoved').textContent())!;
+  assert.match(moved, /shop was approved at \/home\/developer\/shop\..*same first commit and remote.*Work stays refused until you re-approve it here\./s);
+  assert.ok(moved.includes('/home/developer/<b id="injected">moved</b>'), 'the new path is escaped and shown as text');
+  assert.equal(await page.locator('#injected').count(), 0, 'a path never becomes markup');
+  assert.equal(await page.getByRole('button', { name: 'Allow current folder', exact: true }).count(), 1, 'allowing the folder as a new approval stays available');
+  await page.getByRole('button', { name: 'Re-approve shop at this folder', exact: true }).click();
+  assert.deepEqual((await posted(page)).at(-1), { type: 'remoteReapproveFolder', name: 'shop' });
   await send(page, { type: 'remoteSheet', remote: { token: 'saved', on: true, connected: true, paired: '@phone_owner', status: 'Connected.', canAllowFolder: true, currentRepository: 'project', repositories: [{ name: 'project', path: '/home/developer/project' }] } });
   await page.getByRole('button', { name: 'Revoke project', exact: true }).click();
   assert.deepEqual((await posted(page)).at(-1), { type: 'remoteRevokeFolder', name: 'project' });

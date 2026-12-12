@@ -1,7 +1,6 @@
 import { homedir } from 'node:os';
 import { emptyCatalog, selectedSkills, checkOptions } from './composer-options.js';
 import type { AgentCatalog, RunOptions, Effort } from './agents/types.js';
-import { join } from 'node:path';
 import { HistoryStore, importHistory } from './history.js';
 import { RecoveryStore } from './recovery.js';
 import { Checkpoints, checkpointBudget } from './checkpoints.js';
@@ -88,7 +87,7 @@ export class JarvisPanel {
         } catch (error) { this.post({ type: 'toast', text: error instanceof Error ? error.message : 'Could not attach browser context.' }); }
       },
     });
-    this.history = new HistoryStore(join(platform.storage, 'chats'), this.cwd, text => this.post({ type: 'toast', text }));
+    this.history = new HistoryStore(platform.storage, this.cwd, text => this.post({ type: 'toast', text }));
     this.agents = agents ?? {
       claude: new ClaudeAgent(() => config.get('claudePath', '') || 'claude', () => config.get('claudeModel', ''), undefined, () => this.accounts.env('claude')),
       gemini: new GeminiAgent(() => config.get('geminiPath', '') || 'gemini', () => config.get('geminiModel', '')),

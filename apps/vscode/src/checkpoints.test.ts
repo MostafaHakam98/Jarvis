@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, readdir, writeFile, rm, symlink, chmod } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdtemp, mkdir, readFile, readdir, writeFile, rm, symlink, chmod, cp, realpath } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -211,4 +211,20 @@ test('a stored version that was altered or removed fails the integrity check ins
   await writeFile(join(f.directory, 'blobs', createHash('sha256').update('before').digest('hex')), 'tampered');
   await assert.rejects(f.checkpoints.restore(run!.id, ['a.ts'], true), /integrity/);
   assert.equal(await readFile(join(f.cwd, 'a.ts'), 'utf8'), 'after');
+});
+
+// Why a folder move leaves Code checkpoints at the old path: a record names the real path it was taken at.
+test('a checkpoint record copied to another folder is refused, so a move cannot reuse it by copying', async t => {
+  const f = await fixture(t);
+  await f.write('a.ts', 'before');
+  const run = await f.checkpoints.begin('task'); await f.write('a.ts', 'after'); await run!.finish();
+  const second = join(dirname(f.cwd), 'second');
+  await mkdir(second); await testGit(['init', second]);
+  await writeFile(join(second, 'a.ts'), 'after');
+  await cp(f.directory, join(f.storage, 'checkpoints', createHash('sha256').update(await realpath(second)).digest('hex')), { recursive: true });
+  const other = new Checkpoints(second, f.storage, f.locks);
+  await assert.rejects(other.review(run!.id), /another workspace/);
+  await assert.rejects(other.restore(run!.id, ['a.ts'], true), /another workspace/);
+  assert.equal(await readFile(join(second, 'a.ts'), 'utf8'), 'after');
+  assert.deepEqual((await readdir(second)).sort(), ['.git', 'a.ts']);
 });

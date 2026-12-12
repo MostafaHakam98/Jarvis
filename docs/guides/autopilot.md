@@ -105,6 +105,7 @@ The **Ready for a real run** strip at the top of the pane shows what is missing,
 - **Stays awake.** VS Code on Linux and the desktop app hold a sleep inhibitor while an Autopilot runs. Keep the laptop plugged in and the lid open; lid closure, manual suspend, shutdown, and closing or reloading the VS Code window still stop work. Nothing reruns by itself after a reload: the interrupted step follows the restart rule.
 
 **Check readiness** in the editor (or **Start** on a card) also checks:
+- **Repository:** that the approved repository is still at the path the Autopilot was created with. If the folder moved, the check blocks with "The approved folder moved. Recreate the Autopilot."
 - **Providers:** that the providers you chose are signed in.
 - **Power:** the power and automatic-sleep settings.
 - **Working tree:** that it is clean when items are committed (the branch worktree when the branch is checked out in one).
@@ -130,6 +131,7 @@ Plain missions also stop failing on usage limits now: they wait for the reset.
 - **Edits and tools:** it stays within your phone permission ceiling: anything beyond "Ask" requires "Phone requests may: Auto" in settings. Unattended runs are approved by Jarvis within the refusal list above. Agents run in the approved repository, or in the branch worktree when there is one, and are told not to push, merge, deploy or contact anyone. A session refuses a folder that is not a registered worktree of the approved repository.
 - **Commands:** done-when, gate and after-item commands run like verification commands: in the repository (the branch worktree when there is one), with a time limit, and without `JARVIS_*` variables (the bot token and SMTP credentials).
 - **Untrusted text:** text from the repository or an agent cannot change your rules. Roadmap proposals and review findings become items only by your rules, and every answer Jarvis takes for you is logged and reported.
+- **Moved repository:** a running Autopilot whose approved repository is revoked or moved pauses with "The repository approval changed." and reports it on Telegram. To keep working after a move, open the moved folder on the computer and choose **Re-approve here** in **Connections**, in the desktop app or VS Code (source only, not yet in an installed build). It is offered only when the folder's first commits and remote match the recorded approval. Telegram and the phone can never approve or re-approve. Re-approval changes only the approval: an Autopilot created at the old path still refuses and must be recreated for the moved folder. See [hourly repository updates](telegram.md#hourly-repository-updates) and [after you move a project folder](recovery.md#after-you-move-a-project-folder) for when the offer appears.
 - **One per checkout:** only one Autopilot can run in a checkout at a time.
 - **Stopping:** **Stop** aborts the open missions; changes already made stay in the repository. **Pause** lets the current step finish and starts nothing new.
 

@@ -88,7 +88,9 @@ export interface SettingField {
  * on: the remote is switched on. connected: it is on and Telegram answered its last request.
  */
 export interface RemoteSheet { token: 'saved' | 'environment' | 'none'; on: boolean; connected: boolean; paired?: string; code?: string; codeExpiresAt?: number; status: string;
-  pairUrl?: string; sessionId?: string | undefined; repositories?: { name: string; path: string }[]; canAllowFolder?: boolean; currentRepository?: string }
+  pairUrl?: string; sessionId?: string | undefined; repositories?: { name: string; path: string }[]; canAllowFolder?: boolean; currentRepository?: string;
+  /** Desktop only: the open folder is an approved repository that moved here (same Git identity); re-approving it is a local action. */
+  movedRepository?: { name: string; from: string; to: string } }
 export type RoutineMode = 'ask' | 'auto' | 'plan';
 /** One destination's delivery of a run's report: queued, sent (with the provider's receipt), failed or uncertain. */
 export interface DeliveryItem { id: string; destination: string; state: 'queued' | 'sent' | 'failed' | 'uncertain' | 'discarded'; attempts: number; receipt?: string; error?: string; nextAt?: number }
@@ -338,6 +340,7 @@ export const DesktopClientMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('remoteConnect') }),
   z.object({ type: z.literal('remoteUnpair') }),
   z.object({ type: z.literal('remoteAllowFolder') }),
+  z.object({ type: z.literal('remoteReapproveFolder'), name: z.string().min(1).max(50) }),
   z.object({ type: z.literal('remoteRevokeFolder'), name: z.string().min(1).max(50) }),
   RoutineRequestSchema,
   MissionRequestSchema,
