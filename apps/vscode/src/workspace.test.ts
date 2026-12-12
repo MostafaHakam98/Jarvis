@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ChatWorkspace, chatScope, type ChatPane } from './workspace.js';
+import { ChatWorkspace, chatScope, restoreOpenChats, type ChatPane } from './workspace.js';
 import { Chat } from './chat.js';
 import { AgentRefiner } from './refine.js';
 import { ClientMessageSchema, type HostMessage, type ViewState, type WorkspaceHostMessage } from './protocol.js';
@@ -441,4 +441,41 @@ test('Catch-up is owned by the workspace: requests are validated, and resuming o
   const draft = f.emitted.find(message => message.type === 'pane' && message.id === resumed && message.message.type === 'transcript');
   assert.deepEqual(draft && draft.type === 'pane' ? draft.message : undefined, { type: 'transcript', text: 'Resume the repo, check status first.', send: false });
   assert.equal(f.records.every(record => record.agent.runs.length === 0), true, 'resuming never starts a turn');
+});
+
+test('panes whose saved work moved here are reopened, each with its own work record', async () => {
+  // A moved folder has no saved layout: the copied panes open, 'main' first, and each pane reads its own record.
+  const base = platform();
+  await restoreOpenChats(base.workspaceState, ['pane-2', 'main']);
+  const f = fixture(base);
+  assert.deepEqual(f.workspace.openChats.map(chat => chat.id), ['main', 'pane-2']);
+  assert.deepEqual(f.records.map(record => record.platform.workRecovery), ['main', 'pane-2']);
+  assert.equal(f.workspace.activeChatId, 'main');
+  f.workspace.dispose();
+
+  // Without a saved layout, 'main' still opens beside panes that had work; invalid ids are ignored.
+  const lone = memory();
+  await restoreOpenChats(lone, ['pane-2', 'not a pane', 'x'.repeat(41)]);
+  assert.deepEqual(lone.get('jarvis.openChats'), { ids: ['main', 'pane-2'] });
+  // Nothing to add writes nothing.
+  const untouched = memory();
+  await restoreOpenChats(untouched, []);
+  assert.equal(untouched.get('jarvis.openChats'), undefined);
+
+  // A saved layout keeps its panes first, its active pane and its split; duplicates are not added twice.
+  const state = memory();
+  await state.update('jarvis.openChats', { ids: ['other', 'main'], active: 'other', split: true });
+  await restoreOpenChats(state, ['main', 'pane-2']);
+  assert.deepEqual(state.get('jarvis.openChats'), { ids: ['other', 'main', 'pane-2'], active: 'other', split: true });
+
+  // At most eight panes: existing panes are kept and only as many moved ones as fit are added.
+  const full = memory();
+  const seven = Array.from({ length: 7 }, (_, at) => `kept-${at}`);
+  await full.update('jarvis.openChats', { ids: seven, active: 'kept-3', split: false });
+  await restoreOpenChats(full, ['main', 'pane-2', 'pane-3']);
+  assert.deepEqual(full.get('jarvis.openChats'), { ids: [...seven, 'main'], active: 'kept-3', split: false });
+  const capped = fixture({ ...platform(), workspaceState: full }).workspace;
+  assert.deepEqual(capped.openChats.map(chat => chat.id), [...seven, 'main']);
+  assert.equal(capped.activeChatId, 'kept-3');
+  capped.dispose();
 });

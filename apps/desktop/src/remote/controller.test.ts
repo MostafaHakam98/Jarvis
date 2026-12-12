@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Secrets } from '../../../vscode/src/platform.js';
@@ -565,4 +565,110 @@ test('/autopilot: start on a dirty main checkout points at /autopilot worktree, 
   assert.equal(d.git(d.target, 'rev-parse', '--abbrev-ref', 'HEAD').trim(), 'FT-x-HA');
   await d.unchanged();
   await d.f.control.autopilots.stop('wt');
+});
+
+test('a moved approved repository: the phone stays refused and cannot re-approve; the desktop re-approves it when its identity matches, and old jobs still refuse', async context => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'jarvis-moved-approval-'))); context.after(() => rm(root, { recursive: true, force: true }));
+  const remote = 'https://example.invalid/team/shop.git';
+  const repository = async (folder: string, content: string) => {
+    const git = (...args: string[]) => execFileSync('git', ['-C', folder, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=.no-hooks', ...args], { stdio: 'pipe' });
+    execFileSync('git', ['init', '-q', '-b', 'main', folder], { stdio: 'pipe' });
+    await writeFile(join(folder, 'README.md'), content); git('add', '-A'); git('commit', '-q', '-m', 'first'); git('remote', 'add', 'origin', remote);
+  };
+  const original = join(root, 'shop'); const moved = join(root, 'shop-moved'); const impostor = join(root, 'impostor');
+  await repository(original, 'shop\n');
+  // Same remote, another first commit: a different repository.
+  await repository(impostor, 'another project\n');
+  const opened: string[] = []; const sessions: string[] = [];
+  const f = await fixture({}, { openRepository: path => { opened.push(path); }, routineSession: (task, path) => (sessions.push(path), {
+    workspace: { chats: () => [], create: () => undefined, send: async () => {}, handle: async () => {} },
+    observe: () => ({ dispose() {} }), dispose() {}, run: async () => `Ran ${task.name}.`,
+  }) });
+  context.after(() => f.control.stop());
+  const phone = { channel: 'telegram' as const, userId: '42', chatId: '42' };
+  f.state.data.global.remotePairing = { userId: '42', chatId: '42', pairedAt: 0 };
+  f.stored.set(TELEGRAM_TOKEN_KEY, 'saved-token');
+  await f.settings.update('remoteEnabled', true); await f.control.refresh(); await tick(); await tick();
+  assert.equal(f.control.connected, true);
+  const deliver = async (name: string, args: string) => { await f.started.at(-1)!.deliver({ kind: 'command', from: phone, name, args }); await f.control.bridge.flush(); };
+  const last = () => { const message = f.sent.filter(item => item.kind === 'text').at(-1); return message && 'text' in message ? message.text : ''; };
+
+  f.control.attach(undefined, original); await f.control.allowCurrentFolder();
+  const approved = structuredClone(f.control.repositories.list()[0]);
+  assert.ok(approved && approved.path === original && approved.identity, 'the approval records the Git identity');
+  const name = approved.name;
+  // An approval made before identities existed learns its identity when its folder is attached.
+  delete (f.state.data.global.remoteRepositories as { identity?: string }[])[0]!.identity;
+  f.control.attach(undefined, original); await f.control.repositoriesSettled();
+  assert.equal(f.control.repositories.list()[0]!.identity, approved.identity, 'the identity is backfilled through the serialized queue');
+  await f.control.routineAction({ action: 'create', name: 'nightly', every: '1d', prompt: 'Summarize the repository.', repository: name, agent: 'codex', mode: 'ask' });
+  assert.equal(f.control.routines.find('nightly').repositoryPath, original);
+
+  await rename(original, moved);
+
+  // A different repository with the same remote gets no offer and cannot take the approval.
+  f.control.attach(undefined, impostor);
+  assert.equal((await f.control.sheet()).movedRepository, undefined);
+  await assert.rejects(f.control.reapproveCurrentFolder(name), /Cannot re-approve/);
+
+  f.control.attach(undefined, moved);
+  const before = await f.control.sheet();
+  assert.equal(before.currentRepository, '');
+  assert.deepEqual(before.movedRepository, { name, from: original, to: moved }, 'the desktop sheet offers re-approval');
+  await deliver('open', name); assert.match(last(), /moved or changed/); assert.deepEqual(opened, []);
+  await deliver('mission', `new fix ${name} -- Fix the bug.`); assert.match(last(), /moved or changed/);
+  assert.deepEqual(f.control.missions.list(), [], 'no mission is created for the moved repository');
+
+  // Nothing from the phone can approve or re-approve a path.
+  const unchanged = structuredClone(f.state.data.global.remoteRepositories);
+  for (const [command, args] of [['reapprove', name], ['allow', ''], ['folders', ''], ['open', name]] as const) {
+    await deliver(command, args);
+    await f.control.repositoriesSettled();
+    assert.deepEqual(f.state.data.global.remoteRepositories, unchanged, `/${command} changes no approval`);
+  }
+
+  await f.control.reapproveCurrentFolder(name);
+  const after = await f.control.sheet();
+  assert.equal(after.currentRepository, name);
+  assert.equal(after.movedRepository, undefined, 'the offer is one-time');
+  assert.deepEqual(f.control.repositories.list(), [{ ...approved, path: moved }], 'only the path changed');
+  await deliver('open', name); assert.equal(last(), `Opened ${name}.`); assert.deepEqual(opened, [moved]);
+
+  // A job recorded at the old path still refuses: it must be recreated for the re-approved folder.
+  await f.control.routines.change('nightly', 'run'); await f.control.routines.tick();
+  const run = f.control.routines.find('nightly').runs?.[0];
+  assert.equal(run?.status, 'failed');
+  assert.match(run?.summary ?? '', /approval changed/);
+  assert.deepEqual(sessions, [], 'no agent session ran');
+});
+
+test('approval changes are serialized: a later revocation wins over a pending Allow, and a later Allow wins over a revocation', async context => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'jarvis-revoke-order-'))); context.after(() => rm(root, { recursive: true, force: true }));
+  const folder = join(root, 'shop');
+  const git = (...args: string[]) => execFileSync('git', ['-C', folder, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=.no-hooks', ...args], { stdio: 'pipe' });
+  execFileSync('git', ['init', '-q', '-b', 'main', folder], { stdio: 'pipe' });
+  await writeFile(join(folder, 'README.md'), 'shop\n'); git('add', '-A'); git('commit', '-q', '-m', 'first'); git('remote', 'add', 'origin', 'https://example.invalid/team/shop.git');
+  const f = await fixture({}, { openRepository: () => {} });
+  context.after(() => f.control.stop());
+  const approvedHere = () => f.control.repositories.list().filter(repo => repo.path === folder);
+
+  f.control.attach(undefined, folder); await f.control.allowCurrentFolder();
+  const name = approvedHere()[0]?.name;
+  assert.ok(name && approvedHere()[0]!.identity, 'the folder is approved with its Git identity');
+
+  // Allow is still awaiting Git when Revoke arrives: the later revocation must not be undone.
+  const allowing = f.control.allowCurrentFolder();
+  const revoking = f.control.revokeRepository(name);
+  await Promise.all([allowing, revoking]); await f.control.repositoriesSettled();
+  assert.deepEqual(approvedHere(), [], 'the later revocation wins');
+  assert.equal(f.control.repositories.list().some(repo => repo.name === name), false);
+
+  // The converse: a revocation followed by an Allow leaves the folder approved.
+  await f.control.allowCurrentFolder();
+  const again = approvedHere()[0]!.name;
+  const revokingFirst = f.control.revokeRepository(again);
+  const allowingLater = f.control.allowCurrentFolder();
+  await Promise.all([revokingFirst, allowingLater]); await f.control.repositoriesSettled();
+  assert.equal(approvedHere().length, 1, 'the later Allow wins');
+  assert.ok(approvedHere()[0]!.identity);
 });

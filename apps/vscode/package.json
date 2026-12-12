@@ -55,6 +55,10 @@
         "title": "Jarvis: Open"
       },
       {
+        "command": "jarvis.bringMovedData",
+        "title": "Jarvis: Offer to bring moved data again"
+      },
+      {
         "command": "jarvis.record",
         "title": "Jarvis: Start or stop speaking",
         "icon": "$(mic)"

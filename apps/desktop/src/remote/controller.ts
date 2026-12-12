@@ -250,7 +250,18 @@ export class RemoteControl {
     this.workspace = workspace; this.folder = folder;
     workspace?.setContext?.(id => folder ? this.autopilots.chatContext(folder, id) : Promise.resolve(undefined));
     this.bridge.attach(workspace, folder);
+    // Approvals made before identities existed learn theirs while their folder is still in place.
+    if (folder) void this.repositoryChange(() => this.repositories.recordIdentities()).catch(() => {});
   }
+  /** Changes to the approved repositories (allow, re-approve, revoke, identity backfill), one at a time, so their saves never interleave. */
+  private repositoryWork: Promise<unknown> = Promise.resolve();
+  private repositoryChange<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.repositoryWork.then(work, work);
+    this.repositoryWork = run.catch(() => {});
+    return run;
+  }
+  /** Resolves once every queued change to the approved repositories (including the identity backfill) has finished. Never rejects. */
+  async repositoriesSettled(): Promise<void> { await this.repositoryWork; }
   turn(event: TurnEvent) {
     this.away.observe(event); if (this.running) void this.bridge.turn(event); }
 
@@ -350,9 +361,14 @@ export class RemoteControl {
     const status = this.problem ?? (token === 'none' ? '' : !this.enabled ? 'Turn on "Phone remote (Telegram)" above to connect.'
       : !this.running || this.online === undefined ? 'Connecting…'
       : this.online ? `Connected${this.bot ? ` as ${this.bot}` : ''}.` : 'Cannot reach Telegram; retrying.');
+    await this.repositoriesSettled();
     const repositories = this.repositories.list();
+    const currentRepository = repositories.find(repo => repo.path === this.folder)?.name ?? '';
+    // Git runs only when some identified approval lost its folder; Telegram and the phone never see this offer.
+    const movedRepository = this.options.openRepository && this.folder && !currentRepository && this.repositories.hasStale()
+      ? await this.repositories.movedApproval(this.folder).catch(() => undefined) : undefined;
     return { token, on: this.enabled, connected: this.connected, status, ...(this.options.ownership && this.folder ? { sessionId: stateStore(this.options.state).remotePane(this.folder) } : {}), ...(pairing ? { paired: pairing.name ?? 'your Telegram account' } : {}), ...(code ? { code: code.value, codeExpiresAt: code.expiresAt, ...(this.bot && /^@[a-zA-Z0-9_]{5,32}$/.test(this.bot) ? { pairUrl: `https://t.me/${this.bot.slice(1)}?start=${code.value}` } : {}) } : {}),
-      ...(this.options.openRepository ? { repositories, canAllowFolder: !!this.folder, currentRepository: repositories.find(repo => repo.path === this.folder)?.name ?? '' } : {}) };
+      ...(this.options.openRepository ? { repositories: repositories.map(({ name, path }) => ({ name, path })), canAllowFolder: !!this.folder, currentRepository, ...(movedRepository ? { movedRepository } : {}) } : {}) };
   }
 
   /** Explicit local action: connect the selected existing chat, including its conversation context. */
@@ -364,13 +380,26 @@ export class RemoteControl {
 
   async allowCurrentFolder() {
     if (!this.folder) throw new Error('Open the repository folder on the desktop first.');
-    await this.repositories.allow(this.folder); this.options.changed(false);
+    const folder = this.folder;
+    await this.repositoryChange(() => this.repositories.allow(folder)); this.options.changed(false);
+  }
+  /**
+   * Desktop only: the open folder takes over the approval of a repository that moved here, when its Git identity
+   * matches (checked again in reapprove). There is no Telegram command for this. Jobs recorded at the old path
+   * still refuse to run: runSession compares their saved path with the approval.
+   */
+  async reapproveCurrentFolder(name: string) {
+    if (!this.folder) throw new Error('Open the moved repository folder on the desktop first.');
+    const folder = this.folder;
+    await this.repositoryChange(() => this.repositories.reapprove(name, folder)); this.options.changed(false);
   }
   async revokeRepository(name: string) {
     for (const task of this.routines.list().filter(task => task.repository === name)) await this.routines.change(task.name, 'stop');
     for (const autopilot of this.autopilots.list().filter(item => item.repository === name && (item.state === 'running' || item.state === 'paused'))) await this.autopilots.stop(autopilot.name);
     for (const mission of this.missions.list().filter(item => item.repository === name && !['done', 'failed', 'aborted'].includes(item.state))) await this.missions.abort(mission.name);
-    await this.repositories.remove(name); this.options.changed(false);
+    // Queued like Allow and re-approve, so an Allow still awaiting Git cannot recreate the approval afterwards.
+    // The stops above stay outside the queue: a long abort never blocks other approval changes.
+    await this.repositoryChange(() => this.repositories.remove(name)); this.options.changed(false);
   }
   private async inbound(event: import('./types.js').Inbound) {
     const paired = this.bridge.pairing;

@@ -48,14 +48,15 @@ Nothing in this section is work: Autopilot reads only the milestone section you 
 
 ## J2: Repository identity that survives moves and renames
 
-- [ ] Derive a stable repository identity from the Git root commit and the normalized remote URL, alongside the path
+- [x] Derive a stable repository identity from the Git root commit and the normalized remote URL, alongside the path
   Put it in one module shared by the VS Code and desktop hosts. A repository without commits or remotes falls back to its path. Two repositories with the same remote but different root commits are different repositories.
-- [ ] Let per-workspace stores keyed by a hash of the folder path find their data after the folder moves
+- [x] Let per-workspace stores keyed by a hash of the folder path find their data after the folder moves
   Found on 6 December 2026: the Telegram connection (`apps/vscode/src/connections/vscode.ts`, `telegram-<sha256(path)>.json`), chat archives (`chats/<hash>`) and work records (`work/<hash>`) are keyed by `sha256` of the absolute folder path, so moving the folder orphans them. On first open at a new path, find stores whose recorded identity matches and offer a one-time move with confirmation. Never merge stores of two different identities, and never delete the old store automatically.
-- [ ] Offer re-approval when an approved repository moved and its identity still matches
+- [x] Offer re-approval when an approved repository moved and its identity still matches
   `apps/desktop/src/remote/repositories.ts` refuses a repository whose real path changed. Keep that refusal as the safe default. Add a desktop-only offer to re-approve the moved path when the identity matches; Telegram and the phone can never re-approve.
-- [ ] Document the remaining Saycraft compatibility identifiers with a costed migration plan, without changing any
+- [x] Document the remaining Saycraft compatibility identifiers with a costed migration plan, without changing any
   Write `docs/development/identifiers.md`: for the VS Code package ID, view IDs, state keys and the desktop application ID, list what each would detach (secret storage, archives, speech models, layout, autostart) and what an export and import path would need. The decision stays with the owner.
+- [x] Decide whether the J2 folder move should also copy the per-path Code checkpoints (`checkpoints/<hash(real path)>/` in VS Code global storage, `Checkpoints.init()` in `apps/vscode/src/checkpoints.ts`), or document that they stay at the old path.
 - [ ] Gate: Review the J2 commits, install the build, then move ~/Desktop/Personal/Saycraft to ~/Desktop/Personal/Jarvis yourself while no Autopilot runs
 
 **Acceptance criteria**
@@ -154,5 +155,11 @@ Nothing in this section is work: Autopilot reads only the milestone section you 
 - [ ] The source guard rejects credentials in stored memories.
 
 ## Beyond this roadmap
+
+Follow-ups from the J2 review, to schedule with the items below:
+
+- Offer the folder move in the desktop app and the executor too, with their own saved work and per-folder state, and confirm it there.
+- Record a move in progress, so an interrupted move is reported and can be finished on the next open.
+- Cache repository identity lookups for Connections, and give very large repositories a longer root-commit lookup instead of a silent path identity.
 
 Review the J3 outcome reports before choosing what follows the last milestone. Candidates from the [ordered roadmap](roadmap.md): the life inbox (item 4), GitHub and GitLab review loops for Autopilot, best-of-N for risky items, and more notification channels.

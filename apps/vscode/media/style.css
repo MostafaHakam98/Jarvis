@@ -1011,6 +1011,8 @@ details.connectionCredentials { border-top: 1px solid var(--edge); padding-top: 
 .connectionPanel .remoteRepository > span { flex: 1; min-width: 0; }
 .remoteRepository strong { display: block; font-size: 12px; font-weight: 500; }
 .remoteRepository small { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.remoteMoved { display: grid; gap: 8px; justify-items: start; padding: 10px 12px; border-radius: 6px; background: color-mix(in srgb, var(--amber) 12%, transparent); }
+.remoteMoved p { margin: 0; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .connectionRevoke { flex: none; color: var(--muted); }
 .connectionRevoke:hover { color: var(--red); }
 .connectionFuture { margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--edge); }
