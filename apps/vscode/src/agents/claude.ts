@@ -9,7 +9,7 @@ import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import type { CanUseTool, Options, PermissionMode, ModelInfo, SlashCommand, SDKMessage, SessionMessage, SDKSessionInfo, SDKUserMessage, SDKControlGetUsageResponse } from '@anthropic-ai/claude-agent-sdk';
 import { ActionFailure } from '@jarvis/audio/errors';
-import { clip, LIMIT_TEXT, tidyCommand, UsageLimitReached, type Agent, type Completion, type Connection, type Conversation, type HistoryMessage, type Mode, type Question, type TurnHooks, type TurnInput } from './types.js';
+import { clip, LIMIT_TEXT, SignInRequired, tidyCommand, UsageLimitReached, type Agent, type Completion, type Connection, type Conversation, type HistoryMessage, type Mode, type Question, type TurnHooks, type TurnInput } from './types.js';
 import { launcher, locate } from './locate.js';
 import { authCommand } from './auth.js';
 import type { AccountAction } from './types.js';
@@ -87,7 +87,7 @@ export function claudeUsage(limits: SDKControlGetUsageResponse['rate_limits']): 
   }) };
 }
 export function friendlyClaudeError(detail: string): string {
-  if (/not logged in|\/login|invalid api key|authenticat|oauth/i.test(detail)) return 'Claude Code is not logged in. Open a terminal, run "claude", and log in once. Jarvis then uses that login.';
+  if (/not logged in|\/login|invalid api key|authenticat|oauth/i.test(detail)) return 'Claude Code is not logged in on this account. Sign in from Accounts (click the account name under the agent tabs), then try again.';
   if (LIMIT_TEXT.test(detail)) return `Claude usage limit reached. ${clip(detail.trim(), 300)}`;
   if (/session.*not found|no conversation found/i.test(detail)) return 'That Claude conversation could not be found. Pick another conversation or start a new one.';
   return `Claude stopped with an error: ${clip(detail.trim() || 'no details', 600)}`;
@@ -96,6 +96,7 @@ export function friendlyClaudeError(detail: string): string {
 /** limited: the CLI already reported a rejected rate limit this turn, with its reset time in epoch seconds when known. */
 export function claudeFailure(detail: string, limited?: { resetsAt?: number | undefined }): ActionFailure {
   const message = friendlyClaudeError(detail);
+  if (!limited && message.startsWith('Claude Code is not logged in')) return new SignInRequired(message);
   if (!limited && !message.startsWith('Claude usage limit')) return new ActionFailure(message);
   const resetsAt = limited?.resetsAt;
   return new UsageLimitReached(message.startsWith('Claude usage limit') ? message : `Claude usage limit reached. ${message}`, resetsAt ? resetsAt * 1000 : undefined);
@@ -157,7 +158,7 @@ export class ClaudeAgent implements Agent {
     const env = { ...childEnv(this.account()) }; delete env.CLAUDECODE;
     const { file, args } = await this.cli();
     const status = await claudeAuthStatus(() => execute(file, [...args, 'auth', 'status', '--json'], { env, timeout: 15_000, maxBuffer: 64_000, windowsHide: true }));
-    if (status.loggedIn === false) throw new ActionFailure('Sign in to Claude Code once with "claude auth login". Jarvis automatically uses that account.');
+    if (status.loggedIn === false) throw new SignInRequired('Claude Code is not logged in on this account. Choose Sign in in Accounts.');
     const usage = await this.planUsage().catch(() => undefined);
     return { label: status.email || (status.subscriptionType ? `Claude · ${status.subscriptionType}` : 'Claude Code login'), ...(usage?.windows?.length ? { usage } : {}) };
   }

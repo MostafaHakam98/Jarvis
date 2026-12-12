@@ -5,7 +5,7 @@ import { PassThrough, Writable } from 'node:stream';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { ClaudeAgent, claudeAuthStatus, claudeFailure, claudeUsage, describeClaudeTool, friendlyClaudeError, type ClaudeSdk } from './claude.js';
-import { tidyCommand, UsageLimitReached } from './types.js';
+import { SignInRequired, tidyCommand, UsageLimitReached } from './types.js';
 import { ActionFailure } from '@jarvis/audio/errors';
 import { CodexAgent, PLAN_PREFIX, codexFailure, codexPolicy, codexItemEvent, friendlyCodexError, unwrapCommand, codexUsage } from './codex.js';
 import type { AgentEvent, Answer, Ask, TurnHooks } from './types.js';
@@ -163,7 +163,9 @@ test('Claude questions and plans are answered from the view', async () => {
 });
 
 test('Claude errors explain how to recover', async () => {
-  assert.match(friendlyClaudeError('Not logged in · Please run /login'), /run "claude", and log in/);
+  assert.match(friendlyClaudeError('Not logged in · Please run /login'), /not logged in on this account\. Sign in from Accounts/);
+  assert.ok(claudeFailure('Not logged in · Please run /login') instanceof SignInRequired, 'a signed-out login is typed, so another account can take over');
+  assert.ok(!(claudeFailure('Not logged in', { resetsAt: 1 }) instanceof SignInRequired), 'a reported rate limit stays a usage limit');
   const sdk: ClaudeSdk = {
     async *query() { yield { type: 'result', subtype: 'success', is_error: true, result: 'Invalid API key · Please run /login', duration_ms: 1 } as unknown as SDKMessage; },
     async listSessions() { return []; }, async getSessionMessages() { return []; },
@@ -432,8 +434,9 @@ test('Codex resumes an existing thread once and reports failed turns clearly', a
     return {};
   });
   const agent = new CodexAgent(() => '/bin/sh', () => '', () => fake.child);
-  await assert.rejects(agent.run({ text: 'hi', mode: 'ask', cwd: '/w', conversationId: 'OLD' }, hooks().hooks, new AbortController().signal), /codex login/);
-  await assert.rejects(agent.run({ text: 'again', mode: 'ask', cwd: '/w', conversationId: 'OLD' }, hooks().hooks, new AbortController().signal), /codex login/);
+  const signedOut = (error: unknown) => error instanceof SignInRequired && /Sign in from Accounts/.test(error.message);
+  await assert.rejects(agent.run({ text: 'hi', mode: 'ask', cwd: '/w', conversationId: 'OLD' }, hooks().hooks, new AbortController().signal), signedOut);
+  await assert.rejects(agent.run({ text: 'again', mode: 'ask', cwd: '/w', conversationId: 'OLD' }, hooks().hooks, new AbortController().signal), signedOut);
   assert.equal(fake.received.filter(message => message.method === 'thread/resume').length, 1);
   const turn = fake.received.find(message => message.method === 'turn/start')!;
   assert.equal(turn.params.approvalPolicy, 'untrusted');

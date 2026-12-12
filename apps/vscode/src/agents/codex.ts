@@ -6,7 +6,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { CodexRpc, RpcFailure } from './codex-rpc.js';
 import { relative, isAbsolute } from 'node:path';
 import { ActionFailure } from '@jarvis/audio/errors';
-import { clip, LIMIT_TEXT, tidyCommand, UsageLimitReached, type Agent, type AgentEvent, type Answer, type Completion, type Conversation, type HistoryMessage, type Mode, type TurnHooks, type TurnInput } from './types.js';
+import { clip, LIMIT_TEXT, SignInRequired, tidyCommand, UsageLimitReached, type Agent, type AgentEvent, type Answer, type Completion, type Conversation, type HistoryMessage, type Mode, type TurnHooks, type TurnInput } from './types.js';
 import { launcher, locate } from './locate.js';
 import { imageUrl } from '../attachments.js';
 import { elapsed, promptCache, usageWindow, VOICE_PREFIX } from './usage.js';
@@ -39,7 +39,7 @@ export function friendlyCodexError(detail: string): string {
   let message = detail.trim();
   try { message = (JSON.parse(message) as Json).error?.message ?? message; } catch { /* Not JSON. */ }
   if (/model is not supported|model_not_found|does not exist/i.test(message)) return `${message} Set "jarvis.codexModel" to a model your account offers, or change "model" in ~/.codex/config.toml.`;
-  if (/not logged in|login|unauthorized|401/i.test(message)) return 'Codex is not logged in. Open a terminal, run "codex login", then try again.';
+  if (/not logged in|login|unauthorized|401/i.test(message)) return 'Codex is not logged in on this account. Sign in from Accounts (click the account name under the agent tabs), then try again.';
   if (LIMIT_TEXT.test(message)) return `Codex usage limit reached. ${clip(message, 300)}`;
   return `Codex stopped with an error: ${clip(message || 'no details', 600)}`;
 }
@@ -48,6 +48,7 @@ const CODEX_LIMITS = new Set(['usageLimitExceeded', 'rateLimitExceeded']);
 export function codexFailure(error: Json | undefined, earlier?: Json): ActionFailure {
   const message = friendlyCodexError(String(error?.message || earlier?.message || 'Turn failed'));
   const limited = message.startsWith('Codex usage limit');
+  if (!limited && message.startsWith('Codex is not logged in')) return new SignInRequired(message);
   if (!limited && !CODEX_LIMITS.has(error?.codexErrorInfo ?? earlier?.codexErrorInfo)) return new ActionFailure(message);
   return new UsageLimitReached(limited ? message : `Codex usage limit reached. ${message}`);
 }
@@ -183,7 +184,7 @@ export class CodexAgent implements Agent {
   async connection() {
     const server = await this.connect();
     const result = await server.request('account/read', { refreshToken: false });
-    if (!result.account && result.requiresOpenaiAuth !== false) throw new ActionFailure('Sign in to Codex once with "codex login". Jarvis automatically uses that account.');
+    if (!result.account && result.requiresOpenaiAuth !== false) throw new SignInRequired('Codex is not logged in on this account. Choose Sign in in Accounts.');
     const label = result.account?.type === 'chatgpt' ? `ChatGPT${result.account.planType ? ` · ${result.account.planType}` : ''}` : 'Codex login';
     const limits = await server.request('account/rateLimits/read', {}).catch(() => undefined);
     return { label, ...(limits?.rateLimits ? { usage: codexUsage(limits.rateLimits) } : {}) };
