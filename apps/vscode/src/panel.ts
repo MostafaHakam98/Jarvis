@@ -9,13 +9,15 @@ import { McpManager } from './mcp-manager.js';
 import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { ActionFailure } from '@jarvis/audio/errors';
-import { Chat, type ChatMemory, type ConversationRef, type RemoteRequest } from './chat.js';
+import { Chat, type ChatFailover, type ChatMemory, type FailoverChoice, type ConversationRef, type RemoteRequest } from './chat.js';
+import { MAIN_ACCOUNT, sharedAccounts, sharedLimits, type AccountRegistry } from './agents/accounts.js';
+import { nextTarget, providerOrder, type LimitBook, type Target } from './agents/failover.js';
 import { ClaudeAgent } from './agents/claude.js';
 import { CodexAgent } from './agents/codex.js';
 import { AntigravityAgent } from './agents/antigravity.js';
 import { AGENT_IDS, currentAgent } from './agents/types.js';
 import type { Agent, AgentId, Mode } from './agents/types.js';
-import { ClientMessageSchema, type ClientMessage, type HostMessage, type ViewState } from './protocol.js';
+import { ClientMessageSchema, type AccountState, type ClientMessage, type HostMessage, type ViewState } from './protocol.js';
 import { Voice } from './voice.js';
 import { LocalSpeech } from './local-speech.js';
 import { imageInput, attachPickedFiles, attachmentBytes, type PickedFile } from './attachments.js';
@@ -58,9 +60,13 @@ export class JarvisPanel {
   private readonly preview: BrowserPreview;
   private previewArchive: string | undefined;
   private readonly mcp: McpManager;
+  private readonly accounts: AccountRegistry;
+  private readonly limits: LimitBook;
 
   constructor(private readonly platform: Platform, private readonly busyChanged: (busy: boolean, recording: boolean) => void = () => {},
-    private readonly canOpen: (agent: AgentId, id: string) => boolean = () => true, agents?: Record<AgentId, Agent>) {
+    private readonly canOpen: (agent: AgentId, id: string) => boolean = () => true, agents?: Record<AgentId, Agent>,
+    accounts: { registry: AccountRegistry; limits: LimitBook } = { registry: sharedAccounts(), limits: sharedLimits() }) {
+    this.accounts = accounts.registry; this.limits = accounts.limits;
     const config = platform.settings;
     this.folder = platform.folder;
     const resource = (name: string) => platform.resource(name);
@@ -83,9 +89,9 @@ export class JarvisPanel {
     });
     this.history = new HistoryStore(platform.storage, this.cwd, text => this.post({ type: 'toast', text }));
     this.agents = agents ?? {
-      claude: new ClaudeAgent(() => config.get('claudePath', '') || 'claude', () => config.get('claudeModel', '')),
-      antigravity: new AntigravityAgent(() => config.get('antigravityPath', '') || 'agy', () => config.get('antigravityModel', '')),
-      codex: new CodexAgent(() => config.get('codexPath', '') || 'codex', () => config.get('codexModel', ''), undefined, this.cwd || undefined),
+      claude: new ClaudeAgent(() => config.get('claudePath', '') || 'claude', () => config.get('claudeModel', ''), undefined, () => this.accounts.env('claude')),
+      antigravity: new AntigravityAgent(() => config.get('antigravityPath', '') || 'antigravity', () => config.get('antigravityModel', '')),
+      codex: new CodexAgent(() => config.get('codexPath', '') || 'codex', () => config.get('codexModel', ''), undefined, this.cwd || undefined, () => this.accounts.env('codex')),
     };
     this.refiner = new AgentRefiner(this.agents, (): RefineSettings => ({
       mode: config.get<RefineMode>('refinePrompts', 'auto'), agent: config.get<RefineSettings['agent']>('refineWith', 'claude'), model: config.get('refineModel', ''), provider: config.get('refineProvider', '') }));
@@ -105,7 +111,7 @@ export class JarvisPanel {
             await run.finish(); await platform.workspaceState.update('jarvis.lastCheckpoint', run.id);
             this.post({ type: 'checkpointReady', id: run.id });
           } };
-        }, journal, () => config.get<string>('remoteModeCeiling', 'ask') === 'auto' ? 'auto' : 'ask', platform.turnContext);
+        }, journal, () => config.get<string>('remoteModeCeiling', 'ask') === 'auto' ? 'auto' : 'ask', this.failover(), platform.turnContext);
     }
     this.voice = new Voice(platform.secrets, config, new LocalSpeech(platform.storage, resource('speech-worker.py'), () => config.get('localSpeechModel', 'small')), {
       changed: () => this.update(),
@@ -125,6 +131,8 @@ export class JarvisPanel {
         else this.update();
       }),
       platform.secrets.onDidChange(() => void this.voice.refreshKey()),
+      // An account chosen here, in another chat or by failover: show it, and let idle adapters restart under it.
+      this.accounts.onDidChange(() => void this.checkAgents()),
     );
     void this.checkAgents();
     if (this.folder) void this.refreshCatalog();
@@ -221,6 +229,10 @@ export class JarvisPanel {
         this.post({ type: 'checkpointReview', review: await this.checkpoints.review(message.id) }); return;
       }
       case 'account': return this.account(message);
+      case 'failover':
+        await this.platform.settings.update('accountFailover', message.accounts);
+        await this.platform.settings.update('providerFailover', message.providers);
+        return this.update();
       case 'refreshConnection':
         if (this.busy || this.queueRunning) throw new ActionFailure('Finish active and queued requests before refreshing account connections.');
         for (const agent of Object.values(this.agents)) agent.resetConnection?.();
@@ -366,25 +378,59 @@ export class JarvisPanel {
   private async account(message: Extract<ClientMessage, { type: 'account' }>) {
     if (message.action === 'cancel') { this.authentication?.abort(); return; }
     if (this.authentication) throw new ActionFailure('Finish or cancel the current account change first.');
+    if (message.action === 'login' || message.action === 'logout') return this.signIn(message.agent, message.action, message.account);
+    const id = message.agent; const name = this.agents[id].label;
+    const report = (state: Omit<AccountState, 'agent' | 'busy'>) => this.post({ type: 'account', state: { agent: id, busy: false, ...state } });
+    // Choosing, adding and removing stored accounts touch no running login: a running turn keeps its account until it ends.
+    try {
+      if (message.action === 'use') {
+        this.accounts.use(id, message.account ?? MAIN_ACCOUNT);
+        report({ action: 'use', message: `${name} now uses "${this.accounts.active(id).label}" for new requests.` });
+      } else if (message.action === 'remove') {
+        const removed = this.accounts.list(id).find(account => account.id === message.account);
+        if (!removed) return;
+        this.accounts.remove(id, removed.id); this.limits.forget({ agent: id, account: removed.id });
+        report({ action: 'remove', message: `Removed "${removed.label}" and the sign-in Jarvis kept for it.` });
+      } else {
+        const added = this.accounts.add(id, message.label ?? '');
+        // With nothing running, the new account signs in at once; otherwise from its line once the work is done.
+        if (message.signIn !== false && !this.busy && !this.queueRunning) return await this.signIn(id, 'login', added.id);
+        report({ action: 'add', account: added.id, message: `Added "${added.label}". Choose Sign in on it once the current work has finished.` });
+      }
+    } catch (error) { report({ action: message.action, error: error instanceof Error ? error.message : 'Account change failed.' }); }
+  }
+  /**
+   * Signs one stored account in or out through its CLI. The CLI acts on the active home, so a non-active account is active
+   * only while the browser sign-in runs; afterwards the account in use is the one it was before.
+   */
+  private async signIn(id: AgentId, action: 'login' | 'logout', target?: string) {
     // A paused queue (for example after a usage limit) may change accounts: switching accounts is how people get past a limit.
     if (this.busy || this.queueRunning) throw new ActionFailure('Stop active work and finish or remove queued requests before changing accounts.');
+    const previous = this.accounts.active(id).id; const account = target ?? previous;
+    const label = this.accounts.list(id).find(item => item.id === account)?.label ?? 'This account';
+    this.accounts.use(id, account);
     this.holdQueue();
-    const agent = this.agents[message.agent];
+    const agent = this.agents[id];
     const controller = new AbortController(); this.authentication = controller;
-    const state = { agent: message.agent, busy: true, action: message.action };
+    const state: AccountState = { agent: id, busy: true, action, account };
     this.post({ type: 'account', state });
     try {
-      if (message.action === 'login') {
+      if (action === 'login') {
         if (!agent.login) throw new ActionFailure('This agent does not support sign-in from Jarvis.');
         await agent.login({ signal: controller.signal, link: url => this.post({ type: 'account', state: { ...state, url } }) });
       } else {
         if (!agent.logout) throw new ActionFailure('This agent does not support sign-out from Jarvis.');
         await agent.logout();
       }
-      this.post({ type: 'account', state: { ...state, busy: false } });
+      this.accounts.signedIn(id, account, action === 'login');
+      const done = action === 'logout' ? `"${label}" is signed out.` : account === previous ? `"${label}" is signed in.` : `"${label}" is signed in. Choose Use to switch ${agent.label} to it.`;
+      this.post({ type: 'account', state: { ...state, busy: false, message: done } });
     } catch (error) {
       this.post({ type: 'account', state: { ...state, busy: false, error: controller.signal.aborted ? 'Sign-in cancelled.' : error instanceof Error ? error.message : 'Account change failed.' } });
-    } finally { this.authentication = undefined; }
+    } finally {
+      this.authentication = undefined;
+      if (account !== previous) try { this.accounts.use(id, previous); } catch { /* Removed meanwhile: the main login stays in use. */ }
+    }
   }
 
   /** Where a new attachment goes: the composer, or the queued request being edited. */
@@ -464,15 +510,61 @@ export class JarvisPanel {
     } finally { if (timer) clearTimeout(timer); }
   }
 
+  private failoverPolicy() {
+    const config = this.platform.settings;
+    return { accounts: config.get('accountFailover', true), providers: config.get('providerFailover', true), order: providerOrder(config.get('providerFailoverOrder', 'claude, codex')) };
+  }
+  /**
+   * Usage-limit failover for this chat: the provider's other signed-in accounts first, then the configured providers that
+   * are ready. Routine, mission and Autopilot sessions turn provider switching off: their callers choose providers.
+   */
+  private failover(): ChatFailover {
+    const active = (agent: AgentId): Target => ({ agent, account: this.accounts.active(agent).id });
+    const label = (target: Target) => {
+      const accounts = this.accounts.list(target.agent);
+      return accounts.length > 1 ? `${this.agents[target.agent].label} (${accounts.find(account => account.id === target.account)?.label ?? target.account})` : this.agents[target.agent].label;
+    };
+    /** The next free login after `current`, made active. sameProvider: never change agent (sign-in problems). */
+    const move = (current: Target, now: number, sameProvider: boolean): FailoverChoice | undefined => {
+      const policy = this.failoverPolicy();
+      const next = nextTarget(current, id => this.accounts.usable(id), { accounts: policy.accounts, providers: policy.providers && !sameProvider ? policy.order : [] },
+        target => this.limits.outUntil(target, now) !== undefined || (target.agent !== current.agent && !this.health[target.agent].ready));
+      if (!next) return undefined;
+      const until = this.limits.outUntil(current, now);
+      this.accounts.use(next.agent, next.account);
+      if (next.agent !== current.agent) void this.platform.workspaceState.update('saycraft.agent', next.agent);
+      return { agent: next.agent, label: label(next), sameSession: next.agent === current.agent && this.accounts.sharesSessions(current.agent), from: label(current), ...(until ? { until } : {}) };
+    };
+    return {
+      unavailable: (agent, reason) => {
+        const now = Date.now(); const current = active(agent);
+        if (reason.kind === 'signIn') { this.accounts.signedIn(agent, current.account, false); return move(current, now, true); }
+        this.limits.refused(current, reason.resetsAt, now);
+        return move(current, now, false);
+      },
+      route: agent => {
+        const now = Date.now(); const current = active(agent);
+        return this.limits.outUntil(current, now) ? move(current, now, false) : undefined;
+      },
+      succeeded: agent => this.limits.succeeded(active(agent)),
+      observe: (agent, usage) => this.limits.observe(active(agent), usage, Date.now()),
+    };
+  }
+
   private async checkAgents() {
     const generation = ++this.healthGeneration;
     await Promise.all((Object.keys(this.agents) as AgentId[]).map(async id => {
+      const account = this.accounts.active(id).id;
       try {
         await this.agents[id].check();
         const connection = await this.agents[id].connection?.();
         if (generation === this.healthGeneration) this.health[id] = { ready: true, ...(connection ? { connection: connection.label, ...(connection.usage ? { usage: connection.usage } : {}) } : {}) };
+        if (connection) { this.accounts.signedIn(id, account, true); if (connection.usage) this.limits.observe({ agent: id, account }, connection.usage, Date.now()); }
       } catch (error) {
-        if (generation === this.healthGeneration) this.health[id] = { ready: false, problem: error instanceof Error ? error.message : 'Not available' };
+        const problem = error instanceof Error ? error.message : 'Not available';
+        if (generation === this.healthGeneration) this.health[id] = { ready: false, problem };
+        // Automatic switching skips accounts that need a sign-in.
+        if (/sign in|not logged in|log in/i.test(problem)) this.accounts.signedIn(id, account, false);
       }
     }));
     this.update();
@@ -505,6 +597,11 @@ export class JarvisPanel {
       ...(this.folder ? { workspace: this.folder.name } : {}), composer: { catalogs: this.catalogs, loading: this.catalogLoading, execution: { claude: this.execution('claude'), codex: this.execution('codex'), antigravity: this.execution('antigravity') },
         enhance: { agent: this.platform.settings.get<AgentId | 'same'>('refineWith', 'claude'), model: this.platform.settings.get('refineModel', ''), provider: this.platform.settings.get('refineProvider', '') } }, chat, agents: this.health, autoSend: this.autoSend,
       refine: { mode: this.refiner.mode, by: this.refiner.label(chat.agent) },
+      accounts: Object.fromEntries(AGENT_IDS.map(id => [id, { multiple: this.accounts.supports(id), items: this.accounts.list(id).map(account => {
+        const until = this.limits.outUntil({ agent: id, account: account.id }, Date.now());
+        return { ...account, ...(until ? { outUntil: until } : {}) };
+      }) }])) as NonNullable<ViewState['accounts']>,
+      failover: this.failoverPolicy(),
       voice: { phase: this.voice.phase, ...(this.voice.startedAt ? { startedAt: this.voice.startedAt } : {}), hasKey: this.voice.hasKey, stopsOnSilence: this.voice.stopsOnSilence, language: this.voice.language, hostAudio: this.hostAudio },
     };
   }

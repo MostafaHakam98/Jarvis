@@ -13,8 +13,10 @@ export function routineSession(task: SessionTask, platform: Platform, ceiling: (
   const id = `routine-${task.id}`;
   let changed = () => {};
   // A saved routine is already an explicit task. Re-enhancing it hourly spends quota and can change its meaning.
+  // On a usage limit it may move to another account of its provider, never to another provider: missions and
+  // Autopilot choose providers (and a reviewer that differs from the worker) themselves.
   const settings: Platform['settings'] = {
-    get: <T>(key: string, fallback: T): T => key === 'refinePrompts' ? 'off' as T : platform.settings.get(key, fallback),
+    get: <T>(key: string, fallback: T): T => key === 'refinePrompts' ? 'off' as T : key === 'providerFailover' ? false as T : platform.settings.get(key, fallback),
     update: (key, value) => platform.settings.update(key, value), onDidChange: listener => platform.settings.onDidChange(listener),
   };
   const panel = new JarvisPanel({ ...platform, settings, workRecovery: false }, () => changed(), undefined, agents);

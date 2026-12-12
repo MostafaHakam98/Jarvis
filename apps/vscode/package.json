@@ -232,6 +232,24 @@
           ],
           "description": "Enhance your typed or spoken request into an optimized prompt before the coding agent sees it. Short replies such as \"yes\" and slash commands are always sent as written."
         },
+        "jarvis.accountFailover": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "When a usage limit refuses a request, continue at once on another signed-in account of the same agent (Claude or Codex). Add accounts in Accounts."
+        },
+        "jarvis.providerFailover": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "When the agent has no account left with quota, continue on the next ready agent in `#jarvis.providerFailoverOrder#`, which takes over with a summary of the conversation. Routines, missions and Autopilot keep their own provider choice."
+        },
+        "jarvis.providerFailoverOrder": {
+          "type": "string",
+          "default": "claude, codex",
+          "scope": "application",
+          "description": "Agents to continue on, in order, when a usage limit is reached, separated by commas (claude, codex, gemini)."
+        },
         "jarvis.refineWith": {
           "type": "string",
           "enum": [

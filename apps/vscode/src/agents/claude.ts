@@ -9,7 +9,7 @@ import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import type { CanUseTool, Options, PermissionMode, ModelInfo, SlashCommand, SDKMessage, SessionMessage, SDKSessionInfo, SDKUserMessage, SDKControlGetUsageResponse } from '@anthropic-ai/claude-agent-sdk';
 import { ActionFailure } from '@jarvis/audio/errors';
-import { clip, LIMIT_TEXT, tidyCommand, UsageLimitReached, type Agent, type Completion, type Connection, type Conversation, type HistoryMessage, type Mode, type Question, type TurnHooks, type TurnInput } from './types.js';
+import { clip, LIMIT_TEXT, SignInRequired, tidyCommand, UsageLimitReached, type Agent, type Completion, type Connection, type Conversation, type HistoryMessage, type Mode, type Question, type TurnHooks, type TurnInput } from './types.js';
 import { launcher, locate } from './locate.js';
 import { authCommand } from './auth.js';
 import type { AccountAction } from './types.js';
@@ -87,7 +87,7 @@ export function claudeUsage(limits: SDKControlGetUsageResponse['rate_limits']): 
   }) };
 }
 export function friendlyClaudeError(detail: string): string {
-  if (/not logged in|\/login|invalid api key|authenticat|oauth/i.test(detail)) return 'Claude Code is not logged in. Open a terminal, run "claude", and log in once. Jarvis then uses that login.';
+  if (/not logged in|\/login|invalid api key|authenticat|oauth/i.test(detail)) return 'Claude Code is not logged in on this account. Sign in from Accounts (click the account name under the agent tabs), then try again.';
   if (LIMIT_TEXT.test(detail)) return `Claude usage limit reached. ${clip(detail.trim(), 300)}`;
   if (/session.*not found|no conversation found/i.test(detail)) return 'That Claude conversation could not be found. Pick another conversation or start a new one.';
   return `Claude stopped with an error: ${clip(detail.trim() || 'no details', 600)}`;
@@ -96,9 +96,19 @@ export function friendlyClaudeError(detail: string): string {
 /** limited: the CLI already reported a rejected rate limit this turn, with its reset time in epoch seconds when known. */
 export function claudeFailure(detail: string, limited?: { resetsAt?: number | undefined }): ActionFailure {
   const message = friendlyClaudeError(detail);
+  if (!limited && message.startsWith('Claude Code is not logged in')) return new SignInRequired(message);
   if (!limited && !message.startsWith('Claude usage limit')) return new ActionFailure(message);
   const resetsAt = limited?.resetsAt;
   return new UsageLimitReached(message.startsWith('Claude usage limit') ? message : `Claude usage limit reached. ${message}`, resetsAt ? resetsAt * 1000 : undefined);
+}
+
+/** `claude auth status --json` exits 1 when signed out but still prints its status: read that instead of failing. */
+export async function claudeAuthStatus(run: () => Promise<{ stdout: string }>): Promise<{ loggedIn?: boolean; authMethod?: string; subscriptionType?: string; email?: string }> {
+  const stdout = await run().then(result => result.stdout, (error: { stdout?: unknown }) => {
+    if (typeof error?.stdout === 'string' && error.stdout.trim().startsWith('{')) return error.stdout;
+    throw error;
+  });
+  return JSON.parse(stdout);
 }
 
 export class ClaudeAgent implements Agent {
@@ -134,28 +144,28 @@ export class ClaudeAgent implements Agent {
     await run.ended;
     return 'resume';
   }
+  /** account: the active account's environment (CLAUDE_CONFIG_DIR), read for every CLI start so a switch applies to the next request. */
   constructor(private readonly executable: () => string, private readonly model: () => string,
-    private readonly sdk: () => Promise<ClaudeSdk> = () => import('@anthropic-ai/claude-agent-sdk')) {}
+    private readonly sdk: () => Promise<ClaudeSdk> = () => import('@anthropic-ai/claude-agent-sdk'), private readonly account: () => Record<string, string> = () => ({})) {}
 
   private async cli() { return launcher(await locate(this.executable(), 'Install Claude Code (https://claude.com/claude-code) and log in once, or set the Jarvis "claudePath" setting.')); }
   /** For the SDK: an executable, or a .js entry point that it runs with node. */
   private async find() { const { file, args } = await this.cli(); return args.at(-1) ?? file; }
   async check() { await this.cli(); }
-  async login(action: AccountAction) { await authCommand(await this.cli(), ['auth', 'login', '--claudeai'], action); }
-  async logout() { await authCommand(await this.cli(), ['auth', 'logout']); }
+  async login(action: AccountAction) { await authCommand(await this.cli(), ['auth', 'login', '--claudeai'], action, this.account()); }
+  async logout() { await authCommand(await this.cli(), ['auth', 'logout'], undefined, this.account()); }
   async connection(): Promise<Connection> {
-    const env = { ...childEnv() }; delete env.CLAUDECODE;
+    const env = { ...childEnv(this.account()) }; delete env.CLAUDECODE;
     const { file, args } = await this.cli();
-    const { stdout } = await execute(file, [...args, 'auth', 'status', '--json'], { env, timeout: 15_000, maxBuffer: 64_000, windowsHide: true });
-    const status = JSON.parse(stdout) as { loggedIn?: boolean; authMethod?: string; subscriptionType?: string; email?: string };
-    if (status.loggedIn === false) throw new ActionFailure('Sign in to Claude Code once with "claude auth login". Jarvis automatically uses that account.');
+    const status = await claudeAuthStatus(() => execute(file, [...args, 'auth', 'status', '--json'], { env, timeout: 15_000, maxBuffer: 64_000, windowsHide: true }));
+    if (status.loggedIn === false) throw new SignInRequired('Claude Code is not logged in on this account. Choose Sign in in Accounts.');
     const usage = await this.planUsage().catch(() => undefined);
     return { label: status.email || (status.subscriptionType ? `Claude · ${status.subscriptionType}` : 'Claude Code login'), ...(usage?.windows?.length ? { usage } : {}) };
   }
   /** Plan quota without a model request: an idle session answers /usage over the control channel, then closes. */
   private async planUsage(): Promise<Usage | undefined> {
     const [executable, sdk] = await Promise.all([this.find(), this.sdk()]);
-    const env: Record<string, string | undefined> = { ...childEnv(), CLAUDE_AGENT_SDK_CLIENT_APP: `jarvis/${APP_VERSION}` };
+    const env: Record<string, string | undefined> = { ...childEnv(this.account()), CLAUDE_AGENT_SDK_CLIENT_APP: `jarvis/${APP_VERSION}` };
     delete env.CLAUDECODE;
     const abortController = new AbortController();
     let release = () => {};
@@ -176,7 +186,7 @@ export class ClaudeAgent implements Agent {
   async catalog(cwd: string): Promise<AgentCatalog> {
     const [executable, sdk] = await Promise.all([this.find(), this.sdk()]);
     const abortController = new AbortController();
-    const env = { ...childEnv() }; delete env.CLAUDECODE;
+    const env = { ...childEnv(this.account()) }; delete env.CLAUDECODE;
     let release!: () => void;
     const closed = new Promise<void>(resolve => { release = resolve; });
     async function* idle(): AsyncIterable<SDKUserMessage> { await closed; }
@@ -224,7 +234,7 @@ export class ClaudeAgent implements Agent {
     const abort = () => abortController.abort();
     signal.addEventListener('abort', abort, { once: true });
     if (signal.aborted) abort();
-    const env: Record<string, string | undefined> = { ...childEnv(), CLAUDE_AGENT_SDK_CLIENT_APP: `jarvis/${APP_VERSION}` };
+    const env: Record<string, string | undefined> = { ...childEnv(this.account()), CLAUDE_AGENT_SDK_CLIENT_APP: `jarvis/${APP_VERSION}` };
     delete env.CLAUDECODE;
     let stderr = '';
     try {
@@ -270,7 +280,7 @@ export class ClaudeAgent implements Agent {
     signal.addEventListener('abort', abort, { once: true });
     if (signal.aborted) abort();
     // Forwards the CLI's session state, which otherwise only the SDK sees: 'idle' after a result is its signal that the turn is over.
-    const env: Record<string, string | undefined> = { ...childEnv(), CLAUDE_AGENT_SDK_CLIENT_APP: `jarvis/${APP_VERSION}`, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1' };
+    const env: Record<string, string | undefined> = { ...childEnv(this.account()), CLAUDE_AGENT_SDK_CLIENT_APP: `jarvis/${APP_VERSION}`, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1' };
     delete env.CLAUDECODE;
     let stderr = '';
     const streamed = new Set<string>();

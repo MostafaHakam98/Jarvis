@@ -55,7 +55,7 @@ test('paired phone queue recovery requires fresh, chat-bound retry confirmation 
   assert.match(f.texts().at(-1)!, /could not be read/);
 });
 
-function fixture(options: { paired?: boolean; ceiling?: 'ask' | 'auto'; send?(message: Outbound): Promise<void>; speech?: BridgeOptions['speech']; confirmVoice?: boolean; replies?: BridgeOptions['replies']; replyPolicy?: () => ReplyPolicy; notifyLocal?: () => boolean; reminderMinutes?: () => number } = {}) {
+function fixture(options: { accounts?: BridgeOptions['accounts']; paired?: boolean; ceiling?: 'ask' | 'auto'; send?(message: Outbound): Promise<void>; speech?: BridgeOptions['speech']; confirmVoice?: boolean; replies?: BridgeOptions['replies']; replyPolicy?: () => ReplyPolicy; notifyLocal?: () => boolean; reminderMinutes?: () => number } = {}) {
   const sent: Outbound[] = [];
   const audit: AuditEvent[] = [];
   let pairing: Pairing | undefined = options.paired === false ? undefined : { userId: '42', chatId: '42', name: '@me', pairedAt: 0 };
@@ -74,7 +74,7 @@ function fixture(options: { paired?: boolean; ceiling?: 'ask' | 'auto'; send?(me
   const bridge = new RemoteBridge({
     adapter: { channel: 'telegram', capabilities: TELEGRAM_CAPABILITIES, start: async () => {}, send: async (_to, message) => { await options.send?.(message); sent.push(message); } },
     store: { pairing: () => pairing, setPairing: value => { pairing = value; }, remotePane: folder => panes.get(folder), setRemotePane: (folder, id) => { if (id) panes.set(folder, id); else panes.delete(folder); } },
-    ceiling: () => options.ceiling ?? 'ask', audit: event => audit.push(event),
+    ceiling: () => options.ceiling ?? 'ask', audit: event => audit.push(event), ...(options.accounts ? { accounts: options.accounts } : {}),
     ...(options.notifyLocal ? { notifyLocal: options.notifyLocal } : {}),
     ...(options.reminderMinutes ? { reminderMinutes: options.reminderMinutes } : {}),
     now: () => now, schedule: (run, ms) => { const task = { at: now + ms, run }; tasks.push(task); return () => { const index = tasks.indexOf(task); if (index >= 0) tasks.splice(index, 1); }; },
@@ -706,4 +706,35 @@ test('checkpoint restore requires paired sender, selected files and a one-use un
   const moved = /restore-confirm ([a-f0-9]+)/.exec(f.texts().at(-1)!)![1]!;
   f.bridge.attach(f.workspace,'/another');
   await f.bridge.inbound(command('restore-confirm',moved)); assert.equal(restores.length,1,'folder changes invalidate preparations');
+});
+
+test('the phone lists each agent\'s logins and switches the one new requests use, never one that needs a browser sign-in', async t => {
+  const { mkdtempSync, rmSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
+  const { AccountRegistry } = await import('../../../vscode/src/agents/accounts.js');
+  const { LimitBook } = await import('../../../vscode/src/agents/failover.js');
+  const root = mkdtempSync(join(tmpdir(), 'jarvis-phone-accounts-')); t.after(() => rmSync(root, { recursive: true, force: true }));
+  const registry = new AccountRegistry(join(root, 'accounts'), { CLAUDE_CONFIG_DIR: join(root, 'claude'), CODEX_HOME: join(root, 'codex') });
+  const work = registry.add('claude', 'Work'); registry.signedIn('claude', work.id, true); registry.add('claude', 'Spare');
+  const limits = new LimitBook();
+  const f = fixture({ accounts: { registry, limits } }); f.panes.set('/work/shop', 'main');
+  limits.refused({ agent: 'claude', account: 'main' }, 1_000_000 + 3_600_000, 1_000_000);
+  await f.bridge.inbound(command('account'));
+  assert.match(f.texts().at(-1)!, /^Claude\n▸ Main login: out of quota until .+\n· Work: ready\n· Spare: needs a sign-in on the desktop\n\nCodex\n▸ Main login: in use/);
+  await f.bridge.inbound(command('account', 'claude WORK'));
+  assert.equal(f.texts().at(-1), 'Claude now uses "Work" for new requests.');
+  assert.equal(registry.active('claude').id, work.id);
+  await f.bridge.inbound(command('account', 'claude spare'));
+  assert.match(f.texts().at(-1)!, /needs a sign-in, which opens a browser on the desktop/);
+  assert.equal(registry.active('claude').id, work.id, 'a signed-out account is never chosen from the phone');
+  await f.bridge.inbound(command('account', 'claude main'));
+  assert.match(f.texts().at(-1)!, /now uses "Main login" for new requests\. It is out of quota until .+, so Jarvis moves to a free account/);
+  await f.bridge.inbound(command('account', 'gemini work'));
+  assert.match(f.texts().at(-1)!, /^Use \/account claude or codex <name>\. Other agents keep one login\./);
+  await f.bridge.inbound(command('account', 'codex nobody'));
+  assert.equal(f.texts().at(-1), 'No Codex account is named "nobody". /account lists them.');
+  await f.bridge.inbound(command('account', 'claude work', stranger));
+  assert.equal(registry.active('claude').id, 'main', 'an unpaired sender cannot switch accounts');
+  f.chats[0]!.agent = 'claude';
+  await f.bridge.inbound(command('status'));
+  assert.match(f.texts().at(-1)!, /\nAccount: Main login\n/);
 });

@@ -19,7 +19,7 @@ On Windows, setup offers Claude/Codex CLI checkboxes plus private Node, Git, Pyt
 
 The .deb also installs the AppArmor profile Ubuntu 24.04 and later need for Electron's sandbox. The Windows files are not code-signed, so SmartScreen may warn: **More info → Run anyway**. The installer and `Jarvis.exe` include the Jarvis icon and package version, including when built on Linux with Wine. The Windows build targets x64; installation, microphone access and agent execution still need testing on a Windows machine.
 
-Install the agent CLI before the first start. Click the account name below the provider tabs to sign in, sign out or switch accounts from the shared **Accounts** sheet. See [Antigravity setup and capabilities](../../README.md#accounts-antigravity-and-spoken-replies).
+Install the agent CLI before the first start. Click the account name below the provider tabs to sign in, sign out or switch accounts from the shared **Accounts** sheet, including [several Claude or Codex accounts and automatic switching on usage limits](../vscode/README.md#several-accounts-and-usage-limits). See [Antigravity setup and capabilities](../../README.md#accounts-antigravity-and-spoken-replies).
 
 ## Use
 
@@ -212,7 +212,7 @@ The desktop app shares all of its logic with the extension: `apps/desktop/src` o
 
 In Settings, **Allow current folder** approves the open repository for Telegram. **Revoke** removes access and stops its routines. `/folders` lists approved names; `/open <name>` switches the visible project only when its chats are idle with no queued work. Phone messages cannot approve arbitrary paths.
 
-Use `/agent claude|codex|antigravity` and `/mode ask|auto|plan` for the phone chat. Without an argument they report its choices. Auto requires the desktop phone permission ceiling; Full is unavailable. Stop active work and clear queued requests before changing agents or modes.
+Use `/agent claude|codex|antigravity` and `/mode ask|auto|plan` for the phone chat, and `/account` to see or switch the [account](../vscode/README.md#several-accounts-and-usage-limits) each agent uses (`/account claude work`). Without an argument they report its choices. Auto requires the desktop phone permission ceiling; Full is unavailable. Stop active work and clear queued requests before changing agents or modes.
 
 Create routines from **Routines** above the chats: choose a name, an approved repository, an interval, the agent, the mode and the task, then manage each one with **Run now**, **Pause**/**Resume**, **Stop**, **Edit** and **Remove**. The dialog and Telegram share the same saved routines, owner and permission ceiling. From the phone, create an hourly check with `/routine create repo-watch 1h my-project -- Check repository status and recent commits without modifying files, and send a concise update.` Use the approved name from `/folders`. The first run starts shortly; subsequent checks run while Jarvis is running, awake and connected to Telegram. Routines use separate chats and exact saved prompts, with no repeated prompt-enhancement call. Tool approvals appear on the phone. Schedules and pending reports survive restarts, only one routine runs at a time, and missed intervals after sleep do not become a catch-up flood. Routines are bound to their creating account and approved canonical path. Unpairing pauses them.
 

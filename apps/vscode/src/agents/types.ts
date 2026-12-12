@@ -4,6 +4,8 @@ import { ActionFailure } from '@jarvis/audio/errors';
 export class UsageLimitReached extends ActionFailure {
   constructor(message: string, readonly resetsAt?: number) { super(message); }
 }
+/** The provider refused because this login is missing, expired or revoked. Another signed-in account can continue. */
+export class SignInRequired extends ActionFailure {}
 /** Provider wording for a used-up plan or quota, as opposed to an outage or a login problem. */
 export const LIMIT_TEXT = /rate.?limit|usage limit|limit reached|hit your (?:[\w-]+ )?limit|quota|resource.?exhausted|exhausted your|\b429\b/i;
 

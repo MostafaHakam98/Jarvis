@@ -6,7 +6,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { CodexRpc, RpcFailure } from './codex-rpc.js';
 import { relative, isAbsolute } from 'node:path';
 import { ActionFailure } from '@jarvis/audio/errors';
-import { clip, LIMIT_TEXT, tidyCommand, UsageLimitReached, type Agent, type AgentEvent, type Answer, type Completion, type Conversation, type HistoryMessage, type Mode, type TurnHooks, type TurnInput } from './types.js';
+import { clip, LIMIT_TEXT, SignInRequired, tidyCommand, UsageLimitReached, type Agent, type AgentEvent, type Answer, type Completion, type Conversation, type HistoryMessage, type Mode, type TurnHooks, type TurnInput } from './types.js';
 import { launcher, locate } from './locate.js';
 import { imageUrl } from '../attachments.js';
 import { elapsed, promptCache, usageWindow, VOICE_PREFIX } from './usage.js';
@@ -39,7 +39,7 @@ export function friendlyCodexError(detail: string): string {
   let message = detail.trim();
   try { message = (JSON.parse(message) as Json).error?.message ?? message; } catch { /* Not JSON. */ }
   if (/model is not supported|model_not_found|does not exist/i.test(message)) return `${message} Set "jarvis.codexModel" to a model your account offers, or change "model" in ~/.codex/config.toml.`;
-  if (/not logged in|login|unauthorized|401/i.test(message)) return 'Codex is not logged in. Open a terminal, run "codex login", then try again.';
+  if (/not logged in|login|unauthorized|401/i.test(message)) return 'Codex is not logged in on this account. Sign in from Accounts (click the account name under the agent tabs), then try again.';
   if (LIMIT_TEXT.test(message)) return `Codex usage limit reached. ${clip(message, 300)}`;
   return `Codex stopped with an error: ${clip(message || 'no details', 600)}`;
 }
@@ -48,6 +48,7 @@ const CODEX_LIMITS = new Set(['usageLimitExceeded', 'rateLimitExceeded']);
 export function codexFailure(error: Json | undefined, earlier?: Json): ActionFailure {
   const message = friendlyCodexError(String(error?.message || earlier?.message || 'Turn failed'));
   const limited = message.startsWith('Codex usage limit');
+  if (!limited && message.startsWith('Codex is not logged in')) return new SignInRequired(message);
   if (!limited && !CODEX_LIMITS.has(error?.codexErrorInfo ?? earlier?.codexErrorInfo)) return new ActionFailure(message);
   return new UsageLimitReached(limited ? message : `Codex usage limit reached. ${message}`);
 }
@@ -132,11 +133,16 @@ export class CodexAgent implements Agent {
   private readonly loaded = new Map<string, string | undefined>(); // thread id -> model override
   private models: Promise<{ ids: Set<string>; fallback?: string }> | undefined;
 
+  /** The account the running app-server was started for (its CODEX_HOME), and whether a turn is using that server. */
+  private serverAccount: string | undefined;
+  private turns = 0;
+  /** account: the active account's environment (CODEX_HOME). The app-server restarts for a new account once no turn uses it. */
   constructor(private readonly executable: () => string, private readonly model: () => string,
-    private readonly launch: (path: string) => Promise<ChildProcessWithoutNullStreams> | ChildProcessWithoutNullStreams = async path => {
+    private readonly launch: (path: string, account: Record<string, string>) => Promise<ChildProcessWithoutNullStreams> | ChildProcessWithoutNullStreams = async (path, account) => {
       const { file, args } = await launcher(path);
-      return spawn(file, [...args, 'app-server'], { stdio: ['pipe', 'pipe', 'pipe'], env: childEnv(), windowsHide: true, ...(cwd ? { cwd } : {}) });
-    }, private readonly cwd?: string) {}
+      return spawn(file, [...args, 'app-server'], { stdio: ['pipe', 'pipe', 'pipe'], env: childEnv(account), windowsHide: true, ...(cwd ? { cwd } : {}) });
+    }, private readonly cwd?: string, private readonly account: () => Record<string, string> = () => ({})) {}
+  private get accountChanged() { return !!this.server && this.serverAccount !== JSON.stringify(this.account()); }
 
   private find() { return locate(this.executable(), 'Install Codex (https://developers.openai.com/codex/cli) and run "codex login", or set the Jarvis "codexPath" setting.'); }
   async check() { await this.find(); }
@@ -178,7 +184,7 @@ export class CodexAgent implements Agent {
   async connection() {
     const server = await this.connect();
     const result = await server.request('account/read', { refreshToken: false });
-    if (!result.account && result.requiresOpenaiAuth !== false) throw new ActionFailure('Sign in to Codex once with "codex login". Jarvis automatically uses that account.');
+    if (!result.account && result.requiresOpenaiAuth !== false) throw new SignInRequired('Codex is not logged in on this account. Choose Sign in in Accounts.');
     const label = result.account?.type === 'chatgpt' ? `ChatGPT${result.account.planType ? ` · ${result.account.planType}` : ''}` : 'Codex login';
     const limits = await server.request('account/rateLimits/read', {}).catch(() => undefined);
     return { label, ...(limits?.rateLimits ? { usage: codexUsage(limits.rateLimits) } : {}) };
@@ -187,9 +193,13 @@ export class CodexAgent implements Agent {
   private async connect(signal?: AbortSignal): Promise<CodexServer> {
     if (this.disposed) throw new ActionFailure('This chat is closed.');
     if (this.starting) return this.starting;
+    // Another account was chosen: restart for it, unless a turn is still running on the old one.
+    if (!this.turns && this.accountChanged) this.resetConnection();
     if (this.server?.alive) return this.server;
     this.starting ??= (async () => {
-      const server = new CodexServer(await this.launch(await this.find()));
+      const account = this.account();
+      const server = new CodexServer(await this.launch(await this.find(), account));
+      this.serverAccount = JSON.stringify(account);
       if (this.disposed) { server.dispose(); throw new ActionFailure('This chat is closed.'); }
       this.server = server;
       await server.request('initialize', { clientInfo: { name: 'jarvis', title: 'Jarvis', version: APP_VERSION }, capabilities: null }, { ...(signal ? { signal } : {}) });
@@ -256,7 +266,7 @@ export class CodexAgent implements Agent {
     signal.throwIfAborted();
     // Ephemeral threads still live in app-server memory. Closing their own server also
     // works with CLI versions that cannot unload them, without disturbing the chat.
-    const temporary = new CodexAgent(this.executable, this.model, this.launch, this.cwd);
+    const temporary = new CodexAgent(this.executable, this.model, this.launch, this.cwd, this.account);
     try { return await temporary.completeRequest(request, signal); }
     finally { temporary.dispose(); }
   }
@@ -298,6 +308,11 @@ export class CodexAgent implements Agent {
   }
 
   async run(input: TurnInput, hooks: TurnHooks, signal: AbortSignal): Promise<void> {
+    if (this.accountChanged) this.resetConnection();
+    this.turns++;
+    try { await this.runTurn(input, hooks, signal); } finally { this.turns--; }
+  }
+  private async runTurn(input: TurnInput, hooks: TurnHooks, signal: AbortSignal): Promise<void> {
     const policy = codexPolicy(input);
     let threadId = input.conversationId;
     const configured = input.model ?? this.model();

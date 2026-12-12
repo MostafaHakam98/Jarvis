@@ -1,5 +1,7 @@
 import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
-import { AGENT_IDS, type AgentId, type Answer, type Ask, type Mode, type Question } from '../../../vscode/src/agents/types.js';
+import { AGENT_IDS, AGENT_NAMES, type AgentId, type Answer, type Ask, type Mode, type Question } from '../../../vscode/src/agents/types.js';
+import { sharedAccounts, sharedLimits, type AccountRegistry } from '../../../vscode/src/agents/accounts.js';
+import type { LimitBook } from '../../../vscode/src/agents/failover.js';
 import type { RemoteRequest, TurnContext } from '../../../vscode/src/chat.js';
 import { fileAttachment, MAX_IMAGE_BYTES, MAX_TEXT_BYTES } from '../../../vscode/src/attachments.js';
 import type { RemoteChat } from '../../../vscode/src/workspace.js';
@@ -57,6 +59,8 @@ export interface BridgeOptions {
   /** Opt-in pings and approval controls for work started in the local UI. */
   notifyLocal?(): boolean;
   reminderMinutes?(): number;
+  /** Stored logins for /account and /status; the host's shared registry and quota book by default. */
+  accounts?: { registry: AccountRegistry; limits: LimitBook };
   now?(): number;
   schedule?(task: () => void, ms: number): () => void;
 }
@@ -237,6 +241,7 @@ export class RemoteBridge {
       '/queue: review saved work; /queue resume, remove <id>, retry <id>',
       '/agent [claude|codex|antigravity]: inspect or change the phone chat agent',
       '/mode [ask|auto|plan]: inspect or change its mode within the desktop ceiling',
+      '/account: the logins each agent uses; /account claude work switches new requests to that account',
       '/folders and /open <name>: approved repositories',
       '/away: readiness/dashboard summary; /away on, on-reviewed, off, summary',
       '/routine: scheduled jobs (daily@08:00, weekdays@09:00, 1h…); /agenda: what runs next',
@@ -245,6 +250,28 @@ export class RemoteBridge {
       '/decisions: everything waiting for you; /email: email reports',
       '/checkpoints: list snapshots; /changes <id>: review changes; /restore <id> <file numbers>: prepare a restore',
     ].join('\n');
+  }
+  private get logins() { return this.options.accounts ?? { registry: sharedAccounts(), limits: sharedLimits() }; }
+  /** /account: each agent's stored logins and their state, or a switch of the login new requests use. Sign-in needs the desktop's browser. */
+  private account(args: string): string {
+    const { registry, limits } = this.logins;
+    const agents = AGENT_IDS.filter(id => registry.supports(id));
+    const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    if (!args) {
+      return [...agents.map(id => [AGENT_NAMES[id], ...registry.list(id).map(item => {
+        const until = limits.outUntil({ agent: id, account: item.id }, this.now());
+        const note = until ? `out of quota until ${time(until)}` : !item.signedIn ? 'needs a sign-in on the desktop' : item.active ? 'in use' : 'ready';
+        return `${item.active ? '▸' : '·'} ${item.label}: ${note}`;
+      })].join('\n')), `Switch with /account <agent> <name>, for example /account ${agents[0] ?? 'claude'} work. A running request keeps its account.`].join('\n\n');
+    }
+    const [first = '', ...rest] = args.trim().split(/\s+/); const agent = first.toLowerCase() as AgentId; const name = rest.join(' ');
+    if (!agents.includes(agent)) return `Use /account ${agents.join(' or ')} <name>. Other agents keep one login.`;
+    const target = registry.list(agent).find(item => item.label.toLowerCase() === name.toLowerCase() || item.main && name.toLowerCase() === 'main');
+    if (!target) return `No ${AGENT_NAMES[agent]} account is named "${name}". /account lists them.`;
+    if (!target.signedIn) return `"${target.label}" needs a sign-in, which opens a browser on the desktop. Choose Sign in on it in Accounts there first.`;
+    try { registry.use(agent, target.id); } catch (error) { return error instanceof Error ? error.message : 'Could not switch accounts.'; }
+    const until = limits.outUntil({ agent, account: target.id }, this.now());
+    return `${AGENT_NAMES[agent]} now uses "${target.label}" for new requests.${until ? ` It is out of quota until ${time(until)}, so Jarvis moves to a free account when one is available.` : ''}`;
   }
   private async command(name: string, args: string) {
     this.options.audit({ event: 'command', detail: name });
@@ -329,7 +356,8 @@ export class RemoteBridge {
       case 'status': {
         if (!workspace || !this.folder) return this.say('No project folder is open on the desktop.');
         if (!chat) return this.say(`Folder: ${this.folder}\nNo phone chat yet: send a message to start one.`);
-        return this.say([`Folder: ${this.folder}`, `Chat: ${chat.title}${chat.agent ? ` (${chat.agent})` : ''}, ${state(chat)}`,
+        const login = chat.agent && this.logins.registry.list(chat.agent).length > 1 ? [`Account: ${this.logins.registry.active(chat.agent).label}`] : [];
+        return this.say([`Folder: ${this.folder}`, `Chat: ${chat.title}${chat.agent ? ` (${chat.agent})` : ''}, ${state(chat)}`, ...login,
           ...(chat.queued ? [`Queued requests: ${chat.queued}`] : []), `Changes: ${this.options.ceiling() === 'auto' ? 'edits in the folder run without asking' : 'each change asks first'}`].join('\n'));
       }
       case 'chats':
@@ -353,6 +381,7 @@ export class RemoteBridge {
           return this.say(`${name === 'agent' ? 'Agent' : 'Mode'} set to ${args}.`);
         } catch (error) { return this.say(error instanceof Error ? error.message : 'Could not change the phone chat.'); }
       }
+      case 'account': return this.say(this.account(args));
       case 'use': {
         const index = Number(args) - 1;
         const target = Number.isInteger(index) ? chats[index] : undefined;
