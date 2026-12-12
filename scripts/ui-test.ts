@@ -424,7 +424,7 @@ async function accountChecks(page: Page, app: string, theme: string) {
       { id: '0badf00d', label: 'Work <img src=x onerror=alert(1)>', main: false, active: true, signedIn: true },
       { id: 'deadbeef', label: 'Spare', main: false, active: false, signedIn: false }] },
     codex: { multiple: true, items: [{ id: 'main', label: 'Main login', main: true, active: true, signedIn: true }] },
-    gemini: { multiple: false, items: [{ id: 'main', label: 'Main login', main: true, active: true, signedIn: true }] } };
+    antigravity: { multiple: false, items: [{ id: 'main', label: 'Main login', main: true, active: true, signedIn: true }] } };
   const failover = { accounts: true, providers: false, order: ['claude', 'codex'] as AgentId[] };
   await send(page, { type: 'view', state: { ...state(), accounts, failover } });
   assert.match((await page.textContent('#connection'))!, /^Work <img src=x onerror=alert\(1\)> · /, 'the header names the account in use');
@@ -488,8 +488,8 @@ async function accountChecks(page: Page, app: string, theme: string) {
   await send(page, { type: 'view', state: { ...state(), accounts: changed, failover } });
   assert.deepEqual(await page.evaluate('[document.activeElement.dataset.action, document.activeElement.closest(".accountLine").dataset.account]'), ['use', 'main']);
   await send(page, { type: 'view', state: { ...state(), accounts, failover } });
-  assert.equal(await page.locator('.accountRow[data-provider="gemini"] .accountAdd').count(), 0);
-  assert.match((await page.textContent('.accountRow[data-provider="gemini"] .accountNote'))!, /One login/);
+  assert.equal(await page.locator('.accountRow[data-provider="antigravity"] .accountAdd').count(), 0);
+  assert.match((await page.textContent('.accountRow[data-provider="antigravity"] .accountNote'))!, /One login/);
   const toggles = page.locator('.accountFailover input');
   assert.equal(await toggles.nth(0).isChecked(), true); assert.equal(await toggles.nth(1).isChecked(), false);
   assert.match((await page.textContent('.accountFailover'))!, /Claude → Codex/);

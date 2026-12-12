@@ -26,7 +26,7 @@ export interface AccountHome {
 }
 /**
  * Providers whose CLI supports separate homes. Antigravity keeps its sign-in in the system keyring under one fixed name,
- * and Gemini CLI does not read its home variable consistently, so both keep their one CLI login.
+ * Antigravity keeps its one CLI login.
  */
 export const ACCOUNT_HOMES: Partial<Record<AgentId, AccountHome>> = {
   claude: { variable: 'CLAUDE_CONFIG_DIR', main: env => env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'),

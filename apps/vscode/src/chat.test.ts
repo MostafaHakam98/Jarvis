@@ -1339,7 +1339,7 @@ function failoverFixture(choices: (import('./chat.js').FailoverChoice | undefine
     succeeded: agent => { calls.succeeded.push(agent); },
     observe: agent => { calls.observed.push(agent); },
   };
-  const agents = { claude: new FakeAgent('claude'), gemini: new FakeAgent('gemini'), codex: new FakeAgent('codex') };
+  const agents = { claude: new FakeAgent('claude'), antigravity: new FakeAgent('antigravity'), codex: new FakeAgent('codex') };
   const remembered = new Map<AgentId, ConversationRef | undefined>();
   // Like the panel, the host chooses options for the chat's current provider.
   const chat: Chat = new Chat(agents, '/work', { conversation: agent => remembered.get(agent), remember: (agent, value) => remembered.set(agent, value) }, () => {}, 'claude', 'ask', undefined, 'shop',

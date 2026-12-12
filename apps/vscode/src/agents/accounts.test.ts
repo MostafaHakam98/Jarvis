@@ -22,7 +22,7 @@ function fixture() {
 
 test('without added accounts, every provider uses its main CLI login and Jarvis adds nothing to its environment', t => {
   const { registry, root, cleanup } = fixture(); t.after(cleanup);
-  for (const agent of ['claude', 'codex', 'gemini'] as const) {
+  for (const agent of ['claude', 'codex', 'antigravity'] as const) {
     assert.deepEqual(registry.list(agent).map(account => [account.id, account.active, account.signedIn]), [[MAIN_ACCOUNT, true, true]]);
     assert.deepEqual(registry.env(agent), {});
   }
@@ -93,7 +93,7 @@ test('account changes that would lose work or confuse labels are refused', t => 
   assert.throws(() => registry.add('claude', '   '), /1 to 40 characters/);
   assert.throws(() => registry.add('claude', 'x'.repeat(41)), /1 to 40 characters/);
   assert.throws(() => registry.add('claude', 'bad\u0007name'), /1 to 40 characters/);
-  assert.throws(() => registry.add('gemini', 'Work'), /keeps one login/);
+  assert.throws(() => registry.add('antigravity', 'Work'), /keeps one login/);
   assert.throws(() => registry.remove('claude', MAIN_ACCOUNT), /main login belongs to the CLI/);
   registry.use('claude', work.id);
   assert.throws(() => registry.remove('claude', work.id), /Switch to another account/);
@@ -108,10 +108,10 @@ test('a damaged accounts file is kept aside and the main logins keep working', t
   assert.equal(registry.active('claude').id, MAIN_ACCOUNT);
   assert.deepEqual(registry.env('claude'), {});
   // Unknown or malformed entries are dropped rather than trusted.
-  writeFileSync(join(root, 'accounts.json'), JSON.stringify({ version: 1, accounts: [{ id: '../x', agent: 'claude', label: 'Bad' }, { id: 'abcdef12', agent: 'gemini', label: 'No homes' }, { id: 'abcdef12', agent: 'claude', label: 'Ok' }], active: { claude: 'abcdef12' }, signedOut: [] }));
+  writeFileSync(join(root, 'accounts.json'), JSON.stringify({ version: 1, accounts: [{ id: '../x', agent: 'claude', label: 'Bad' }, { id: 'abcdef12', agent: 'antigravity', label: 'No homes' }, { id: 'abcdef12', agent: 'claude', label: 'Ok' }], active: { claude: 'abcdef12' }, signedOut: [] }));
   assert.deepEqual(registry.list('claude').map(account => account.label), ['Main login', 'Ok']);
   assert.equal(registry.active('claude').label, 'Ok');
-  assert.deepEqual(registry.list('gemini').map(account => account.id), [MAIN_ACCOUNT]);
+  assert.deepEqual(registry.list('antigravity').map(account => account.id), [MAIN_ACCOUNT]);
 });
 
 test('the accounts folder is per user and outside both hosts\' profiles', () => {

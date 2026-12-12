@@ -27,7 +27,7 @@ test('real shared panel restores queued work before the view is ready and resume
     async saveFile() {}, async openSettings() {}, async voiceKey() {}, progress: (_, task) => task(),
   };
   const calls: string[] = []; let wait = true;
-  await platform.workspaceState.update('saycraft.agent', 'gemini');
+  await platform.workspaceState.update('saycraft.agent', 'antigravity');
   const agent = (id: AgentId): Agent => ({ id, label: id, async check() {}, async list() { return []; }, async history() { return []; }, async complete() { return ''; }, dispose() {},
     async run(input, hooks, signal) {
       calls.push(input.text); hooks.emit({ type: 'session', id: 'recovery-session' });
@@ -168,7 +168,7 @@ test('a real panel moves a refused request to the next account, then to the next
       hooks.emit({ type: 'session', id: `${id}-session` }); hooks.emit({ type: 'textDone', id: `r${runs.length}`, text: 'Done' }); hooks.emit({ type: 'done' });
     },
   });
-  const panel = new JarvisPanel(platform, undefined, undefined, { claude: agent('claude'), codex: agent('codex'), gemini: agent('gemini') }, { registry, limits: new LimitBook() });
+  const panel = new JarvisPanel(platform, undefined, undefined, { claude: agent('claude'), codex: agent('codex'), antigravity: agent('antigravity') }, { registry, limits: new LimitBook() });
   t.after(() => panel.dispose());
   await new Promise(resolve => setTimeout(resolve, 20)); // Provider readiness checks.
 
@@ -221,7 +221,7 @@ test('after a restart the panel still knows which login is out and sends the fir
       hooks.emit({ type: 'session', id: 'S' }); hooks.emit({ type: 'textDone', id: `r${accountsUsed.length}`, text: 'Done' }); hooks.emit({ type: 'done' });
     },
   });
-  const panel = new JarvisPanel(platform, undefined, undefined, { claude: agent('claude'), codex: agent('codex'), gemini: agent('gemini') }, { registry, limits: new LimitBook(registry.limitStore()) });
+  const panel = new JarvisPanel(platform, undefined, undefined, { claude: agent('claude'), codex: agent('codex'), antigravity: agent('antigravity') }, { registry, limits: new LimitBook(registry.limitStore()) });
   t.after(() => panel.dispose());
   await new Promise(resolve => setTimeout(resolve, 20));
   await panel.sendRemote('First request', { via: 'telegram', modeCeiling: 'ask' });
@@ -253,7 +253,7 @@ test('adding an account signs it in at once without changing the account in use,
   const agent = (id: AgentId): Agent => ({ id, label: id === 'claude' ? 'Claude' : id, async check() {}, async list() { return []; }, async history() { return []; }, async complete() { return ''; }, dispose() {},
     async run() {}, async login(action) { signedInAs.push(registry.active(id).label); action.link('https://claude.ai/oauth/authorize?state=fixture'); },
   });
-  const panel = new JarvisPanel(platform, undefined, undefined, { claude: agent('claude'), codex: agent('codex'), gemini: agent('gemini') }, { registry, limits: new LimitBook() });
+  const panel = new JarvisPanel(platform, undefined, undefined, { claude: agent('claude'), codex: agent('codex'), antigravity: agent('antigravity') }, { registry, limits: new LimitBook() });
   t.after(() => panel.dispose());
   await panel.handle({ type: 'ready' });
   const sheet = () => posted.filter((message): message is Extract<HostMessage, { type: 'account' }> => message.type === 'account').map(message => message.state);

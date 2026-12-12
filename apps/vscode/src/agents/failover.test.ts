@@ -4,7 +4,7 @@ import { backoff, LimitBook, nextTarget, providerOrder, type FailoverPolicy, typ
 import type { AgentId } from './types.js';
 
 const MINUTE = 60_000;
-const accounts: Record<AgentId, string[]> = { claude: ['main', 'work'], codex: ['main'], gemini: ['main'] };
+const accounts: Record<AgentId, string[]> = { claude: ['main', 'work'], codex: ['main'], antigravity: ['main'] };
 const candidates = (agent: AgentId) => accounts[agent];
 const policy = (overrides: Partial<FailoverPolicy> = {}): FailoverPolicy => ({ accounts: true, providers: ['claude', 'codex'], ...overrides });
 
@@ -19,7 +19,7 @@ test('with every account of the provider out, work moves to the next provider in
   // Codex refused too, and gemini is not in the order: nothing is left, so the chat waits for the reset.
   out.add('codex:main');
   assert.equal(nextTarget({ agent: 'claude', account: 'work' }, candidates, policy(), isOut), undefined);
-  assert.deepEqual(nextTarget({ agent: 'claude', account: 'work' }, candidates, policy({ providers: ['claude', 'codex', 'gemini'] }), isOut), { agent: 'gemini', account: 'main' });
+  assert.deepEqual(nextTarget({ agent: 'claude', account: 'work' }, candidates, policy({ providers: ['claude', 'codex', 'antigravity'] }), isOut), { agent: 'antigravity', account: 'main' });
 });
 
 test('switches stay within the limits the settings allow', () => {
