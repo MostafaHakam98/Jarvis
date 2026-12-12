@@ -162,7 +162,8 @@ export async function findMovedStore(query: MovedStoreQuery): Promise<WorkspaceI
   const candidates: WorkspaceIdentityEntry[] = [];
   for (const entry of pool) {
     if (await stillHolds(entry, query.identityOf ?? repositoryIdentity)) continue;
-    if (await storesEmpty(storage, query.workStorage ?? storage, entry.path, [entry.path])) continue;
+    // The Telegram connection is keyed by the folder as it was opened, which can differ from the real path.
+    if (await storesEmpty(storage, query.workStorage ?? storage, entry.path, [entry.path, entry.folderPath])) continue;
     candidates.push(entry);
   }
   const [candidate] = candidates;
