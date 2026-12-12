@@ -52,6 +52,8 @@ When you then open the moved folder in a trusted VS Code window, Jarvis asks bef
 
 The old copy always stays where it was, in the host profile's `chats/` and `work/` directories and the old `telegram-*.json` file; Jarvis never deletes it. Remove it yourself once you no longer need it.
 
+Code checkpoints are deliberately not moved. They stay in the host profile's `checkpoints/<sha256 of the old real path>/` folder in the extension's VS Code global storage, and the checkpoint list at the new location starts empty. Each checkpoint is bound to the real path it protects; Jarvis refuses to review or restore it from another folder. Copying would also duplicate up to the 64 MB snapshot budget per checkpoint. Review or restore what you need before moving, or move the project folder back temporarily to use the old checkpoints: the move never deletes them. Remove the old checkpoint folder yourself once you no longer need it. The shared lock folder under `~/.cache/jarvis-checkpoint-locks/` also stays keyed by the old repository path and can be removed once nothing runs.
+
 Jarvis offers the move only when all of these hold, and otherwise opens the new location as it is:
 
 - the folder is in Git, has commits and a usable remote, and Git answered in time (a folder without that identity is never matched);

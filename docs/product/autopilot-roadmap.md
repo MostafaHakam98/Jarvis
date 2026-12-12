@@ -56,7 +56,7 @@ Nothing in this section is work: Autopilot reads only the milestone section you 
   `apps/desktop/src/remote/repositories.ts` refuses a repository whose real path changed. Keep that refusal as the safe default. Add a desktop-only offer to re-approve the moved path when the identity matches; Telegram and the phone can never re-approve.
 - [x] Document the remaining Saycraft compatibility identifiers with a costed migration plan, without changing any
   Write `docs/development/identifiers.md`: for the VS Code package ID, view IDs, state keys and the desktop application ID, list what each would detach (secret storage, archives, speech models, layout, autostart) and what an export and import path would need. The decision stays with the owner.
-- [ ] Decide whether the J2 folder move should also copy the per-path Code checkpoints (`checkpoints/<hash(real path)>/` in VS Code global storage, `Checkpoints.init()` in `apps/vscode/src/checkpoints.ts`), or document that they stay at the old path.
+- [x] Decide whether the J2 folder move should also copy the per-path Code checkpoints (`checkpoints/<hash(real path)>/` in VS Code global storage, `Checkpoints.init()` in `apps/vscode/src/checkpoints.ts`), or document that they stay at the old path.
 - [ ] Gate: Review the J2 commits, install the build, then move ~/Desktop/Personal/Saycraft to ~/Desktop/Personal/Jarvis yourself while no Autopilot runs
 
 **Acceptance criteria**

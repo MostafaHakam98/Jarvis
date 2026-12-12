@@ -111,7 +111,7 @@ Related compatibility surfaces:
 
 None of these identifiers is path-keyed, so moving `~/Desktop/Personal/Saycraft` to another folder does not change them, and secrets, globalState, speech models and the desktop identity survive the move unchanged. The one exception is VS Code workspaceState, which VS Code keys by the folder URI (**Assumption** on the exact workspace storage hash). After a move, `jarvis.openChats` is rebuilt by `restoreOpenChats()` (`workspace.ts`) for the panes whose work records `moveStores()` copied; every other workspaceState key (`saycraft.archive`, `saycraft.agent`, `saycraft.subagents`, `saycraft.conversation.<agent>`, `jarvis.pane.<id>.*`, `jarvis.lastCheckpoint`) starts empty at the new path. Chats still open from their copied archives; the last active chat, agent choice and per-pane settings return to defaults.
 
-Separately, `checkpoints/<hash(real path)>/` in globalStorage is keyed by the real path but is not one of the three stores `moveStores()` copies, so existing Code checkpoints stay with the old path after a move.
+Separately, Code checkpoints in `checkpoints/<sha256(real path)>/` in globalStorage are deliberately not moved: `moveStores()` does not copy them, and `Checkpoints.load()` checks each record's `root` against the current real path, refusing review or restore from another folder. The old checkpoints stay at the old path and the new location's list starts empty; see [recovery after a project folder move](../guides/recovery.md#after-you-move-a-project-folder) for how to use or remove them.
 
 ## What a rename would detach
 

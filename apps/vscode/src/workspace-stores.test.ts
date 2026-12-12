@@ -8,6 +8,7 @@ import { testGit } from './fixtures/git.js';
 import { repositoryIdentity, type RepositoryIdentity } from './repository-identity.js';
 import { HistoryStore, type HistorySnapshot } from './history.js';
 import { RecoveryStore, type WorkItem } from './recovery.js';
+import { Checkpoints } from './checkpoints.js';
 import { JsonFile } from '../../desktop/src/store.js';
 import type { DesktopState } from '../../desktop/src/platform.js';
 import {
@@ -357,6 +358,56 @@ test('a confirmed move copies chats, saved work and the Telegram connection, and
   const again = await moveStores(m.candidate, target(m), { storage, workStorage });
   assert.equal(again.moved, false);
   assert.deepEqual(await tree(storage, workStorage), after);
+});
+
+/** Every file under a folder with its bytes; empty when the folder does not exist. */
+async function files(folder: string): Promise<Record<string, string>> {
+  const found: Record<string, string> = {};
+  const walk = async (path: string) => {
+    let info;
+    try { info = await stat(path); } catch { return; }
+    if (info.isDirectory()) for (const name of await readdir(path)) await walk(join(path, name));
+    else found[path] = (await readFile(path)).toString('base64');
+  };
+  await walk(folder);
+  return found;
+}
+
+// Decision for the J2 folder move: Code checkpoints are not copied. A checkpoint record names the real path it was
+// taken at and Checkpoints refuses a record whose path differs, so a copy could not be reviewed or restored anyway;
+// the checkpoints stay at the old path and the moved folder starts with none.
+test('a confirmed move leaves Code checkpoints at the old path, and the moved folder lists none', async t => {
+  const root = await scratch(t);
+  const storage = join(root, 'storage');
+  const locks = join(root, 'locks');
+  const old = await repository(root, 'old');
+  await seen(storage, old);
+  const history = new HistoryStore(storage, old);
+  history.save(chat('first', old, 1)); history.flush();
+
+  const checkpoints = new Checkpoints(old, storage, locks);
+  await writeFile(join(old, 'a.ts'), 'before');
+  const run = await checkpoints.begin('task');
+  assert.ok(run);
+  await writeFile(join(old, 'a.ts'), 'after');
+  await run.finish();
+  assert.equal((await checkpoints.list()).length, 1);
+  const oldCheckpoints = join(storage, 'checkpoints', sha256(await realpath(old)));
+  const before = await files(oldCheckpoints);
+  assert.ok(Object.keys(before).length > 1, 'the old path holds a checkpoint record and its stored versions');
+
+  await rename(old, join(root, 'new'));
+  const moved = await repositoryIdentity(join(root, 'new'));
+  const candidate = await findMovedStore(query(storage, moved));
+  assert.ok(candidate);
+  const result = await moveStores(candidate, { identity: moved, folderPath: moved.path }, { storage, now: clock });
+  assert.ok(result.moved, result.moved ? '' : result.reason);
+  assert.deepEqual(Object.keys(result).sort(), ['chats', 'moved', 'panes', 'skipped', 'telegram', 'work'], 'the move reports no checkpoints');
+
+  assert.deepEqual(await files(oldCheckpoints), before, 'the old checkpoints are untouched, byte for byte');
+  const newReal = await realpath(moved.path);
+  await assert.rejects(stat(join(storage, 'checkpoints', sha256(newReal))), /ENOENT/, 'nothing was copied to the new path');
+  assert.deepEqual(await new Checkpoints(moved.path, storage, locks).list(), []);
 });
 
 test('a move names every pane whose saved work it copied, and each pane finds its work at the new path', async t => {
