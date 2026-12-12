@@ -18,6 +18,7 @@ Start with the [product vision](product/vision.md) and [ordered roadmap](product
 | Install optional Windows tools | [Windows setup](guides/windows.md) |
 | Build, verify or repair profile data | [Development](development/README.md) |
 | Understand the current engine and planned boundaries | [Architecture](development/architecture.md) |
+| Check what renaming the remaining Saycraft identifiers would detach | [Compatibility identifiers](development/identifiers.md) |
 | Inspect competitor evidence and decisions | [Research](research/competitors.md) |
 | Explore ideas outside the current roadmap | [Unscheduled idea catalog](product/ideas.md) |
 | Test the phone, background behavior or recovery | [Verification register](verification/README.md) |

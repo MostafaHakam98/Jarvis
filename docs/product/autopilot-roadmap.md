@@ -54,8 +54,9 @@ Nothing in this section is work: Autopilot reads only the milestone section you 
   Found on 6 December 2026: the Telegram connection (`apps/vscode/src/connections/vscode.ts`, `telegram-<sha256(path)>.json`), chat archives (`chats/<hash>`) and work records (`work/<hash>`) are keyed by `sha256` of the absolute folder path, so moving the folder orphans them. On first open at a new path, find stores whose recorded identity matches and offer a one-time move with confirmation. Never merge stores of two different identities, and never delete the old store automatically.
 - [x] Offer re-approval when an approved repository moved and its identity still matches
   `apps/desktop/src/remote/repositories.ts` refuses a repository whose real path changed. Keep that refusal as the safe default. Add a desktop-only offer to re-approve the moved path when the identity matches; Telegram and the phone can never re-approve.
-- [ ] Document the remaining Saycraft compatibility identifiers with a costed migration plan, without changing any
+- [x] Document the remaining Saycraft compatibility identifiers with a costed migration plan, without changing any
   Write `docs/development/identifiers.md`: for the VS Code package ID, view IDs, state keys and the desktop application ID, list what each would detach (secret storage, archives, speech models, layout, autostart) and what an export and import path would need. The decision stays with the owner.
+- [ ] Decide whether the J2 folder move should also copy the per-path Code checkpoints (`checkpoints/<hash(real path)>/` in VS Code global storage, `Checkpoints.init()` in `apps/vscode/src/checkpoints.ts`), or document that they stay at the old path.
 - [ ] Gate: Review the J2 commits, install the build, then move ~/Desktop/Personal/Saycraft to ~/Desktop/Personal/Jarvis yourself while no Autopilot runs
 
 **Acceptance criteria**
