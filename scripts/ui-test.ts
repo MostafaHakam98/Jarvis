@@ -407,6 +407,50 @@ async function accountChecks(page: Page, app: string, theme: string) {
   await page.keyboard.press('Escape');
   assert.equal(await page.evaluate('document.activeElement.id'), 'connection', 'dismissal restores focus');
   assert.equal(await page.evaluate('document.querySelector(".top").inert'), false);
+  // Several logins per agent: names are text only, every action names the stored account, and the header shows the one in use.
+  const accounts = {
+    claude: { multiple: true, items: [
+      { id: 'main', label: 'Main login', main: true, active: false, signedIn: true, outUntil: Date.now() + 3_600_000 },
+      { id: '0badf00d', label: 'Work <img src=x onerror=alert(1)>', main: false, active: true, signedIn: true },
+      { id: 'deadbeef', label: 'Spare', main: false, active: false, signedIn: false }] },
+    codex: { multiple: true, items: [{ id: 'main', label: 'Main login', main: true, active: true, signedIn: true }] },
+    gemini: { multiple: false, items: [{ id: 'main', label: 'Main login', main: true, active: true, signedIn: true }] } };
+  const failover = { accounts: true, providers: false, order: ['claude', 'codex'] as AgentId[] };
+  await send(page, { type: 'view', state: { ...state(), accounts, failover } });
+  assert.match((await page.textContent('#connection'))!, /^Work <img src=x onerror=alert\(1\)> · /, 'the header names the account in use');
+  await page.click('#connection');
+  const claudeRow = page.locator('.accountRow[data-provider="claude"]');
+  assert.equal(await claudeRow.locator('.accountLine').count(), 3);
+  assert.equal(await page.locator('.accountList img').count(), 0, 'account names are text, never markup');
+  assert.match((await claudeRow.locator('[data-account="main"]').textContent())!, /Out of quota until/);
+  assert.match((await claudeRow.locator('[data-account="deadbeef"]').textContent())!, /Not signed in/);
+  assert.equal(await claudeRow.locator('[data-account="0badf00d"] button').count(), 0, 'the account in use cannot be chosen again or removed');
+  await claudeRow.locator('[data-account="main"] button', { hasText: 'Use' }).click();
+  assert.deepEqual((await posted(page)).at(-1), { type: 'account', agent: 'claude', action: 'use', account: 'main' });
+  await claudeRow.locator('[data-account="deadbeef"] button', { hasText: 'Sign in' }).click();
+  assert.deepEqual((await posted(page)).at(-1), { type: 'account', agent: 'claude', action: 'login', account: 'deadbeef' });
+  await claudeRow.locator('[data-account="deadbeef"] button', { hasText: 'Remove' }).click();
+  assert.deepEqual((await posted(page)).at(-1), { type: 'account', agent: 'claude', action: 'remove', account: 'deadbeef' });
+  await claudeRow.locator('.accountAdd input').fill('  Personal ');
+  await claudeRow.locator('.accountAdd button').click();
+  assert.deepEqual((await posted(page)).at(-1), { type: 'account', agent: 'claude', action: 'add', label: 'Personal' });
+  assert.equal(await page.locator('.accountRow[data-provider="gemini"] .accountAdd').count(), 0);
+  assert.match((await page.textContent('.accountRow[data-provider="gemini"] .accountNote'))!, /One login/);
+  const toggles = page.locator('.accountFailover input');
+  assert.equal(await toggles.nth(0).isChecked(), true); assert.equal(await toggles.nth(1).isChecked(), false);
+  assert.match((await page.textContent('.accountFailover'))!, /Claude → Codex/);
+  await page.locator('.accountFailover .toggle').nth(1).click();
+  assert.deepEqual((await posted(page)).at(-1), { type: 'failover', accounts: true, providers: true });
+  // Running work locks sign-in on a stored account, like the provider's own Sign in button.
+  await send(page, { type: 'view', state: { ...state({}, { busy: true }), accounts, failover } });
+  assert.equal(await claudeRow.locator('[data-account="deadbeef"] button', { hasText: 'Sign in' }).isDisabled(), true);
+  assert.equal(await claudeRow.locator('[data-account="main"] button', { hasText: 'Use' }).isDisabled(), false, 'choosing an account never waits for running work');
+  await send(page, { type: 'view', state: { ...state(), accounts, failover } });
+  await page.setViewportSize({ width: 320, height: 720 });
+  assert.ok(await page.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'several accounts fit a narrow sidebar');
+  await page.screenshot({ path: `.tmp/ui/${app}-${theme}-accounts-multiple-narrow.png` });
+  await claudeRow.screenshot({ path: `.tmp/ui/${app}-${theme}-accounts-multiple-claude.png` });
+  await page.keyboard.press('Escape');
   await page.setViewportSize({ width: 980, height: 800 });
   await send(page, { type: 'view', state: state({}, { agent: 'gemini' }) });
   assert.equal(await page.getAttribute('body', 'data-tint'), 'gemini');
