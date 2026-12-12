@@ -11,7 +11,7 @@ import { RecoveryStore, type WorkItem } from './recovery.js';
 import { JsonFile } from '../../desktop/src/store.js';
 import type { DesktopState } from '../../desktop/src/platform.js';
 import {
-  IDENTITY_INDEX_FILE, chatStoreDirectory, declineMove, findMovedStore, moveStores, prepareWorkspaceStores, recordIdentity, telegramStoreFile, workStoreDirectory,
+  IDENTITY_INDEX_FILE, chatStoreDirectory, createStoreGate, declineMove, findMovedStore, moveStores, prepareWorkspaceStores, recordIdentity, telegramStoreFile, workStoreDirectory,
   type MoveAnswer, type MovedStoreQuery, type PrepareStoresOptions, type WorkspaceIdentityEntry,
 } from './workspace-stores.js';
 
@@ -359,6 +359,42 @@ test('a confirmed move copies chats, saved work and the Telegram connection, and
   assert.deepEqual(await tree(storage, workStorage), after);
 });
 
+test('a move names every pane whose saved work it copied, and each pane finds its work at the new path', async t => {
+  const root = await scratch(t);
+  const storage = join(root, 'storage');
+  const workStorage = join(root, 'work-storage');
+  const old = await repository(root, 'old');
+  await seen(storage, old);
+  for (const [pane, ids] of [['pane-2', ['p1', 'p2']], ['main', ['m1']]] as const) {
+    const store = new RecoveryStore(workStorage, old, pane);
+    store.save({ archiveId: `archive-${pane}`, agent: 'claude', queue: ids.map(request) });
+    store.dispose();
+  }
+  // A record whose pane id a chat pane does not accept is still copied, but no pane is reopened for it.
+  const odd = new RecoveryStore(workStorage, old, 'not a pane id');
+  odd.save({ archiveId: 'odd', agent: 'claude', queue: [request('o1')] });
+  odd.dispose();
+  // A valid record under a name its pane never reads is copied, but its pane is not named for it.
+  const elsewhere = JSON.parse(await readFile(new RecoveryStore(workStorage, old, 'main').path, 'utf8'));
+  await writeFile(join(workStoreDirectory(workStorage, old), `${sha256('other')}.json`), JSON.stringify({ ...elsewhere, pane: 'stray' }));
+  await rename(old, join(root, 'new'));
+  const moved = await repositoryIdentity(join(root, 'new'));
+  const candidate = await findMovedStore({ ...query(storage, moved), workStorage });
+  assert.ok(candidate);
+
+  const result = await moveStores(candidate, { identity: moved, folderPath: moved.path }, { storage, workStorage, now: clock });
+  assert.ok(result.moved, result.moved ? '' : result.reason);
+  assert.equal(result.work, 4);
+  assert.deepEqual(result.panes, ['main', 'pane-2']);
+  for (const [pane, ids] of [['main', ['m1']], ['pane-2', ['p1', 'p2']]] as const) {
+    const store = new RecoveryStore(workStorage, moved.path, pane);
+    const loaded = store.load();
+    assert.equal(loaded?.archiveId, `archive-${pane}`);
+    assert.deepEqual(loaded?.queue.map(item => item.id), ids);
+    store.dispose();
+  }
+});
+
 test('a declined move is not offered again and leaves every store alone', async t => {
   const m = await movedRepository(t);
   assert.equal(await declineMove(m.candidate, m.moved.path, { storage: m.storage, now: clock }), true);
@@ -428,6 +464,184 @@ test('a different repository with the same remote at the new path gets no candid
   assert.equal((await index(storage)).entries[old]?.movedTo, undefined);
 });
 
+// A path reused by a different repository: the stores stay bound to the repository whose data they hold.
+
+/** Repository A recorded at P with data in every store; then A's folder is removed and repository B (same remote, other root commit) opens at P. */
+async function reusedPath(t: TestContext) {
+  const root = await scratch(t);
+  const storage = join(root, 'storage');
+  const p = await repository(root, 'p', REMOTE, 'history A');
+  const a = await seen(storage, p);
+  await fillStores(storage, p);
+  await rename(p, join(root, 'a-elsewhere'));
+  const b = await repositoryIdentity(await repository(root, 'p', REMOTE, 'history B'));
+  assert.equal(b.path, p);
+  assert.equal(b.remote, a.remote);
+  assert.notEqual(b.key, a.key);
+  return { root, storage, p, a, b };
+}
+
+test('a different repository at a path whose stores hold data keeps the path bound to the first one and is never offered them', async t => {
+  const { root, storage, p, a, b } = await reusedPath(t);
+  const before = (await index(storage)).entries[p];
+  assert.ok(before);
+  const problems: string[] = [];
+  assert.equal(await recordIdentity(storage, b, p, { now: () => 2_000, problem: text => problems.push(text) }), undefined);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0] ?? '', /different repository/);
+  const contested = (await index(storage)).entries[p];
+  assert.deepEqual(contested, { ...before, contested: true }, 'key, root commits, remote and folder of A are kept');
+  assert.equal(contested?.key, a.key);
+  // Seeing B again reports again but changes nothing.
+  assert.equal(await recordIdentity(storage, b, p, { now: () => 3_000, problem: text => problems.push(text) }), undefined);
+  assert.deepEqual((await index(storage)).entries[p], contested);
+
+  // B moves to Q: nothing is offered, the owner is never asked, and Q gets no store.
+  const q = join(root, 'q');
+  await rename(p, q);
+  const movedB = await repositoryIdentity(q);
+  assert.equal(movedB.key, b.key);
+  assert.equal(await findMovedStore(query(storage, movedB)), undefined);
+  const owner = asking('move');
+  assert.deepEqual(await prepare({ storage, workStorage: storage }, movedB, owner.confirm), { kind: 'none' });
+  assert.deepEqual(owner.asked, []);
+  await assert.rejects(stat(chatStoreDirectory(storage, q)), { code: 'ENOENT' });
+  await assert.rejects(stat(workStoreDirectory(storage, q)), { code: 'ENOENT' });
+  await assert.rejects(stat(telegramStoreFile(storage, q)), { code: 'ENOENT' });
+
+  // A direct move of P's stores is refused whatever entry the caller passes.
+  const forB = { ...contested!, key: b.key, rootCommits: b.rootCommits!, contested: undefined };
+  for (const entry of [contested!, { ...contested!, contested: undefined }, forB]) {
+    const result = await moveStores(entry, { identity: movedB, folderPath: q }, { storage });
+    assert.equal(result.moved, false);
+  }
+  await assert.rejects(stat(chatStoreDirectory(storage, q)), { code: 'ENOENT' });
+  await assert.rejects(stat(telegramStoreFile(storage, q)), { code: 'ENOENT' });
+  assert.equal((await index(storage)).entries[p]?.movedTo, undefined);
+});
+
+test('the first repository moved away after another one used its path is not offered the possibly mixed stores', async t => {
+  const { root, storage, p, b } = await reusedPath(t);
+  // B opens at P (and its panes may write into P's stores), then B's folder goes away.
+  const owner = asking('move');
+  const problems: string[] = [];
+  assert.deepEqual(await prepareWorkspaceStores({ storage, identity: b, folderPath: p, confirm: owner.confirm, now: clock, problem: text => problems.push(text) }), { kind: 'none' });
+  assert.equal(problems.length, 1);
+  assert.equal((await index(storage)).entries[p]?.contested, true);
+  await rm(p, { recursive: true, force: true });
+  const r = join(root, 'r');
+  await rename(join(root, 'a-elsewhere'), r);
+  const movedA = await repositoryIdentity(r);
+  assert.equal(await findMovedStore(query(storage, movedA)), undefined);
+  assert.deepEqual(await prepare({ storage, workStorage: storage }, movedA, owner.confirm), { kind: 'none' });
+  assert.deepEqual(owner.asked, []);
+  await assert.rejects(stat(chatStoreDirectory(storage, r)), { code: 'ENOENT' });
+  const recorded = (await index(storage)).entries;
+  assert.equal(recorded[p]?.contested, true, 'A seen elsewhere does not clear the mark');
+  assert.equal(recorded[r]?.key, movedA.key);
+});
+
+test('a different repository at a path whose stores are empty takes the path over and can later move normally', async t => {
+  const root = await scratch(t);
+  const storage = join(root, 'storage');
+  const workStorage = join(root, 'work-storage');
+  const p = await repository(root, 'p', REMOTE, 'history A');
+  await seen(storage, p);
+  // Empty store directories and a default Telegram file count as empty.
+  await mkdir(chatStoreDirectory(storage, p), { recursive: true });
+  await writeFile(telegramStoreFile(storage, p), JSON.stringify({ global: {}, folders: {} }));
+  await rm(p, { recursive: true, force: true });
+  const b = await repositoryIdentity(await repository(root, 'p', REMOTE, 'history B'));
+  const problems: string[] = [];
+  const owner = asking('move');
+  assert.deepEqual(await prepareWorkspaceStores({ storage, workStorage, identity: b, folderPath: p, confirm: owner.confirm, now: clock, problem: text => problems.push(text) }), { kind: 'none' });
+  assert.deepEqual(problems, []);
+  const rebound = (await index(storage)).entries[p];
+  assert.equal(rebound?.key, b.key);
+  assert.equal(rebound?.contested, undefined);
+
+  // B gets data at P, then moves to Q: the usual offer and move.
+  const history = new HistoryStore(storage, p);
+  history.save(chat('b-chat', p, 1)); history.flush();
+  const q = join(root, 'q');
+  await rename(p, q);
+  const movedB = await repositoryIdentity(q);
+  const moving = asking('move');
+  const outcome = await prepareWorkspaceStores({ storage, workStorage, identity: movedB, folderPath: q, confirm: moving.confirm, now: clock });
+  assert.deepEqual(moving.asked, [[p, q]]);
+  assert.equal(outcome.kind, 'moved');
+  assert.deepEqual(new HistoryStore(storage, q).list().map(item => item.id), ['b-chat']);
+});
+
+test('a non-empty Telegram connection of the folder recorded at a path, or of the folder now opened there, keeps the binding', async t => {
+  for (const which of ['recorded', 'opened'] as const) {
+    const root = await scratch(t);
+    const storage = join(root, 'storage');
+    const p = await repository(root, 'p', REMOTE, 'history A');
+    const link = join(root, 'link');
+    const a = await repositoryIdentity(p);
+    assert.ok(await recordIdentity(storage, a, which === 'recorded' ? link : p, { now: clock }));
+    await writeFile(telegramStoreFile(storage, link), JSON.stringify({ global: { enabled: true }, folders: {} }));
+    await rm(p, { recursive: true, force: true });
+    const b = await repositoryIdentity(await repository(root, 'p', REMOTE, 'history B'));
+    assert.equal(await recordIdentity(storage, b, which === 'opened' ? link : p, { now: clock, problem: () => {} }), undefined, which);
+    assert.equal((await index(storage)).entries[p]?.key, a.key, which);
+    assert.equal((await index(storage)).entries[p]?.contested, true, which);
+  }
+});
+
+test('saved work in a separate work root keeps the binding when recorded through prepareWorkspaceStores', async t => {
+  const root = await scratch(t);
+  const storage = join(root, 'storage');
+  const workStorage = join(root, 'work-storage');
+  const p = await repository(root, 'p', REMOTE, 'history A');
+  const a = await seen(storage, p);
+  new RecoveryStore(workStorage, p, 'main').save({ archiveId: 'x', agent: 'claude', queue: [request('r1')] });
+  await rm(p, { recursive: true, force: true });
+  const b = await repositoryIdentity(await repository(root, 'p', REMOTE, 'history B'));
+  // Without the work root, the profile storage looks empty and the path would be rebound.
+  assert.deepEqual(await prepareWorkspaceStores({ storage, workStorage, identity: b, folderPath: p, confirm: asking('move').confirm, now: clock, problem: () => {} }), { kind: 'none' });
+  assert.equal((await index(storage)).entries[p]?.key, a.key);
+  assert.equal((await index(storage)).entries[p]?.contested, true);
+});
+
+test('a move into a path recorded for a different repository with a non-empty Telegram connection is refused', async t => {
+  const m = await movedRepository(t);
+  // A different repository was recorded at the new path, opened through another folder whose Telegram file has data.
+  const other = join(m.storage, '..', 'other-link');
+  const file = join(m.storage, IDENTITY_INDEX_FILE);
+  const current = await index(m.storage);
+  const old = current.entries[m.old]!;
+  const foreign = { ...old, path: m.moved.path, folderPath: other, key: `git:${'f'.repeat(64)}`, declinedFor: undefined };
+  await writeFile(file, JSON.stringify({ ...current, entries: { ...current.entries, [m.moved.path]: foreign } }));
+  await writeFile(telegramStoreFile(m.storage, other), JSON.stringify({ global: { enabled: true }, folders: {} }));
+  m.before = await tree(m.storage, m.workStorage);
+  const result = await moveStores(m.candidate, target(m), { storage: m.storage, workStorage: m.workStorage });
+  assert.equal(result.moved, false);
+  assert.match(result.moved ? '' : result.reason, /recorded there before/);
+  await nothingWritten(m);
+  assert.equal((await index(m.storage)).entries[m.moved.path]?.key, foreign.key);
+});
+
+test('a different repository recorded at the new path during the copy keeps its entry, which becomes contested', async t => {
+  const m = await movedRepository(t);
+  const foreign: RepositoryIdentity = { kind: 'git', key: `git:${'e'.repeat(64)}`, path: m.moved.path, rootCommits: ['a'.repeat(40)], remote: 'example.com/other', subpath: '' };
+  // The old path holds another folder now; while the move checks it, a different repository is recorded at the target.
+  await mkdir(m.old);
+  const identityOf = async (path: string): Promise<RepositoryIdentity> => {
+    assert.ok(await recordIdentity(m.storage, foreign, m.moved.path, { now: clock, workStorage: m.workStorage }), 'the target stores are still empty');
+    return { ...foreign, key: `git:${'d'.repeat(64)}`, path };
+  };
+  const problems: string[] = [];
+  const result = await moveStores(m.candidate, target(m), { storage: m.storage, workStorage: m.workStorage, identityOf, problem: text => problems.push(text) });
+  assert.ok(result.moved, result.moved ? '' : result.reason);
+  assert.equal(problems.length, 1);
+  const recorded = (await index(m.storage)).entries;
+  assert.equal(recorded[m.old]?.movedTo, m.moved.path);
+  assert.equal(recorded[m.moved.path]?.key, foreign.key);
+  assert.equal(recorded[m.moved.path]?.contested, true);
+});
+
 // The decision flow a host runs before it opens the stores, with the owner's answer injected.
 
 function asking(answer: MoveAnswer | (() => Promise<MoveAnswer>)) {
@@ -444,7 +658,7 @@ test('confirming the offer moves the stores, records the move and asks no more',
   const owner = asking('move');
   const outcome = await prepare(m, m.moved, owner.confirm);
   assert.deepEqual(owner.asked, [[m.old, m.moved.path]]);
-  assert.deepEqual(outcome, { kind: 'moved', from: m.old, chats: 2, work: 1, telegram: true, skipped: [] });
+  assert.deepEqual(outcome, { kind: 'moved', from: m.old, chats: 2, work: 1, telegram: true, skipped: [], panes: ['main'] });
   assert.deepEqual(new HistoryStore(m.storage, m.moved.path).list().map(item => item.id), ['second', 'first']);
   const recorded = (await index(m.storage)).entries;
   assert.equal(recorded[m.old]?.movedTo, m.moved.path);
@@ -522,4 +736,82 @@ test('a move that fails after confirmation is reported, and a failing confirmati
   await assert.rejects(prepare(other, other.moved, broken.confirm), /dialog failed/);
   await nothingWritten(other);
   assert.equal((await index(other.storage)).entries[other.moved.path]?.key, other.moved.key);
+});
+
+// The order of the store check and the Jarvis view, with a short injected wait.
+
+const GATE_WAIT_MS = 20;
+const sleep = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms); });
+
+/** A check whose end the test controls, and a flag that tells whether a promise has settled. */
+function controlled() {
+  let finish!: () => void;
+  const check = new Promise<void>(resolve => { finish = resolve; });
+  return { check, finish };
+}
+function watch(promise: Promise<void>) {
+  const state = { settled: false };
+  void promise.then(() => { state.settled = true; });
+  return state;
+}
+
+test('the stores wait for a check that finishes before the timeout, and the timer is cleared', async () => {
+  const cleared: unknown[] = [];
+  const gate = createStoreGate(60_000, setTimeout, timer => { cleared.push(timer); clearTimeout(timer); });
+  const { check, finish } = controlled();
+  gate.done(check);
+  const waiting = watch(gate.wait());
+  await sleep(GATE_WAIT_MS);
+  assert.equal(waiting.settled, false, 'the stores stay closed while the check runs');
+  finish();
+  await sleep(0);
+  assert.equal(waiting.settled, true, 'the stores open as soon as the check finished, long before the timeout');
+  assert.equal(cleared.length, 1);
+  await gate.wait();
+});
+
+test('once the stores opened after the timeout, the offer is not shown and nothing is moved', async t => {
+  const m = await movedRepository(t);
+  const gate = createStoreGate(GATE_WAIT_MS);
+  const { check, finish } = controlled();
+  gate.done(check);
+  const started = Date.now();
+  await gate.wait();
+  assert.ok(Date.now() - started >= GATE_WAIT_MS - 1, 'the stores opened by the timeout');
+  assert.equal(gate.offer(), false, 'a later offer is not shown');
+  assert.equal(gate.offer(), false);
+  // The host's confirmation consults the gate first, as extension.ts does.
+  const owner = asking(async () => gate.offer() ? 'move' : 'dismiss');
+  assert.deepEqual(await prepare(m, m.moved, owner.confirm), { kind: 'dismissed', from: m.old });
+  assert.equal(owner.asked.length, 1);
+  await nothingWritten(m);
+  const recorded = (await index(m.storage)).entries;
+  assert.equal(recorded[m.old]?.movedTo, undefined);
+  assert.equal(recorded[m.old]?.declinedFor, undefined, 'the offer comes back on the next load');
+  finish();
+  await gate.wait();
+  assert.equal(gate.offer(), false);
+});
+
+test('an offer shown before the timeout keeps the stores closed until the check finishes', async () => {
+  const gate = createStoreGate(GATE_WAIT_MS);
+  const { check, finish } = controlled();
+  gate.done(check);
+  const first = watch(gate.wait());
+  assert.equal(gate.offer(), true, 'the offer is shown before the timeout');
+  const second = watch(gate.wait());
+  await sleep(GATE_WAIT_MS * 4);
+  assert.equal(first.settled, false, 'the timeout passed but the offer is on screen');
+  assert.equal(second.settled, false);
+  finish();
+  await sleep(0);
+  assert.equal(first.settled, true);
+  assert.equal(second.settled, true);
+  await gate.wait();
+});
+
+test('a check that fails still opens the stores', async () => {
+  const gate = createStoreGate(60_000);
+  gate.done(Promise.reject(new Error('check failed')));
+  await gate.wait();
 });

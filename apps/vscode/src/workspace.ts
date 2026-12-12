@@ -7,6 +7,7 @@ import type { AgentId } from './agents/types.js';
 import type { Disposable, Memento, Platform, Settings } from './platform.js';
 import type { RemoteRequest } from './chat.js';
 import { ActionFailure } from '@jarvis/audio/errors';
+import { PANE_ID } from './workspace-stores.js';
 
 const STATE = 'jarvis.openChats';
 /** A reviewed context packet waiting for the project window it was opened for. */
@@ -21,6 +22,29 @@ const settingChoices: Record<string, string[]> = {
   refinePrompts: ['off', 'auto', 'review'], refineWith: ['claude', 'codex', 'gemini', 'same'],
   claudeEffort: ['', 'low', 'medium', 'high', 'xhigh', 'max'], codexEffort: ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
 };
+
+type SavedLayout = { ids?: string[]; active?: string; split?: boolean };
+/** The pane ids a ChatWorkspace opens from a saved layout: valid, unique, at most MAX_CHATS, in order. */
+const layoutIds = (saved: SavedLayout | undefined) =>
+  Array.isArray(saved?.ids) ? [...new Set(saved.ids.filter(id => typeof id === 'string' && PANE_ID.test(id)))].slice(0, MAX_CHATS) : [];
+
+/**
+ * Reopen chat panes whose saved work was copied here from a moved folder. The pane layout lives in
+ * workspace state, which VS Code keys by the folder, so a moved folder starts with none and would open only
+ * 'main'. The given ids are added after the panes the saved layout already opens ('main' when it has none),
+ * with 'main' first among them; invalid ids are ignored, at most MAX_CHATS panes are kept (existing ones
+ * first), and the active pane and split stay as they were. Call it before the ChatWorkspace is created.
+ */
+export async function restoreOpenChats(state: Pick<Memento, 'get' | 'update'>, ids: readonly string[]): Promise<void> {
+  const saved = state.get<SavedLayout>(STATE);
+  const current = layoutIds(saved);
+  const existing = current.length ? current : ['main'];
+  const added = [...new Set(ids.filter(id => typeof id === 'string' && PANE_ID.test(id)))].sort((a, b) => Number(b === 'main') - Number(a === 'main'));
+  const merged = [...new Set([...existing, ...added])].slice(0, MAX_CHATS);
+  // Nothing to add: the saved layout (or its absence) already opens these panes.
+  if (merged.length === existing.length) return;
+  await state.update(STATE, { ...(saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {}), ids: merged });
+}
 
 /** Model and enhancement controls belong to a chat. CLI paths, keys and voice configuration remain shared. */
 export function chatScope(base: Platform, id: string) {
@@ -81,8 +105,8 @@ export class ChatWorkspace {
   constructor(private readonly base: Platform, private readonly send: (message: WorkspaceHostMessage) => void,
     private readonly changed: (busy: boolean, recording: boolean) => void = () => {},
     private readonly createPanel: (platform: Platform, changed: () => void, canOpen: (agent: AgentId, id: string) => boolean) => ChatPane = (platform, changed, canOpen) => new JarvisPanel(platform, changed, canOpen)) {
-    const saved = base.workspaceState.get<{ ids?: string[]; active?: string; split?: boolean }>(STATE);
-    const ids = Array.isArray(saved?.ids) ? [...new Set(saved.ids.filter(id => typeof id === 'string' && /^[a-zA-Z0-9-]{1,40}$/.test(id)))].slice(0, MAX_CHATS) : [];
+    const saved = base.workspaceState.get<SavedLayout>(STATE);
+    const ids = layoutIds(saved);
     for (const id of ids.length ? ids : ['main']) this.create(id);
     this.active = saved?.active && this.panes.has(saved.active) ? saved.active : this.panes.keys().next().value!;
     this.split = saved?.split === true;

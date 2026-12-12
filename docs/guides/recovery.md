@@ -46,7 +46,7 @@ Before you move the folder, open it once in VS Code with a build that contains t
 
 When you then open the moved folder in a trusted VS Code window, Jarvis asks before it opens the Jarvis view: "This repository moved from `<old path>` to `<new path>`. Move its Jarvis data to the new location?"
 
-- **Move** copies the chats, saved work and Telegram connection to the new location and reports how many were copied. Unreadable files stay at the old location and are counted in that message. Recovered requests come back paused, as after a restart.
+- **Move** copies the chats, saved work and Telegram connection to the new location and reports how many were copied. Unreadable files stay at the old location and are counted in that message. Every chat that had saved work is reopened at the new location (up to the eight-chat limit), so its queue is found; your other open chats and the active chat stay as they were. Recovered requests come back paused, as after a restart.
 - **Not now** leaves the new location empty and does not ask again for this location.
 - **Escape** (closing the dialog) changes nothing; Jarvis asks again the next time this folder is opened.
 
@@ -58,7 +58,10 @@ Jarvis offers the move only when all of these hold, and otherwise opens the new 
 - exactly one earlier location holds the same repository (the same root commits and remote); a different repository with the same remote, such as a fresh repository pushed to it, is never offered another repository's data;
 - the old location is gone or holds a different repository; a linked worktree or a copy that still exists is not a move;
 - the new location has no chats, saved work or Telegram connection of its own; two locations' data are never merged;
-- no saved work of the old location is still running in another window (close that window, or wait for its short lease to expire, then reopen the folder).
+- no saved work of the old location is still running in another window (close that window, or wait for its short lease to expire, then reopen the folder);
+- the Jarvis view has not opened yet: when Git takes longer than 15 seconds, the view opens the new location as it is without asking, and Jarvis asks the next time the window loads.
+
+A folder location reused by a different repository keeps its old data bound to the old repository. When another repository (for example a fresh clone with the same remote but a different history) is opened at a location whose chats, saved work or Telegram connection still hold data, Jarvis reports the conflict, records nothing for the newcomer and never offers that location's data for a move again, to either repository, because it may now mix both. If the location's stores are empty, the newcomer simply takes the location over.
 
 The desktop app and the executor do not offer this move. Autopilot and Telegram approvals of a moved repository are not changed by it; re-approving a moved repository is a separate step.
 

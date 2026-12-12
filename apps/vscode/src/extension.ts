@@ -1,12 +1,12 @@
 import { registerInlineCompletion } from './inline-vscode.js';
 import * as vscode from 'vscode';
 import { ExtensionTelegram } from './connections/vscode.js';
-import { ChatWorkspace } from './workspace.js';
+import { ChatWorkspace, restoreOpenChats } from './workspace.js';
 import { VOICE_KEY } from './voice.js';
 import { renderWorkspace } from './view.js';
 import { MAX_IMAGE_BYTES, readSelectedFiles } from './attachments.js';
 import { repositoryIdentity } from './repository-identity.js';
-import { prepareWorkspaceStores, type MoveAnswer } from './workspace-stores.js';
+import { createStoreGate, prepareWorkspaceStores, type MoveAnswer } from './workspace-stores.js';
 import type { EditorContext, Platform, PickItem, Secrets } from './platform.js';
 
 /** How long the Jarvis view waits for the store check before it opens anyway (unless a move offer is on screen). */
@@ -14,10 +14,12 @@ const STORE_WAIT_MS = 15_000;
 
 /**
  * When this window's folder moved, offer once to copy its chats, saved work and Telegram connection from
- * the old path, before those stores open; then record the folder's identity. `offering` is called when the
- * offer is shown. Never rejects: every error is logged and the stores open as they are.
+ * the old path, before those stores open; then record the folder's identity. `offer` is asked right before
+ * the offer is shown: false means the Jarvis view already opened the stores, so the offer is dismissed
+ * without showing it and comes back on the next window load. Never rejects: every error is logged and the
+ * stores open as they are.
  */
-async function prepareStores(context: vscode.ExtensionContext, offering: () => void): Promise<void> {
+async function prepareStores(context: vscode.ExtensionContext, offer: () => boolean): Promise<void> {
   const folder = vscode.workspace.workspaceFolders?.[0];
   if (!folder || !vscode.workspace.isTrusted || process.env.JARVIS_SMOKE) return;
   try {
@@ -25,7 +27,10 @@ async function prepareStores(context: vscode.ExtensionContext, offering: () => v
     const outcome = await prepareWorkspaceStores({
       storage: context.globalStorageUri.fsPath, identity, folderPath: folder.uri.fsPath,
       confirm: async (oldPath, newPath): Promise<MoveAnswer> => {
-        offering();
+        if (!offer()) {
+          console.info(`Jarvis postponed the offer to move the data of ${oldPath} to the next window load: the Jarvis view already opened this folder's stores.`);
+          return 'dismiss';
+        }
         const answer = await vscode.window.showInformationMessage(`This repository moved from ${oldPath} to ${newPath}. Move its Jarvis data to the new location?`, {
           modal: true,
           detail: 'Jarvis copies the chats, saved work and Telegram connection of the old location to the new one. The old copy stays where it is. Not now keeps this location empty and does not ask again for it.',
@@ -35,6 +40,9 @@ async function prepareStores(context: vscode.ExtensionContext, offering: () => v
     });
     if (outcome.kind === 'failed') void vscode.window.showErrorMessage(`Jarvis could not move the data of ${outcome.from}: ${outcome.reason}`);
     else if (outcome.kind === 'moved') {
+      // The pane layout is workspace state of the old folder; reopen every pane whose work was copied before
+      // the view (which waits for this check) creates the chats, so each pane finds its saved work.
+      await restoreOpenChats(context.workspaceState, outcome.panes);
       const left = outcome.skipped.length ? ` ${outcome.skipped.length} unreadable file(s) stayed at the old location.` : '';
       void vscode.window.showInformationMessage(`Jarvis copied ${outcome.chats} chat(s), ${outcome.work} saved work record(s)${outcome.telegram ? ' and the Telegram connection' : ''} from ${outcome.from}. The old copy stays there.${left}`);
     }
@@ -194,14 +202,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<{ pane
 
   // One check per activation. The stores open after it, or after STORE_WAIT_MS when Git is slow; once the
   // move offer is on screen, they wait for the answer and the copy, so they never open in the middle of it.
-  let offering = false;
-  const storesReady = prepareStores(context, () => { offering = true; });
-  const waitForStores = async () => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(true), STORE_WAIT_MS); });
-    try { if (await Promise.race([storesReady.then(() => false), late]) && offering) await storesReady; }
-    finally { clearTimeout(timer); }
-  };
+  // Once they opened after the wait, the offer is not shown in this window (see createStoreGate).
+  const storeGate = createStoreGate(STORE_WAIT_MS);
+  storeGate.done(prepareStores(context, () => storeGate.offer()));
+  const waitForStores = () => storeGate.wait();
 
   let viewCreated: (() => void) | undefined;
   // Focusing the view creates it asynchronously the first time; wait for it so the first shortcut press works.

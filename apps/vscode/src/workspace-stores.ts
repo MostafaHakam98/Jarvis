@@ -32,6 +32,9 @@ export function telegramStoreFile(storage: string, folderPath: string): string {
   return join(storage, `telegram-${sha256(folderPath).slice(0, 24)}.json`);
 }
 
+/** A chat pane id as ChatWorkspace accepts it from its saved layout. */
+export const PANE_ID = /^[a-zA-Z0-9-]{1,40}$/;
+
 export const IDENTITY_INDEX_FILE = 'workspace-identities.json';
 const MAX_INDEX_BYTES = 4 * 1024 * 1024;
 const MAX_ENTRIES = 2_000;
@@ -53,6 +56,11 @@ const IdentityEntrySchema = z.object({
   movedAt: z.number().finite().nonnegative().optional(),
   /** The path for which the owner declined moving this entry's stores; that path is not asked again. */
   declinedFor: pathText.optional(),
+  /**
+   * A different repository was seen at this path while its stores held data, so they may now mix the data
+   * of two repositories. The entry keeps the identity it had, and its stores are never offered or moved.
+   */
+  contested: z.literal(true).optional(),
 });
 export type WorkspaceIdentityEntry = z.infer<typeof IdentityEntrySchema>;
 const IdentityIndexSchema = z.object({ version: z.literal(1), entries: z.record(z.string(), IdentityEntrySchema) })
@@ -70,24 +78,48 @@ export interface IdentityIndexOptions {
  * Record the repository a folder holds, next to its path-keyed stores. Only a 'git' identity is
  * recorded: it creates or updates the entry of its real path. A 'path' identity (no Git, no remote, or
  * Git failed or timed out) changes nothing, so a slow Git never erases what an earlier open learned.
+ *
+ * A path's entry stays bound to the repository whose data its stores hold. When a different repository
+ * appears at a path whose recorded entry has another key, the entry is rebound to the new repository only
+ * if every store of that path is absent or empty (chats and work at the real path, and the Telegram
+ * connection of both the recorded and the current folder as opened). Otherwise the entry keeps its
+ * identity, `movedTo` and `declinedFor`, is marked `contested` (its stores may now mix two repositories,
+ * so they are never offered or moved), the conflict is reported, and nothing is recorded for the new
+ * repository. The same repository seen again at a contested path keeps the mark.
  * Returns the entry now recorded for the path, or undefined when nothing was recorded.
  */
-export async function recordIdentity(storage: string, identity: RepositoryIdentity, folderPath: string, options: IdentityIndexOptions = {}): Promise<WorkspaceIdentityEntry | undefined> {
+export async function recordIdentity(storage: string, identity: RepositoryIdentity, folderPath: string, options: IdentityIndexOptions & { workStorage?: string } = {}): Promise<WorkspaceIdentityEntry | undefined> {
   if (identity.kind !== 'git' || !identity.rootCommits || identity.remote === undefined || identity.subpath === undefined) return undefined;
   const now = options.now ?? Date.now;
+  const workStorage = options.workStorage ?? storage;
   const { rootCommits, remote, subpath } = identity;
-  return withIndex(storage, options, index => {
+  return withIndex(storage, options, async index => {
     const previous = index.entries[identity.path];
+    if (previous && previous.key !== identity.key && !(await storesEmpty(storage, workStorage, identity.path, [previous.folderPath, folderPath]))) {
+      report(options, `A different repository is now at ${identity.path}, but Jarvis data of the repository recorded there is still kept for that path. Jarvis keeps that data bound to the earlier repository and will not offer to move it.`);
+      if (previous.contested) return { value: undefined, write: false };
+      previous.contested = true;
+      return { value: undefined, write: true };
+    }
     const entry: WorkspaceIdentityEntry = { path: identity.path, folderPath, key: identity.key, rootCommits: [...rootCommits], remote, subpath, seenAt: now() };
-    // The repository is here now, so this path no longer counts as moved away. A decline stays with the
-    // repository that was declined; a different repository at this path starts a fresh entry.
-    const declinedFor = previous?.key === identity.key ? previous.declinedFor : undefined;
-    const parsed = IdentityEntrySchema.safeParse(declinedFor === undefined ? entry : { ...entry, declinedFor });
+    // The repository is here now, so this path no longer counts as moved away. A decline and a contested
+    // mark stay with the same repository; a different repository at an empty path starts a fresh entry.
+    const same = previous?.key === identity.key;
+    const parsed = IdentityEntrySchema.safeParse({ ...entry,
+      ...(same && previous.declinedFor !== undefined ? { declinedFor: previous.declinedFor } : {}),
+      ...(same && previous.contested ? { contested: true } : {}) });
     if (!parsed.success) { report(options, `Jarvis could not record the repository identity of ${identity.path}.`); return { value: undefined, write: false }; }
     index.entries[identity.path] = parsed.data;
     prune(index);
     return { value: parsed.data, write: true };
   });
+}
+
+/** Whether every store of `path` is absent or empty: chats and work at the real path, Telegram for each folder as opened. */
+async function storesEmpty(storage: string, workStorage: string, path: string, folderPaths: string[]): Promise<boolean> {
+  const checks = [directoryIsEmpty(chatStoreDirectory(storage, path)), directoryIsEmpty(workStoreDirectory(workStorage, path)),
+    ...[...new Set(folderPaths)].map(folder => telegramIsEmpty(telegramStoreFile(storage, folder)))];
+  return (await Promise.all(checks)).every(Boolean);
 }
 
 export interface MovedStoreQuery extends IdentityIndexOptions {
@@ -109,7 +141,8 @@ export interface MovedStoreQuery extends IdentityIndexOptions {
  *
  * - the current identity is not 'git' (a path key cannot be recognized at another path);
  * - there is no entry, or more than one, with the same key at another path (entries already moved
- *   elsewhere do not count; two live candidates are ambiguous, so nothing is offered);
+ *   elsewhere, and `contested` entries, whose stores a different repository may have written to, do not
+ *   count; two live candidates are ambiguous, so nothing is offered);
  * - the candidate was declined for this path;
  * - the candidate path still exists and still holds the same repository (a live linked worktree or a
  *   copy, not a move), or cannot be identified (Git failed or timed out there, so it may still hold it);
@@ -122,7 +155,7 @@ export async function findMovedStore(query: MovedStoreQuery): Promise<WorkspaceI
   if (identity.kind !== 'git') return undefined;
   const index = await withIndex(storage, query, value => ({ value, write: false }));
   if (!index) return undefined;
-  const matches = Object.values(index.entries).filter(entry => entry.key === identity.key && entry.path !== identity.path && entry.movedTo === undefined);
+  const matches = Object.values(index.entries).filter(entry => entry.key === identity.key && entry.path !== identity.path && entry.movedTo === undefined && !entry.contested);
   const [candidate] = matches;
   if (!candidate || matches.length > 1 || candidate.declinedFor === identity.path) return undefined;
   if (await stillHolds(candidate, query.identityOf ?? repositoryIdentity)) return undefined;
@@ -182,7 +215,8 @@ export interface MoveStoreOptions extends IdentityIndexOptions {
 }
 
 export type MoveResult =
-  | { moved: true; chats: number; work: number; telegram: boolean; skipped: string[] }
+  /** `panes`: the chat panes whose work records were copied, sorted, so the host can reopen them at the new path. */
+  | { moved: true; chats: number; work: number; telegram: boolean; skipped: string[]; panes: string[] }
   | { moved: false; reason: string };
 
 const MOVE_LOCK = 'workspace-stores.move';
@@ -193,15 +227,22 @@ const MOVE_LOCK = 'workspace-stores.move';
  *
  * - chats: every `<id>.json` archive, with its `workspace` set to the new real path;
  * - work: every `*.json` record, with its `workspace` set to the new real path and every other field kept;
- *   a live execution lease on any record refuses the whole move;
+ *   a live execution lease on any record refuses the whole move. A record is found by its chat pane's id,
+ *   and the pane layout lives in host state keyed by the old folder, so the result names those panes
+ *   (`panes`: ids a chat pane accepts, whose record file is named for that pane) for the host to reopen;
  * - Telegram: the connection file, with the old folder's entry (and its real-path entry) rekeyed to the
  *   new path when the new path has none; every other entry and the global data stay as they were.
  *
- * Under a lock it checks again that the candidate is unchanged and that every target store is absent or
- * empty, so two stores are never merged. Each target is written into a sibling staging directory or
+ * Under a lock it checks again that the candidate is unchanged and not `contested` (a contested entry's
+ * stores may mix two repositories, so they are never moved), and that every target store is absent or
+ * empty, so two stores are never merged. When the new path's entry belongs to a different repository, the
+ * Telegram connection of that entry's folder as opened must be empty too, as {@link recordIdentity}
+ * requires before it rebinds a path. Each target is written into a sibling staging directory or
  * temporary file and renamed into place; a failure removes whatever this call placed and reports it.
  * Unreadable archives and records are skipped, left at the old path, and named in `skipped`.
- * On success the old entry gets `movedTo` and `movedAt`, and the new path's identity is recorded.
+ * On success the old entry gets `movedTo` and `movedAt`, and the new path's identity is recorded. If a
+ * different repository was recorded at the new path during the copy, that entry keeps its identity and
+ * becomes `contested` instead, since the new path's stores now hold data.
  */
 export async function moveStores(candidate: WorkspaceIdentityEntry, target: MoveTarget, options: MoveStoreOptions): Promise<MoveResult> {
   const { identity } = target;
@@ -224,6 +265,7 @@ export async function moveStores(candidate: WorkspaceIdentityEntry, target: Move
     if (!index) return refuse('The workspace identity index could not be read, so nothing was moved.');
     const current = index.entries[candidate.path];
     if (!current || current.key !== candidate.key || current.movedTo !== undefined) return refuse(`The stores recorded at ${candidate.path} changed since they were offered; nothing was moved.`);
+    if (current.contested || candidate.contested) return refuse(`A different repository was seen at ${candidate.path} while its stores held data, so they may mix two repositories and were not moved.`);
     if (await stillHolds(current, options.identityOf ?? repositoryIdentity)) return refuse(`${candidate.path} may still hold this repository, so its stores were not moved.`);
 
     const chatSource = chatStoreDirectory(storage, candidate.path);
@@ -232,9 +274,13 @@ export async function moveStores(candidate: WorkspaceIdentityEntry, target: Move
     const workTarget = workStoreDirectory(workStorage, identity.path);
     const telegramSource = telegramStoreFile(storage, candidate.folderPath);
     const telegramTarget = telegramStoreFile(storage, target.folderPath);
+    // A different repository recorded at the new path also keys a Telegram connection by its own folder as opened.
+    const targetBefore = index.entries[identity.path];
+    const otherTelegram = targetBefore && targetBefore.key !== identity.key ? telegramStoreFile(storage, targetBefore.folderPath) : undefined;
     const occupied = async () => {
       const checks: [string, Promise<boolean>][] = [
         ['chat history', directoryIsEmpty(chatTarget)], ['saved work', directoryIsEmpty(workTarget)], ['Telegram connection', telegramIsEmpty(telegramTarget)]];
+      if (otherTelegram && otherTelegram !== telegramTarget) checks.push(['Telegram connection of the repository recorded there before', telegramIsEmpty(otherTelegram)]);
       const empty = await Promise.all(checks.map(([, check]) => check));
       return checks.filter((_, at) => !empty[at]).map(([name]) => name);
     };
@@ -272,6 +318,7 @@ export async function moveStores(candidate: WorkspaceIdentityEntry, target: Move
 
     // Work: keep every field of the record but its workspace, which RecoveryStore checks on load.
     let work = 0; let workStaging: string | undefined;
+    const panes = new Set<string>();
     for (const name of workNames) {
       const file = join(workSource, name);
       if (name.endsWith('.lock') || name.endsWith('.execution')) continue;
@@ -282,6 +329,8 @@ export async function moveStores(candidate: WorkspaceIdentityEntry, target: Move
       workStaging ??= await stageDirectory(workTarget);
       await writeNew(join(workStaging, name), JSON.stringify({ ...raw, workspace: identity.path }));
       work++;
+      // RecoveryStore names a pane's record `<sha256(pane)>.json`; only such a record is reachable from its pane.
+      if (PANE_ID.test(parsed.data.pane) && name === `${sha256(parsed.data.pane)}.json`) panes.add(parsed.data.pane);
     }
 
     // Telegram: the same file content, with this folder's entries rekeyed to the new path.
@@ -329,7 +378,14 @@ export async function moveStores(candidate: WorkspaceIdentityEntry, target: Move
     const recorded = await withIndex(storage, options, value => {
       const entry = value.entries[candidate.path];
       if (entry?.key === candidate.key) { entry.movedTo = identity.path; entry.movedAt = now(); }
-      if (identity.rootCommits && identity.remote !== undefined && identity.subpath !== undefined) {
+      // The rule of recordIdentity: a different repository's entry at the new path is replaced only when its
+      // stores were empty. That was checked above for the entry seen then; one recorded during the copy saw
+      // stores that now hold this move's data, so it keeps its identity and is marked contested.
+      const there = value.entries[identity.path];
+      if (there && there.key !== identity.key && there.key !== targetBefore?.key) {
+        there.contested = true;
+        report(options, `A different repository was recorded at ${identity.path} while the stores of ${candidate.path} were copied there; Jarvis will not offer to move that data again.`);
+      } else if (identity.rootCommits && identity.remote !== undefined && identity.subpath !== undefined) {
         const parsed = IdentityEntrySchema.safeParse({ path: identity.path, folderPath: target.folderPath, key: identity.key,
           rootCommits: [...identity.rootCommits], remote: identity.remote, subpath: identity.subpath, seenAt: now() });
         if (parsed.success) value.entries[identity.path] = parsed.data;
@@ -338,7 +394,7 @@ export async function moveStores(candidate: WorkspaceIdentityEntry, target: Move
       return { value: true, write: true };
     });
     if (!recorded) report(options, `The stores of ${candidate.path} were copied to ${identity.path}, but the identity index could not record the move.`);
-    return { moved: true, chats, work, telegram: !!telegramStaging, skipped };
+    return { moved: true, chats, work, telegram: !!telegramStaging, skipped, panes: [...panes].sort() };
   } catch (error) {
     for (const path of placed) await rm(path, { recursive: true, force: true }).catch(() => {});
     return refuse(`Nothing was moved: ${message(error)}`);
@@ -381,7 +437,7 @@ export type PrepareOutcome =
   | { kind: 'none' }
   | { kind: 'dismissed'; from: string }
   | { kind: 'declined'; from: string }
-  | { kind: 'moved'; from: string; chats: number; work: number; telegram: boolean; skipped: string[] }
+  | { kind: 'moved'; from: string; chats: number; work: number; telegram: boolean; skipped: string[]; panes: string[] }
   | { kind: 'failed'; from: string; reason: string };
 
 /**
@@ -404,11 +460,55 @@ export async function prepareWorkspaceStores(options: PrepareStoresOptions): Pro
     }
     if (answer !== 'move') return { kind: 'dismissed', from: candidate.path };
     const result = await moveStores(candidate, { identity, folderPath }, options);
-    return result.moved ? { kind: 'moved', from: candidate.path, chats: result.chats, work: result.work, telegram: result.telegram, skipped: result.skipped }
+    return result.moved ? { kind: 'moved', from: candidate.path, chats: result.chats, work: result.work, telegram: result.telegram, skipped: result.skipped, panes: result.panes }
       : { kind: 'failed', from: candidate.path, reason: result.reason };
   } finally {
-    await recordIdentity(storage, identity, folderPath, options);
+    await recordIdentity(storage, identity, folderPath, { ...options, workStorage: options.workStorage ?? storage });
   }
+}
+
+/**
+ * Orders a host's store check ({@link prepareWorkspaceStores}) against the views that open the stores.
+ * `done(check)` hands over the running check. `wait()` resolves when the check finishes, or after `waitMs`
+ * when no offer is on screen; once an offer is on screen it waits for the check (the answer and the copy).
+ * `offer()` is called synchronously right before the offer is shown: it returns false, so the host does
+ * not show it, once a `wait()` resolved by its timeout (a view may have opened the stores); otherwise it
+ * marks the offer as on screen and returns true. A `wait()` that resolves by its timeout closes the offer
+ * before it resolves, so a view never opens the stores while a move can still copy into them.
+ */
+export interface StoreGate {
+  offer(): boolean;
+  done(check: Promise<unknown>): void;
+  wait(): Promise<void>;
+}
+
+export function createStoreGate(waitMs: number, setTimer: typeof setTimeout = setTimeout, clearTimer: typeof clearTimeout = clearTimeout): StoreGate {
+  let state: 'checking' | 'offering' | 'opened' | 'finished' = 'checking';
+  let finish!: () => void;
+  const finished = new Promise<void>(resolve => { finish = resolve; });
+  return {
+    offer() {
+      if (state === 'opened') return false;
+      if (state === 'checking') state = 'offering';
+      return true;
+    },
+    done(check) {
+      const end = () => { if (state !== 'opened') state = 'finished'; finish(); };
+      void check.then(end, end);
+    },
+    wait() {
+      if (state === 'opened' || state === 'finished') return Promise.resolve();
+      return new Promise<void>(resolve => {
+        const timer = setTimer(() => {
+          // An offer on screen holds the stores closed until its check finishes.
+          if (state !== 'checking') return;
+          state = 'opened';
+          resolve();
+        }, waitMs);
+        void finished.then(() => { clearTimer(timer); resolve(); });
+      });
+    },
+  };
 }
 
 /** Names in a store directory; none when it does not exist. */
@@ -432,13 +532,16 @@ async function writeNew(file: string, text: string) {
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
+type Result<T> = { value: T; write: boolean };
+
 /**
  * Run `change` on the index under a short lock, write the index back atomically when it asks to, and
- * return its value (undefined when the index could not be used).
+ * return its value (undefined when the index could not be used). `change` may be async (it runs under the
+ * lock, so its checks and its edit see the same index).
  * A damaged index is copied to a private `*.corrupt-<time>-<uuid>.bak`, reported, and replaced by an empty
  * one; when it cannot be preserved or read, it is left untouched, reported, and `change` is not called.
  */
-async function withIndex<T>(storage: string, options: IdentityIndexOptions, change: (index: IdentityIndex) => { value: T; write: boolean }): Promise<T | undefined> {
+async function withIndex<T>(storage: string, options: IdentityIndexOptions, change: (index: IdentityIndex) => Result<T> | Promise<Result<T>>): Promise<T | undefined> {
   const file = join(storage, IDENTITY_INDEX_FILE);
   let release: (() => Promise<void>) | undefined;
   try {
@@ -446,7 +549,7 @@ async function withIndex<T>(storage: string, options: IdentityIndexOptions, chan
     release = await lock(file, { realpath: false, stale: 10_000, retries: { retries: 20, minTimeout: 25, maxTimeout: 250 } });
     const loaded = await readIndex(file, options);
     if (!loaded) return undefined;
-    const { value, write } = change(loaded.index);
+    const { value, write } = await change(loaded.index);
     if (write || loaded.repaired) await writePrivate(file, JSON.stringify(loaded.index));
     return value;
   } catch (error) {
