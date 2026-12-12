@@ -4,6 +4,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AccountRegistry, accountsRoot, MAIN_ACCOUNT } from './accounts.js';
+import { LimitBook } from './failover.js';
 
 /** A main Claude and Codex home with settings, instructions and sessions, and an empty accounts root. */
 function fixture() {
@@ -119,4 +120,17 @@ test('the accounts folder is per user and outside both hosts\' profiles', () => 
   assert.equal(accountsRoot({}, 'darwin', '/Users/u'), '/Users/u/Library/Application Support/Jarvis/accounts');
   assert.match(accountsRoot({ LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local' }, 'win32', 'C:\\Users\\u'), /Jarvis[\\/]accounts$/);
   assert.equal(accountsRoot({ JARVIS_ACCOUNTS_DIR: '/tmp/x' }, 'linux', '/home/u'), '/tmp/x');
+});
+
+test('quota records live with the accounts without refreshing every chat, and leave with a removed account', t => {
+  const { registry, root, claude, cleanup } = fixture(); t.after(cleanup);
+  const work = registry.add('claude', 'Work');
+  let changes = 0; registry.onDidChange(() => changes++);
+  const book = new LimitBook(registry.limitStore());
+  book.refused({ agent: 'claude', account: work.id }, Date.now() + 60_000, Date.now());
+  assert.equal(changes, 0, 'a quota record does not re-check every provider');
+  const other = new AccountRegistry(root, { CLAUDE_CONFIG_DIR: claude });
+  assert.ok(new LimitBook(other.limitStore()).outUntil({ agent: 'claude', account: work.id }, Date.now()), 'the other host reads it');
+  registry.remove('claude', work.id);
+  assert.deepEqual(JSON.parse(readFileSync(join(root, 'accounts.json'), 'utf8')).limits, {});
 });

@@ -14,14 +14,35 @@ export interface Target { agent: AgentId; account: string }
 export const sameTarget = (a: Target, b: Target) => a.agent === b.agent && a.account === b.account;
 const key = (target: Target) => `${target.agent}:${target.account}`;
 
-/** Which logins are out of quota, and until when. Shared by every chat in this host, because the quota belongs to the login. */
+export interface LimitRecord { until: number; strikes: number }
+/** Where the book keeps its records, so other hosts and the next start know which logins are out. */
+export interface LimitStore { load(): Record<string, LimitRecord>; save(records: Record<string, LimitRecord>): void }
+const DAY = 24 * 60 * MINUTE;
+
+/**
+ * Which logins are out of quota, and until when. Shared by every chat, because the quota belongs to the login; with a
+ * store, also by the desktop app, the extension and the next start. A record outlives its reset by a day, so a login
+ * that keeps refusing still backs off longer each time.
+ */
 export class LimitBook {
-  private readonly records = new Map<string, { until: number; strikes: number }>();
+  private memory: Record<string, LimitRecord> = {};
+  constructor(private readonly store?: LimitStore) {}
+  private load(): Record<string, LimitRecord> { return this.store ? { ...this.store.load() } : this.memory; }
+  private change(update: (records: Record<string, LimitRecord>) => boolean, now = Date.now()) {
+    const records = this.load();
+    if (!update(records)) return;
+    for (const [id, record] of Object.entries(records)) if (record.until + DAY < now) delete records[id];
+    if (this.store) this.store.save(records); else this.memory = records;
+  }
   /** A limit refused a turn. Returns when to try this login again. resetsAt: epoch ms, when the provider said. */
   refused(target: Target, resetsAt: number | undefined, now: number): number {
-    const strikes = (this.records.get(key(target))?.strikes ?? 0) + 1;
-    const until = resetsAt && resetsAt > now ? resetsAt + MINUTE : now + backoff(strikes);
-    this.records.set(key(target), { until, strikes });
+    let until = 0;
+    this.change(records => {
+      const strikes = (records[key(target)]?.strikes ?? 0) + 1;
+      until = resetsAt && resetsAt > now ? resetsAt + MINUTE : now + backoff(strikes);
+      records[key(target)] = { until, strikes };
+      return true;
+    }, now);
     return until;
   }
   /** Reported plan windows: a window at 100% marks the login out until that window resets (epoch seconds), without a strike. */
@@ -29,18 +50,22 @@ export class LimitBook {
     const full = (usage?.windows ?? []).filter(window => window.usedPercent >= 100 && window.resetsAt && window.resetsAt * 1000 > now);
     if (!full.length) return;
     const until = Math.max(...full.map(window => window.resetsAt! * 1000)) + MINUTE;
-    const record = this.records.get(key(target));
-    if (!record || record.until < until) this.records.set(key(target), { until, strikes: record?.strikes ?? 0 });
+    this.change(records => {
+      const record = records[key(target)];
+      if (record && record.until >= until) return false;
+      records[key(target)] = { until, strikes: record?.strikes ?? 0 };
+      return true;
+    }, now);
   }
   /** A turn went through: the limit has lifted. */
-  succeeded(target: Target) { this.records.delete(key(target)); }
+  succeeded(target: Target) { this.forget(target); }
   /** Until when this login should not take new work, or undefined when it may. */
   outUntil(target: Target, now: number): number | undefined {
-    const until = this.records.get(key(target))?.until;
+    const until = this.load()[key(target)]?.until;
     return until && until > now ? until : undefined;
   }
-  /** Forget everything about a removed account. */
-  forget(target: Target) { this.records.delete(key(target)); }
+  /** Forget everything about a login: it went through, or its account was removed. */
+  forget(target: Target) { this.change(records => key(target) in records && delete records[key(target)]); }
 }
 
 export interface FailoverPolicy {
@@ -67,6 +92,3 @@ export function providerOrder(setting: string): AgentId[] {
   return [...new Set(ids)];
 }
 
-let limits: LimitBook | undefined;
-/** One book per process: a login that ran out in one chat is out for every chat in this host. */
-export function sharedLimits(): LimitBook { return limits ??= new LimitBook(); }

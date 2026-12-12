@@ -70,3 +70,22 @@ test('the provider order setting accepts known providers once each, in order', (
   assert.deepEqual(providerOrder(' Claude,,codex claude  unknown '), ['claude', 'codex']);
   assert.deepEqual(providerOrder(''), []);
 });
+
+test('with a store, every host and the next start share which logins are out, and old records are pruned', () => {
+  let saved: Record<string, import('./failover.js').LimitRecord> = {}; let saves = 0;
+  const store = { load: () => saved, save: (records: typeof saved) => { saved = structuredClone(records); saves++; } };
+  const desktop = new LimitBook(store); const extension = new LimitBook(store);
+  const now = 1_000_000_000; const work = { agent: 'claude' as const, account: 'work' };
+  desktop.refused(work, now + 10 * MINUTE, now);
+  assert.equal(extension.outUntil(work, now), now + 11 * MINUTE, 'the other host sees the refusal');
+  assert.equal(new LimitBook(store).outUntil(work, now), now + 11 * MINUTE, 'and so does the next start');
+  const before = saves;
+  extension.observe(work, { windows: [{ label: '5h', usedPercent: 100, resetsAt: (now + 5 * MINUTE) / 1000 }] }, now);
+  assert.equal(saves, before, 'an earlier reset than the one recorded changes nothing and writes nothing');
+  extension.succeeded(work);
+  assert.equal(desktop.outUntil(work, now), undefined);
+  desktop.refused(work, undefined, now);
+  // A day after its reset, a record is dropped on the next write.
+  desktop.refused({ agent: 'codex', account: 'main' }, undefined, now + 2 * 24 * 60 * MINUTE);
+  assert.deepEqual(Object.keys(saved), ['codex:main']);
+});

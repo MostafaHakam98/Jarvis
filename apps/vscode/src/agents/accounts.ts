@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { ActionFailure } from '@jarvis/audio/errors';
 import { AGENT_IDS, type AgentId } from './types.js';
+import { LimitBook, type LimitRecord, type LimitStore } from './failover.js';
 import type { Disposable } from '../platform.js';
 
 /**
@@ -45,8 +46,10 @@ interface AccountData {
   version: 1; accounts: StoredAccount[]; active: Partial<Record<AgentId, string>>;
   /** "agent:id" of accounts known to be signed out: new accounts until their first sign-in, and after a sign-out. */
   signedOut: string[];
+  /** "agent:id" of logins known to be out of quota, kept by the shared LimitBook. */
+  limits: Record<string, LimitRecord>;
 }
-const empty = (): AccountData => ({ version: 1, accounts: [], active: {}, signedOut: [] });
+const empty = (): AccountData => ({ version: 1, accounts: [], active: {}, signedOut: [], limits: {} });
 const status = (agent: AgentId, id: string) => `${agent}:${id}`;
 
 /** A per-user folder outside both hosts' profiles, so the desktop app and the extension see the same accounts. */
@@ -81,7 +84,8 @@ export class AccountRegistry {
     this.cache = { ino: stat.ino, mtimeMs: stat.mtimeMs, size: stat.size, data };
     return data;
   }
-  private write(change: (data: AccountData) => void) {
+  /** notify: account changes refresh every chat; quota records do not, they are read when needed. */
+  private write(change: (data: AccountData) => void, notify = true) {
     const data = structuredClone(this.read());
     change(data);
     mkdirSync(this.root, { recursive: true, mode: 0o700 });
@@ -89,7 +93,7 @@ export class AccountRegistry {
     writeFileSync(temporary, JSON.stringify(data, null, 2), { mode: 0o600 });
     renameSync(temporary, this.file);
     this.cache = undefined;
-    for (const listener of [...this.listeners]) { try { listener(); } catch (error) { console.error('Jarvis: an account listener failed.', error); } }
+    if (notify) for (const listener of [...this.listeners]) { try { listener(); } catch (error) { console.error('Jarvis: an account listener failed.', error); } }
   }
 
   supports(agent: AgentId): boolean { return !!ACCOUNT_HOMES[agent]; }
@@ -156,7 +160,12 @@ export class AccountRegistry {
     this.write(data => {
       data.accounts = data.accounts.filter(account => !(account.agent === agent && account.id === id));
       data.signedOut = data.signedOut.filter(item => item !== status(agent, id));
+      delete data.limits[status(agent, id)];
     });
+  }
+  /** Quota records live beside the accounts, so both hosts and the next start agree on which logins are out. */
+  limitStore(): LimitStore {
+    return { load: () => this.read().limits, save: records => this.write(data => { data.limits = records; }, false) };
   }
   /** What Jarvis last saw of this account's sign-in. Signed-out accounts are skipped by automatic switching. */
   signedIn(agent: AgentId, id: string, value: boolean) {
@@ -196,9 +205,17 @@ function sanitize(raw: unknown): AccountData {
   const active: AccountData['active'] = {};
   for (const [agent, id] of Object.entries(value.active && typeof value.active === 'object' ? value.active : {})) if (known(agent) && typeof id === 'string' && ACCOUNT_ID.test(id)) active[agent] = id;
   const signedOut = (Array.isArray(value.signedOut) ? value.signedOut : []).filter((item): item is string => typeof item === 'string' && /^[a-z]+:(?:main|[a-f0-9]{8})$/.test(item));
-  return { version: 1, accounts, active, signedOut };
+  const limits: Record<string, LimitRecord> = {};
+  for (const [id, record] of Object.entries(value.limits && typeof value.limits === 'object' ? value.limits : {})) {
+    const { until, strikes } = (record ?? {}) as Partial<LimitRecord>;
+    if (/^[a-z]+:(?:main|[a-f0-9]{8})$/.test(id) && Number.isFinite(until) && Number.isSafeInteger(strikes) && strikes! >= 0) limits[id] = { until: until!, strikes: strikes! };
+  }
+  return { version: 1, accounts, active, signedOut, limits };
 }
 
 let shared: AccountRegistry | undefined;
 /** One registry per process: every chat in this host sees the same active account. */
 export function sharedAccounts(): AccountRegistry { return shared ??= new AccountRegistry(accountsRoot()); }
+let limits: LimitBook | undefined;
+/** One quota book per process, stored with the accounts: a login that ran out is out for every chat, in both hosts. */
+export function sharedLimits(): LimitBook { return limits ??= new LimitBook(sharedAccounts().limitStore()); }
