@@ -134,17 +134,18 @@ export class ClaudeAgent implements Agent {
     await run.ended;
     return 'resume';
   }
+  /** account: the active account's environment (CLAUDE_CONFIG_DIR), read for every CLI start so a switch applies to the next request. */
   constructor(private readonly executable: () => string, private readonly model: () => string,
-    private readonly sdk: () => Promise<ClaudeSdk> = () => import('@anthropic-ai/claude-agent-sdk')) {}
+    private readonly sdk: () => Promise<ClaudeSdk> = () => import('@anthropic-ai/claude-agent-sdk'), private readonly account: () => Record<string, string> = () => ({})) {}
 
   private async cli() { return launcher(await locate(this.executable(), 'Install Claude Code (https://claude.com/claude-code) and log in once, or set the Jarvis "claudePath" setting.')); }
   /** For the SDK: an executable, or a .js entry point that it runs with node. */
   private async find() { const { file, args } = await this.cli(); return args.at(-1) ?? file; }
   async check() { await this.cli(); }
-  async login(action: AccountAction) { await authCommand(await this.cli(), ['auth', 'login', '--claudeai'], action); }
-  async logout() { await authCommand(await this.cli(), ['auth', 'logout']); }
+  async login(action: AccountAction) { await authCommand(await this.cli(), ['auth', 'login', '--claudeai'], action, this.account()); }
+  async logout() { await authCommand(await this.cli(), ['auth', 'logout'], undefined, this.account()); }
   async connection(): Promise<Connection> {
-    const env = { ...childEnv() }; delete env.CLAUDECODE;
+    const env = { ...childEnv(this.account()) }; delete env.CLAUDECODE;
     const { file, args } = await this.cli();
     const { stdout } = await execute(file, [...args, 'auth', 'status', '--json'], { env, timeout: 15_000, maxBuffer: 64_000, windowsHide: true });
     const status = JSON.parse(stdout) as { loggedIn?: boolean; authMethod?: string; subscriptionType?: string; email?: string };
@@ -155,7 +156,7 @@ export class ClaudeAgent implements Agent {
   /** Plan quota without a model request: an idle session answers /usage over the control channel, then closes. */
   private async planUsage(): Promise<Usage | undefined> {
     const [executable, sdk] = await Promise.all([this.find(), this.sdk()]);
-    const env: Record<string, string | undefined> = { ...childEnv(), CLAUDE_AGENT_SDK_CLIENT_APP: `jarvis/${APP_VERSION}` };
+    const env: Record<string, string | undefined> = { ...childEnv(this.account()), CLAUDE_AGENT_SDK_CLIENT_APP: `jarvis/${APP_VERSION}` };
     delete env.CLAUDECODE;
     const abortController = new AbortController();
     let release = () => {};
@@ -176,7 +177,7 @@ export class ClaudeAgent implements Agent {
   async catalog(cwd: string): Promise<AgentCatalog> {
     const [executable, sdk] = await Promise.all([this.find(), this.sdk()]);
     const abortController = new AbortController();
-    const env = { ...childEnv() }; delete env.CLAUDECODE;
+    const env = { ...childEnv(this.account()) }; delete env.CLAUDECODE;
     let release!: () => void;
     const closed = new Promise<void>(resolve => { release = resolve; });
     async function* idle(): AsyncIterable<SDKUserMessage> { await closed; }
@@ -224,7 +225,7 @@ export class ClaudeAgent implements Agent {
     const abort = () => abortController.abort();
     signal.addEventListener('abort', abort, { once: true });
     if (signal.aborted) abort();
-    const env: Record<string, string | undefined> = { ...childEnv(), CLAUDE_AGENT_SDK_CLIENT_APP: `jarvis/${APP_VERSION}` };
+    const env: Record<string, string | undefined> = { ...childEnv(this.account()), CLAUDE_AGENT_SDK_CLIENT_APP: `jarvis/${APP_VERSION}` };
     delete env.CLAUDECODE;
     let stderr = '';
     try {
@@ -270,7 +271,7 @@ export class ClaudeAgent implements Agent {
     signal.addEventListener('abort', abort, { once: true });
     if (signal.aborted) abort();
     // Forwards the CLI's session state, which otherwise only the SDK sees: 'idle' after a result is its signal that the turn is over.
-    const env: Record<string, string | undefined> = { ...childEnv(), CLAUDE_AGENT_SDK_CLIENT_APP: `jarvis/${APP_VERSION}`, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1' };
+    const env: Record<string, string | undefined> = { ...childEnv(this.account()), CLAUDE_AGENT_SDK_CLIENT_APP: `jarvis/${APP_VERSION}`, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1' };
     delete env.CLAUDECODE;
     let stderr = '';
     const streamed = new Set<string>();

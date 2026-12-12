@@ -132,11 +132,16 @@ export class CodexAgent implements Agent {
   private readonly loaded = new Map<string, string | undefined>(); // thread id -> model override
   private models: Promise<{ ids: Set<string>; fallback?: string }> | undefined;
 
+  /** The account the running app-server was started for (its CODEX_HOME), and whether a turn is using that server. */
+  private serverAccount: string | undefined;
+  private turns = 0;
+  /** account: the active account's environment (CODEX_HOME). The app-server restarts for a new account once no turn uses it. */
   constructor(private readonly executable: () => string, private readonly model: () => string,
-    private readonly launch: (path: string) => Promise<ChildProcessWithoutNullStreams> | ChildProcessWithoutNullStreams = async path => {
+    private readonly launch: (path: string, account: Record<string, string>) => Promise<ChildProcessWithoutNullStreams> | ChildProcessWithoutNullStreams = async (path, account) => {
       const { file, args } = await launcher(path);
-      return spawn(file, [...args, 'app-server'], { stdio: ['pipe', 'pipe', 'pipe'], env: childEnv(), windowsHide: true, ...(cwd ? { cwd } : {}) });
-    }, private readonly cwd?: string) {}
+      return spawn(file, [...args, 'app-server'], { stdio: ['pipe', 'pipe', 'pipe'], env: childEnv(account), windowsHide: true, ...(cwd ? { cwd } : {}) });
+    }, private readonly cwd?: string, private readonly account: () => Record<string, string> = () => ({})) {}
+  private get accountChanged() { return !!this.server && this.serverAccount !== JSON.stringify(this.account()); }
 
   private find() { return locate(this.executable(), 'Install Codex (https://developers.openai.com/codex/cli) and run "codex login", or set the Jarvis "codexPath" setting.'); }
   async check() { await this.find(); }
@@ -187,9 +192,13 @@ export class CodexAgent implements Agent {
   private async connect(signal?: AbortSignal): Promise<CodexServer> {
     if (this.disposed) throw new ActionFailure('This chat is closed.');
     if (this.starting) return this.starting;
+    // Another account was chosen: restart for it, unless a turn is still running on the old one.
+    if (!this.turns && this.accountChanged) this.resetConnection();
     if (this.server?.alive) return this.server;
     this.starting ??= (async () => {
-      const server = new CodexServer(await this.launch(await this.find()));
+      const account = this.account();
+      const server = new CodexServer(await this.launch(await this.find(), account));
+      this.serverAccount = JSON.stringify(account);
       if (this.disposed) { server.dispose(); throw new ActionFailure('This chat is closed.'); }
       this.server = server;
       await server.request('initialize', { clientInfo: { name: 'jarvis', title: 'Jarvis', version: APP_VERSION }, capabilities: null }, { ...(signal ? { signal } : {}) });
@@ -256,7 +265,7 @@ export class CodexAgent implements Agent {
     signal.throwIfAborted();
     // Ephemeral threads still live in app-server memory. Closing their own server also
     // works with CLI versions that cannot unload them, without disturbing the chat.
-    const temporary = new CodexAgent(this.executable, this.model, this.launch, this.cwd);
+    const temporary = new CodexAgent(this.executable, this.model, this.launch, this.cwd, this.account);
     try { return await temporary.completeRequest(request, signal); }
     finally { temporary.dispose(); }
   }
@@ -298,6 +307,11 @@ export class CodexAgent implements Agent {
   }
 
   async run(input: TurnInput, hooks: TurnHooks, signal: AbortSignal): Promise<void> {
+    if (this.accountChanged) this.resetConnection();
+    this.turns++;
+    try { await this.runTurn(input, hooks, signal); } finally { this.turns--; }
+  }
+  private async runTurn(input: TurnInput, hooks: TurnHooks, signal: AbortSignal): Promise<void> {
     const policy = codexPolicy(input);
     let threadId = input.conversationId;
     const configured = input.model ?? this.model();

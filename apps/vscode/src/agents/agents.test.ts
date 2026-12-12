@@ -1047,3 +1047,47 @@ test('Codex in an unattended Autopilot turn works in a workspace sandbox without
   assert.equal(codexPolicy({ mode: 'full' }).approvalPolicy, 'never', 'a local full-access turn is unchanged');
   assert.equal(codexPolicy({ mode: 'auto', unattended: true }).approvalPolicy, 'on-request', 'auto mode keeps its own policy');
 });
+
+test('Claude starts every CLI process under the active account, so a switch applies to the next request', async () => {
+  const seen: (string | undefined)[] = [];
+  const sdk: ClaudeSdk = {
+    async *query(input) {
+      seen.push(input.options.env?.CLAUDE_CONFIG_DIR);
+      yield { type: 'result', subtype: 'success', is_error: false, result: 'OK', duration_ms: 1, total_cost_usd: 0 } as unknown as SDKMessage;
+    },
+    async listSessions() { return []; }, async getSessionMessages() { return []; },
+  };
+  let account: Record<string, string> = {};
+  const agent = new ClaudeAgent(() => '/bin/sh', () => '', async () => sdk, () => account);
+  await agent.run({ text: 'one', mode: 'ask', cwd: '/w' }, hooks().hooks, new AbortController().signal);
+  account = { CLAUDE_CONFIG_DIR: '/accounts/claude/0badf00d' };
+  await agent.run({ text: 'two', mode: 'ask', cwd: '/w', conversationId: 'S1' }, hooks().hooks, new AbortController().signal);
+  assert.deepEqual(seen, [process.env.CLAUDE_CONFIG_DIR, '/accounts/claude/0badf00d'], 'the main login inherits the environment; an added account sets its home');
+});
+
+test('Codex keeps a running turn on its account and restarts the app-server for a newly chosen account afterwards', async () => {
+  const launches: Record<string, string>[] = []; const servers: ReturnType<typeof fakeCodex>[] = [];
+  let account: Record<string, string> = {};
+  const agent = new CodexAgent(() => '/bin/sh', () => '', (_path, chosen) => {
+    launches.push(chosen);
+    const fake = fakeCodex(method => {
+      if (method === 'account/read') return { account: { type: 'chatgpt', planType: 'plus' } };
+      if (method === 'model/list') return { data: [] };
+      if (method === 'thread/start') return { thread: { id: 'T1' }, model: 'm' };
+      if (method === 'turn/start') return { turn: { id: 'TURN' } };
+      return {};
+    });
+    servers.push(fake); return fake.child;
+  }, undefined, () => account);
+  const turn = agent.run({ text: 'go', mode: 'ask', cwd: '/w' }, hooks().hooks, new AbortController().signal);
+  for (let i = 0; i < 100 && !servers[0]?.acknowledged.has('turn/start'); i++) await new Promise(resolve => setTimeout(resolve, 1));
+  // The user (or failover in another chat) picks another account while this turn is still running.
+  account = { CODEX_HOME: '/accounts/codex/0badf00d' };
+  await agent.connection();
+  assert.equal(launches.length, 1, 'a running turn is never cut off by an account switch');
+  servers[0]!.server.send({ method: 'turn/completed', params: { threadId: 'T1', turn: { id: 'TURN', status: 'completed' } } });
+  await turn;
+  assert.equal((await agent.connection()).label, 'ChatGPT · plus');
+  assert.deepEqual(launches, [{}, { CODEX_HOME: '/accounts/codex/0badf00d' }], 'the next request starts a server under the new account');
+  agent.dispose();
+});
