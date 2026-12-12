@@ -3,7 +3,7 @@ import type { HistorySnapshot } from './history.js';
 import { inactiveEntries } from './history.js';
 import { ActionFailure } from '@jarvis/audio/errors';
 import { unattendedRefusal, type UnattendedAllow } from './unattended.js';
-import { clip, UsageLimitReached, type Agent, type AgentEvent, type AgentId, type RunOptions, type Answer, type Ask, type Mode, type ToolStatus, type ImageInput, type Usage } from './agents/types.js';
+import { clip, SignInRequired, UsageLimitReached, type Agent, type AgentEvent, type AgentId, type RunOptions, type Answer, type Ask, type Mode, type ToolStatus, type ImageInput, type Usage } from './agents/types.js';
 import { imageUrl } from './attachments.js';
 import { brief, worthRefining, type Refiner } from './refine.js';
 import { doing } from './activity.js';
@@ -44,23 +44,30 @@ export type ChatPatch =
   | { type: 'entries'; entries: Entry[] }
   | { type: 'entry'; entry: Entry }
   | { type: 'append'; id: string; delta: string };
+/** Why a provider's active login cannot take a turn. limit: plan or rate limit (resetsAt: epoch ms, when known). signIn: login missing or expired. */
+export type Unavailable = { kind: 'limit'; resetsAt?: number | undefined } | { kind: 'signIn' };
 /**
- * Where a chat goes when a usage limit refuses its turn. The host owns accounts, settings and which providers are ready;
- * the chat only asks and follows.
+ * Which login takes a chat's turns. The host owns accounts, settings and which providers are ready; the chat only asks
+ * and follows. Today it routes around used-up and signed-out logins; it is also where routing by other policies plugs in.
  */
 export interface ChatFailover {
   /**
-   * A limit refused a turn on this provider's active login. Records that, makes the next free login active and returns
-   * it; undefined when nothing is free, so the chat waits for the reset. resetsAt: epoch ms, when known.
+   * The active login of this provider could not take the turn. Records why, makes the next free login active and
+   * returns it; undefined when nothing is free (a limit then waits for the reset, a sign-in problem is reported).
    */
-  limited(agent: AgentId, resetsAt: number | undefined): FailoverChoice | undefined;
+  unavailable(agent: AgentId, reason: Unavailable): FailoverChoice | undefined;
+  /** Before a turn: the login to use instead when this provider's active one is already known to be out. Records nothing. */
+  route(agent: AgentId): FailoverChoice | undefined;
   /** A turn went through: this provider's active login has quota. */
   succeeded(agent: AgentId): void;
   /** Plan windows the provider reported for its active login. */
   observe(agent: AgentId, usage: Usage): void;
 }
-/** label: how the notice names it ("Claude (Work)"). sameSession: the conversation id stays valid (another account, shared sessions). */
-export interface FailoverChoice { agent: AgentId; label: string; sameSession: boolean }
+/**
+ * label: how notices name it ("Claude (Work)"). sameSession: the conversation id stays valid (another account, shared
+ * sessions). from: the login it replaces, named the same way; until: when that one has quota again (epoch ms), if known.
+ */
+export interface FailoverChoice { agent: AgentId; label: string; sameSession: boolean; from?: string; until?: number }
 export interface ChatMemory {
   conversation(agent: AgentId): ConversationRef | undefined;
   remember(agent: AgentId, conversation: ConversationRef | undefined): void;
@@ -532,6 +539,8 @@ export class Chat {
   /** On a usage limit, records on the item what a retry needs and returns the limit error. */
   private async runTurn(item: Queued): Promise<'completed' | 'failed' | UsageLimitReached> {
     this.clampRemote(item);
+    // A login already known to be out would only refuse: move before sending, not after a wasted request.
+    this.route(item);
     const { text, attachments, voice, mode, options, continuation = false, via } = item;
     this.cancelLimitWait();
     const user: Extract<Entry, { kind: 'user' }> = { kind: 'user', id: this.id(), text: text.trim(), attachments: attachments.map(item => item.label), ...(via ? { via } : {}), ...(voice ? { voice: true } : {}) };
@@ -593,6 +602,8 @@ export class Chat {
         // Publish the failure while this turn is still busy, so observers and notifications see its real outcome.
         this.queue.unshift(item);
         if (!this.continueElsewhere(error, item)) this.waitForLimit(error);
+      } else if (error instanceof SignInRequired && !progressed && this.signInElsewhere(error, item, sent)) {
+        // Another signed-in account of this provider takes the request; the signed-out one waits for a sign-in in Accounts.
       } else {
         if (!executionWork && !this.queue.includes(item) && !item.forced) this.queue.unshift(item);
         this.notice(error instanceof ActionFailure ? error.message : `Something went wrong: ${error instanceof Error ? error.message : String(error)}`, 'error');
@@ -620,19 +631,46 @@ export class Chat {
 
   /**
    * A usage limit refused the turn: continue at once on another account or provider when the host has one free. The
-   * refused request stays first in the queue and runs again there. Another account with shared sessions keeps the
-   * conversation; otherwise the next login takes over with what was said so far, like a provider handoff.
+   * refused request stays first in the queue and runs again there.
    */
   private continueElsewhere(error: UsageLimitReached, item: Queued): boolean {
-    const from = this.agent; const fromLabel = this.agents[from].label;
-    let choice: FailoverChoice | undefined;
-    try { choice = this.failover?.limited(from, error.resetsAt ?? limitResetsAt(this.usage[from])); }
-    catch (failure) { this.notice(`Could not switch accounts: ${failure instanceof Error ? failure.message : String(failure)}`, 'error'); return false; }
+    const choice = this.askFailover(() => this.failover?.unavailable(this.agent, { kind: 'limit', resetsAt: error.resetsAt ?? limitResetsAt(this.usage[this.agent]) }));
     if (!choice) return false;
+    this.moveTo(choice, item, `${error.message} Switched to ${choice.label} and continuing.`);
+    this.queuePaused = false; this.changed();
+    return true;
+  }
+  /** The login is signed out or expired before anything ran: another signed-in account of the same provider takes the request. */
+  private signInElsewhere(_error: SignInRequired, item: Queued, sent: string | undefined): boolean {
+    const choice = this.askFailover(() => this.failover?.unavailable(this.agent, { kind: 'signIn' }));
+    if (!choice) return false;
+    if (sent !== undefined) item.request = sent;
+    if (!this.queue.includes(item)) this.queue.unshift(item);
+    this.moveTo(choice, item, `${choice.from ?? this.agents[this.agent].label} is signed out, so ${choice.label} continues. Choose Sign in on it in Accounts to use it again.`);
+    this.queuePaused = false; this.changed();
+    return true;
+  }
+  /** Before a turn: the active login is known to be out of quota, so the host's next free login takes the request. */
+  private route(item: Queued) {
+    const choice = this.askFailover(() => this.failover?.route(this.agent));
+    if (!choice) return;
+    const until = choice.until ? ` until ${clock(choice.until)}` : '';
+    this.moveTo(choice, item, `${choice.from ?? this.agents[this.agent].label} is out of quota${until}, so ${choice.label} takes this request.`);
+  }
+  private askFailover(ask: () => FailoverChoice | undefined): FailoverChoice | undefined {
+    try { return ask(); }
+    catch (failure) { this.notice(`Could not switch accounts: ${failure instanceof Error ? failure.message : String(failure)}`, 'error'); return undefined; }
+  }
+  /**
+   * Continue this chat on another login. Another account with shared sessions keeps the conversation; otherwise the next
+   * login takes over with what was said so far, like choosing another agent.
+   */
+  private moveTo(choice: FailoverChoice, item: Queued, notice: string) {
+    const from = this.agent; const fromLabel = this.agents[from].label;
     // The old login's plan windows no longer describe this chat.
     delete this.usage[from];
     if (choice.agent !== from || !choice.sameSession) {
-      // The refused request is sent again on its own, so the summary covers what came before it.
+      // A request being retried is sent again on its own, so the summary covers what came before it.
       const said = this.entries.filter((entry): entry is Extract<Entry, { kind: 'user' | 'assistant' }> => (entry.kind === 'user' || entry.kind === 'assistant' && !entry.workerId) && entry.id !== this.turnUser);
       this.clearPromptCache();
       this.handoff = said.length ? { text: handoffText(fromLabel, said), title: this.conversation?.title ?? title(said[0]!.text) } : undefined;
@@ -644,10 +682,8 @@ export class Chat {
       item.options = structuredClone({ ...this.execution?.() });
     }
     this.add({ kind: 'divider', id: this.id(), text: `${choice.label} continues from here` });
-    this.notice(`${error.message} Switched to ${choice.label} and continuing.`, 'info');
-    this.queuePaused = false;
+    this.notice(notice, 'info');
     this.changed();
-    return true;
   }
   /** Pauses the queue until the limit resets. With a known reset time the queue resumes by itself shortly after it. */
   private waitForLimit(error: UsageLimitReached) {

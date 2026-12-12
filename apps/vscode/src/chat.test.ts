@@ -1276,7 +1276,8 @@ test('an unattended turn tells the agent so, and the Autopilot\'s push allowance
 function failoverFixture(choices: (import('./chat.js').FailoverChoice | undefined)[]) {
   const calls: { limited: [AgentId, number | undefined][]; succeeded: AgentId[]; observed: AgentId[] } = { limited: [], succeeded: [], observed: [] };
   const failover: import('./chat.js').ChatFailover = {
-    limited: (agent, resetsAt) => { calls.limited.push([agent, resetsAt]); return choices.shift(); },
+    unavailable: (agent, reason) => { calls.limited.push([agent, reason.kind === 'limit' ? reason.resetsAt : undefined]); return choices.shift(); },
+    route: () => undefined,
     succeeded: agent => { calls.succeeded.push(agent); },
     observe: agent => { calls.observed.push(agent); },
   };
@@ -1356,4 +1357,40 @@ test('reported plan usage reaches the host so a full window is skipped before an
   agents.claude.script = async hooks => { hooks.emit({ type: 'usage', usage: { windows: [{ label: '5h', usedPercent: 100, resetsAt: 1 }] } }); hooks.emit({ type: 'done' }); };
   await chat.send('Hello');
   assert.deepEqual(calls.observed, ['claude']);
+});
+
+test('a login known to be out is routed around before the request is sent, not after a refusal', async () => {
+  const { chat, agents, calls } = failoverFixture([]);
+  let routed = false;
+  (chat as unknown as { failover: import('./chat.js').ChatFailover }).failover.route = agent => {
+    if (routed || agent !== 'claude') return undefined;
+    routed = true; return { agent: 'claude', label: 'Claude (Work)', sameSession: true, from: 'Claude (Personal)', until: Date.UTC(2030, 0, 1, 15) };
+  };
+  await chat.send('Start');
+  assert.equal(agents.claude.runs.length, 1, 'no refused request was spent');
+  assert.deepEqual(calls.limited, []);
+  assert.ok(chat.transcript.some(entry => entry.kind === 'notice' && /^Claude \(Personal\) is out of quota until .+, so Claude \(Work\) takes this request\.$/.test(entry.text)));
+  const divider = chat.transcript.findIndex(entry => entry.kind === 'divider'); const user = chat.transcript.findIndex(entry => entry.kind === 'user');
+  assert.ok(divider >= 0 && divider < user, 'the switch is shown before the request it applies to');
+});
+
+test('a signed-out login hands an untouched request to another signed-in account; partial work is never re-sent', async () => {
+  const { chat, agents, calls } = failoverFixture([{ agent: 'claude', label: 'Claude (Work)', sameSession: true, from: 'Claude (Personal)' }, { agent: 'claude', label: 'Claude (Spare)', sameSession: true }]);
+  const { SignInRequired } = await import('./agents/types.js');
+  let signedOut = true;
+  agents.claude.script = async hooks => {
+    if (signedOut) { signedOut = false; throw new SignInRequired('Claude Code is not logged in on this account.'); }
+    hooks.emit({ type: 'session', id: 'S1' }); hooks.emit({ type: 'textDone', id: 'r', text: 'Done' });
+  };
+  await chat.send('Build it');
+  assert.equal(agents.claude.runs.length, 2);
+  assert.deepEqual(calls.limited, [['claude', undefined]]);
+  assert.ok(chat.transcript.some(entry => entry.kind === 'notice' && entry.text === 'Claude (Personal) is signed out, so Claude (Work) continues. Choose Sign in on it in Accounts to use it again.'));
+  assert.equal(chat.state.queue?.length, 0);
+  // Expiring halfway through a turn: the work may have had effects, so it is reported, not silently repeated.
+  agents.claude.script = async hooks => { hooks.emit({ type: 'textDone', id: 'p', text: 'Halfway' }); throw new SignInRequired('Claude Code is not logged in on this account.'); };
+  await chat.send('Another');
+  assert.equal(agents.claude.runs.length, 3);
+  assert.equal(calls.limited.length, 1, 'no failover after progress');
+  assert.match((chat.transcript.at(-1) as { text: string }).text, /not logged in on this account/);
 });

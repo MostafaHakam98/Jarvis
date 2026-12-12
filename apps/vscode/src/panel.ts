@@ -509,17 +509,27 @@ export class JarvisPanel {
       const accounts = this.accounts.list(target.agent);
       return accounts.length > 1 ? `${this.agents[target.agent].label} (${accounts.find(account => account.id === target.account)?.label ?? target.account})` : this.agents[target.agent].label;
     };
+    /** The next free login after `current`, made active. sameProvider: never change agent (sign-in problems). */
+    const move = (current: Target, now: number, sameProvider: boolean): FailoverChoice | undefined => {
+      const policy = this.failoverPolicy();
+      const next = nextTarget(current, id => this.accounts.usable(id), { accounts: policy.accounts, providers: policy.providers && !sameProvider ? policy.order : [] },
+        target => this.limits.outUntil(target, now) !== undefined || (target.agent !== current.agent && !this.health[target.agent].ready));
+      if (!next) return undefined;
+      const until = this.limits.outUntil(current, now);
+      this.accounts.use(next.agent, next.account);
+      if (next.agent !== current.agent) void this.platform.workspaceState.update('saycraft.agent', next.agent);
+      return { agent: next.agent, label: label(next), sameSession: next.agent === current.agent && this.accounts.sharesSessions(current.agent), from: label(current), ...(until ? { until } : {}) };
+    };
     return {
-      limited: (agent, resetsAt) => {
+      unavailable: (agent, reason) => {
         const now = Date.now(); const current = active(agent);
-        this.limits.refused(current, resetsAt, now);
-        const policy = this.failoverPolicy();
-        const next = nextTarget(current, id => this.accounts.usable(id), { accounts: policy.accounts, providers: policy.providers ? policy.order : [] },
-          target => this.limits.outUntil(target, now) !== undefined || (target.agent !== agent && !this.health[target.agent].ready));
-        if (!next) return undefined;
-        this.accounts.use(next.agent, next.account);
-        if (next.agent !== agent) void this.platform.workspaceState.update('saycraft.agent', next.agent);
-        return { agent: next.agent, label: label(next), sameSession: next.agent === agent && this.accounts.sharesSessions(agent) };
+        if (reason.kind === 'signIn') { this.accounts.signedIn(agent, current.account, false); return move(current, now, true); }
+        this.limits.refused(current, reason.resetsAt, now);
+        return move(current, now, false);
+      },
+      route: agent => {
+        const now = Date.now(); const current = active(agent);
+        return this.limits.outUntil(current, now) ? move(current, now, false) : undefined;
       },
       succeeded: agent => this.limits.succeeded(active(agent)),
       observe: (agent, usage) => this.limits.observe(active(agent), usage, Date.now()),

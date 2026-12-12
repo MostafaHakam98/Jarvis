@@ -191,3 +191,43 @@ test('a real panel moves a refused request to the next account, then to the next
   assert.equal(runs.at(-1)!.agent, 'codex');
   assert.equal(panel.queued, 1); assert.equal(panel.remoteState?.queuePaused, true);
 });
+
+test('after a restart the panel still knows which login is out and sends the first request to the free one', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'jarvis-panel-route-')); t.after(() => rm(root, { recursive: true, force: true }));
+  const { AccountRegistry } = await import('./agents/accounts.js');
+  const { LimitBook } = await import('./agents/failover.js');
+  const { SignInRequired } = await import('./agents/types.js');
+  const registry = new AccountRegistry(join(root, 'accounts'), { CLAUDE_CONFIG_DIR: join(root, 'claude'), CODEX_HOME: join(root, 'codex') });
+  const work = registry.add('claude', 'Work'); registry.signedIn('claude', work.id, true);
+  const spare = registry.add('claude', 'Spare'); registry.signedIn('claude', spare.id, true);
+  // The previous session (or the other host) recorded that the main login is out for the next hour.
+  new LimitBook(registry.limitStore()).refused({ agent: 'claude', account: 'main' }, Date.now() + 3_600_000, Date.now());
+  const settings = memory(); await settings.update('refinePrompts', 'off'); await settings.update('checkpointsEnabled', false);
+  const platform: Platform = {
+    settings: { ...settings, onDidChange: () => ({ dispose() {} }) }, workspaceState: memory(), globalState: memory(),
+    folder: { path: root, name: 'scratch' }, storage: root, resource: name => join(root, name), remote: true,
+    secrets: { async get() { return undefined; }, async store() {}, async delete() {}, onDidChange: () => ({ dispose() {} }) },
+    post() {}, onMessage: () => ({ dispose() {} }), onHidden: () => ({ dispose() {} }),
+    async copy() {}, async pick() { return undefined; }, async chooseFiles() { return []; },
+    async saveFile() {}, async openSettings() {}, async voiceKey() {}, progress: (_, task) => task(),
+  };
+  const accountsUsed: string[] = []; let expired = '';
+  const agent = (id: AgentId): Agent => ({ id, label: id === 'claude' ? 'Claude' : id, async check() {}, async list() { return []; }, async history() { return []; }, async complete() { return ''; }, dispose() {},
+    async run(_input, hooks) {
+      const account = registry.active(id).id; accountsUsed.push(account);
+      if (account === expired) throw new SignInRequired('Claude Code is not logged in on this account.');
+      hooks.emit({ type: 'session', id: 'S' }); hooks.emit({ type: 'textDone', id: `r${accountsUsed.length}`, text: 'Done' }); hooks.emit({ type: 'done' });
+    },
+  });
+  const panel = new JarvisPanel(platform, undefined, undefined, { claude: agent('claude'), codex: agent('codex'), gemini: agent('gemini') }, { registry, limits: new LimitBook(registry.limitStore()) });
+  t.after(() => panel.dispose());
+  await new Promise(resolve => setTimeout(resolve, 20));
+  await panel.sendRemote('First request', { via: 'telegram', modeCeiling: 'ask' });
+  assert.deepEqual(accountsUsed, [work.id], 'the known-out main login was never asked');
+  // The Work login expires: the request moves to Spare, and Work is marked as needing a sign-in.
+  expired = work.id;
+  await panel.sendRemote('Second request', { via: 'telegram', modeCeiling: 'ask' });
+  assert.deepEqual(accountsUsed, [work.id, work.id, spare.id]);
+  assert.equal(registry.list('claude').find(account => account.id === work.id)?.signedIn, false);
+  assert.equal(panel.queued, 0);
+});
