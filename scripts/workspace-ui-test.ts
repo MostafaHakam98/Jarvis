@@ -351,6 +351,21 @@ try {
     assert.equal(await page.locator('body').getAttribute('data-jarvis-theme'),'forest','workspace appearance survives reload');
     assert.equal(await first.locator('body').getAttribute('data-jarvis-theme'),'forest');
     assert.equal(await first.locator('#input').inputValue(), 'Draft for first chat', 'scoped drafts survive reload');
+    if (app === 'desktop') {
+      await first.locator('#optionsButton').click();
+      await first.locator('[data-theme="host"]').click();
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      const rail = await page.locator('.chatWorkspaceBar').boundingBox();
+      const pane = await page.locator('#chatPanes').boundingBox();
+      assert.ok(rail && pane && rail.width <= 200 && pane.x >= rail.x + rail.width, 'wide desktop docks navigation beside the chat');
+      assert.ok(await page.locator('.workspaceBrand').isVisible());
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await first.locator('#emptyTitle').waitFor();
+      await page.screenshot({ path: `.tmp/ui/release-workspace-${theme}-1440.png`, animations: 'disabled' });
+      await page.setViewportSize({ width: 650, height: 900 });
+      assert.equal(await page.locator('.workspaceBrand').isVisible(), false, 'navigation returns to the compact toolbar');
+      assert.ok((await page.locator('.chatWorkspaceBar').boundingBox())!.height < 55);
+    }
     assert.deepEqual(errors, [], `${app}, ${theme}: no workspace or iframe errors`);
     console.log(`PASS workspace ${app}, ${theme}: split, switching, images, streams, scroll, drafts and narrow panel`);
     await page.close();

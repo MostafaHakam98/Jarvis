@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
-import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { chatStoreDirectory } from './workspace-stores.js';
 import { HistoryStore, importHistory, MAX_HISTORY_BYTES } from './history.js';
 
 const fixture = (name: string) => readFile(resolve('apps/vscode/src/fixtures/history', name));
@@ -12,7 +12,7 @@ test('legacy Gemini archives retain their transcript without resuming a session 
   const root = await mkdtemp(join(tmpdir(), 'jarvis-history-migration-'));
   const original = JSON.parse((await fixture('jarvis.json')).toString());
   Object.assign(original, { agent: 'gemini', source: 'gemini', workspace: '/work', conversation: { id: 'gemini-session', title: 'Old chat' } });
-  const directory = join(root, createHash('sha256').update('/work').digest('hex'));
+  const directory = chatStoreDirectory(root, '/work');
   await mkdir(directory, { recursive: true });
   await writeFile(join(directory, `${original.id}.json`), JSON.stringify(original));
   const restored = new HistoryStore(root, '/work').get(original.id)!;

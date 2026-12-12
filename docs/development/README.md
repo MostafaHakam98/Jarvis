@@ -38,7 +38,7 @@ This is a temporary restriction, not an upstream security fix. Tests cover the r
 
 ## Source history and CI
 
-This checkout has local source history and CI definitions. No authoritative remote is currently configured. Use `safe-git` and `safe-glab` for repository work. The repository-local hook is enabled with:
+This checkout has local source history and CI definitions. The authoritative remote is the GitHub repository `MostafaHakam98/Jarvis`, named `github` in this checkout. Use `safe-git` and `safe-glab` for repository work. The repository-local hook is enabled with:
 
 ```bash
 safe-git config --local core.hooksPath .githooks
@@ -46,7 +46,7 @@ safe-git config --local core.hooksPath .githooks
 
 The global hook was not edited. The local hook checks staged files for credential patterns and environment files, allowing legitimate Python IPC `print` and API-key environment-variable names. It is a targeted guard, not a complete secret scanner. Never commit real profiles, tokens or audio recordings.
 
-The GitHub Actions definitions cover Linux checks/packages and native Windows installer/zip packaging; GitLab CI definitions cover Linux checks/packages. Both retain artifacts. These definitions have local execution/syntax evidence; there is no remote pipeline result until an authoritative remote is connected and run.
+The GitHub Actions definitions cover Linux checks/packages and native Windows installer/zip packaging; GitLab CI definitions cover Linux checks/packages. Both retain artifacts. The GitHub workflows run on pushes and pull requests; review the result for the exact release revision before publishing.
 
 ## Deadlines and retries
 
@@ -64,7 +64,7 @@ To restore, stop the affected host when its work is finished, keep a copy of the
 
 See [Windows setup](../guides/windows.md) for installer selections, retries, private runtime discovery and native acceptance. `npm run test:windows-setup` exercises PowerShell setup plans and failure handling without downloading tools; Windows CI additionally installs/probes the providers and runs the installed app UI smoke test. This is not provider sign-in or live phone acceptance.
 
-After packaging, run `node scripts/release-evidence.mjs --linux` or `--windows` to record package hashes, host platform and revision context. Missing expected packages fail. Local dirty source is recorded explicitly; remote pipelines use their supplied commit SHA. CI artifacts retain this manifest and dependency reports. No authoritative remote is configured in the current checkout, so no remote green result is claimed.
+After packaging, run `node scripts/release-evidence.mjs --linux` or `--windows` to record package hashes, host platform and revision context. Missing expected packages fail. Local dirty source is recorded explicitly; remote pipelines use their supplied commit SHA. CI artifacts retain this manifest and dependency reports. Hosted results and retained artifacts are available from the GitHub Actions run for the release revision.
 
 On this machine, the installed desktop's Wayland smoke initially crashed in the compositor. An isolated `env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 JARVIS_DESKTOP_EXECUTABLE=/opt/Jarvis/jarvis node scripts/desktop-test.mjs ui` passed without changing the desktop session or app settings. Native Wayland behavior remains a separate environment-specific check.
 

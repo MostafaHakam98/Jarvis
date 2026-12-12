@@ -1,6 +1,6 @@
 # Jarvis in Yonder
 
-Jarvis can run as a stdio ACP agent. The bridge reuses Jarvis's Claude, Codex and Gemini adapters and prompt enhancement. It exposes chat, tool approvals, provider switching and native conversation resume. Autopilot, Catch-up and Telegram remain in the Jarvis hosts; they are not ACP commands.
+Jarvis can run as a stdio ACP agent. The bridge reuses Jarvis's Claude, Codex and Antigravity adapters and prompt enhancement. It exposes chat, tool approvals, provider switching and native conversation resume. Autopilot, Catch-up and Telegram remain in the Jarvis hosts; they are not ACP commands.
 
 ## Build and configure
 
@@ -18,7 +18,7 @@ Add a custom server to Yonder's `agent_servers` setting, using absolute paths fo
       "env": {
         "JARVIS_CLAUDE_PATH": "/absolute/path/to/claude",
         "JARVIS_CODEX_PATH": "/absolute/path/to/codex",
-        "JARVIS_GEMINI_PATH": "/absolute/path/to/gemini"
+        "JARVIS_ANTIGRAVITY_PATH": "/absolute/path/to/agy"
       }
     }
   }
@@ -32,8 +32,8 @@ The existing laptop setup uses `~/.local/lib/jarvis-acp`, `~/.config/yonder/sett
 ## Thread controls and boundaries
 
 - `/jarvis` shows this thread's provider, mode, enhancement setting and native conversation ID.
-- `/agent claude`, `/agent codex` or `/agent gemini` switches provider. The new provider starts a new conversation; earlier messages are not transferred.
-- `/enhance on` and `/enhance off` control enhancement. The default enhancer is Claude; `--enhance-with same` uses the selected provider. Enhancement failures fall back to the original request.
+- `/agent claude`, `/agent codex` or `/agent antigravity` switches provider. The new provider starts a new conversation; earlier messages are not transferred.
+- `/enhance on` and `/enhance off` control enhancement. The default enhancer is Claude; `--enhance-with same` uses the selected provider. Enhancement failures fall back to the original request. Antigravity does not provide tool-free enhancement; choose Claude or Codex as the enhancer, or turn enhancement off.
 - Ask first, Auto and Plan are offered. Full access and persistent Always allow approvals are excluded. Provider support for Plan still applies.
 - State and provider conversation IDs are stored in `~/.local/share/jarvis-acp/sessions.json`. Provider-native history supplies replay; this is separate from Jarvis desktop history.
 

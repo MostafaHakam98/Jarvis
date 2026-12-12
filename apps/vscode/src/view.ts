@@ -89,7 +89,9 @@ export function renderWorkspace(options: WebviewOptions): string {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${options.nonce}'; style-src ${options.cspSource} 'nonce-${options.nonce}'; connect-src ${options.cspSource}; img-src ${options.cspSource} data:; media-src blob: data:; frame-src 'self' about:;">
 ${options.theme ? `<link rel="stylesheet" href="${options.theme}">` : ''}<link rel="stylesheet" href="${options.style}"><title>Jarvis</title></head>
 <body data-surface="workspace" data-host="${options.app ?? 'vscode'}" data-nonce="${options.nonce}"${options.app === 'desktop' && options.platform ? ` data-platform="${options.platform}"` : ''}>${options.app === 'desktop' ? titleBar(options) : ''}
+<div class="workspaceLayout">
 <header class="chatWorkspaceBar" aria-label="Chat workspace">
+<div class="workspaceBrand"><span class="workspaceMonogram">${icon('wave')}</span><div><strong>Jarvis</strong><small>Your engineering workspace</small></div></div>
 <div class="chatPicker"><label class="chatSwitchLabel" for="chatSwitch">Chats <span id="chatCount" class="chatCount">1</span></label><div class="chatSwitchField"><button id="chatSwitch" type="button" aria-label="Open chats" aria-haspopup="listbox" aria-expanded="false" aria-controls="chatChoices"><span>Open chats</span>${icon('chevron')}</button><div id="chatChoices" class="chatChoices" role="listbox" aria-label="Open chats" hidden></div></div></div>
 <div class="chatWorkspaceActions">
 <button id="catchupButton" class="workspaceAction catchupAction" aria-label="Catch-up" aria-pressed="false" aria-controls="catchupPane" title="Show Catch-up: what changed across the projects you follow, and where to resume">${icon('sunrise')}<span>Catch-up</span></button>
@@ -98,11 +100,12 @@ ${options.theme ? `<link rel="stylesheet" href="${options.theme}">` : ''}<link r
 <button id="awayButton" class="workspaceAction" aria-label="Away mode" aria-pressed="false" title="Away mode: readiness and live work">${icon('shield')}<span>Away</span></button>
 <button id="routinesButton" class="workspaceAction" aria-label="Routines" title="Routines: scheduled repository tasks">${icon('clock')}<span>Routines</span></button>
 <button id="addChat" class="workspaceAction" title="Open an independent chat">${icon('plus')}<span>New chat</span></button>
-<button id="splitChats" class="workspaceAction" aria-pressed="false" aria-controls="chatPanes" title="Show open chats side by side; stack them in narrow panels">${icon('columns')}<span>Split</span></button>
+<button id="splitChats" class="workspaceAction" aria-pressed="false" aria-controls="chatPanes" title="Show open chats side by side; stack them in narrow panels">${icon('columns')}<span>Split chats</span></button>
 <button id="closeChat" class="icon" aria-label="Close current chat" title="Close current chat">${icon('x')}</button></div></header>
 <aside id="workspaceAttention" class="workspaceAttention" aria-label="Chats waiting for you" hidden><span class="attentionIcon">${icon('message')}</span><div class="attentionText" role="status" aria-live="polite"><strong id="attentionSummary"></strong><span id="attentionDetail"></span></div><button id="nextWaiting" class="primary attentionAction" aria-label="Review the next chat waiting for your answer">Review chat${icon('arrow')}</button></aside>
 <div id="workspaceNotice" class="workspaceNotice" role="status" hidden></div>
 <div id="workspaceBody" class="workspaceBody"><main id="chatPanes" class="chatPanes"></main><aside id="catchupPane" class="catchupPane" aria-label="Catch-up" hidden><header class="catchupPaneHead"><span class="catchupPaneTitle">${icon('sunrise')}<strong>Catch-up</strong></span><button id="catchupClose" class="icon" type="button" aria-label="Hide Catch-up" title="Hide Catch-up (it keeps your place)">${icon('x')}</button></header></aside><aside id="autopilotPane" class="autopilotPane" aria-label="Autopilot" hidden><header class="catchupPaneHead"><span class="catchupPaneTitle autopilotPaneTitle">${icon('autopilot')}<strong>Autopilot</strong></span><button id="autopilotClose" class="icon" type="button" aria-label="Hide Autopilot" title="Hide Autopilot (work continues)">${icon('x')}</button></header></aside></div>
+</div>
 <template id="chatTemplate">${escaped}</template><script nonce="${options.nonce}" src="${options.script}"></script></body></html>`;
 }
 

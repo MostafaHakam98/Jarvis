@@ -4,7 +4,7 @@ import { dirname, isAbsolute } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import { ActionFailure } from '@jarvis/audio/errors';
-import { AGENT_IDS, AGENT_NAMES, UsageLimitReached, clip, type Agent, type AgentEvent, type AgentId, type Answer, type Ask, type HistoryMessage, type ImageInput, type Mode } from '../../vscode/src/agents/types.js';
+import { AGENT_IDS, AGENT_NAMES, currentAgentState, UsageLimitReached, clip, type Agent, type AgentEvent, type AgentId, type Answer, type Ask, type HistoryMessage, type ImageInput, type Mode } from '../../vscode/src/agents/types.js';
 import { brief, worthRefining, type Refiner } from '../../vscode/src/refine.js';
 import { APP_VERSION } from '../../vscode/src/version.js';
 
@@ -22,7 +22,7 @@ export const ACP_MODES: { id: Mode; name: string; description: string }[] = [
   { id: 'plan', name: 'Plan', description: 'Read and propose only.' },
 ];
 const COMMANDS = [
-  { name: 'agent', description: 'Switch the provider for this thread: claude, codex or gemini.', input: { hint: 'claude | codex | gemini' } },
+  { name: 'agent', description: 'Switch the provider for this thread: claude, codex or antigravity.', input: { hint: 'claude | codex | antigravity' } },
   { name: 'enhance', description: 'Turn prompt enhancement on or off for this thread.', input: { hint: 'on | off' } },
   { name: 'jarvis', description: 'Show the provider, mode and enhancement this thread uses.' },
 ];
@@ -86,7 +86,7 @@ export class JarvisAcp {
     if (!this.options.store) return [];
     try {
       const data = JSON.parse(readFileSync(this.options.store, 'utf8'));
-      return Array.isArray(data?.sessions) ? data.sessions.filter((item: Json) => typeof item?.id === 'string' && typeof item.cwd === 'string' && AGENT_IDS.includes(item.agent)) : [];
+      return Array.isArray(data?.sessions) ? data.sessions.map(currentAgentState).filter((item: Json) => typeof item?.id === 'string' && typeof item.cwd === 'string' && AGENT_IDS.includes(item.agent)) : [];
     } catch { return []; }
   }
   private persist() {
@@ -224,7 +224,7 @@ export class JarvisAcp {
     if (!match) return false;
     const [, name, rawArgument] = match; const argument = (rawArgument ?? '').trim().toLowerCase(); const saved = live.saved;
     if (name!.toLowerCase() === 'agent') {
-      if (!AGENT_IDS.includes(argument as AgentId)) { this.say(saved.id, `Use /agent claude, /agent codex or /agent gemini. This thread uses ${AGENT_NAMES[saved.agent]}.`); return true; }
+      if (!AGENT_IDS.includes(argument as AgentId)) { this.say(saved.id, `Use /agent claude, /agent codex or /agent antigravity. This thread uses ${AGENT_NAMES[saved.agent]}.`); return true; }
       if (argument !== saved.agent) {
         saved.agent = argument as AgentId; delete saved.conversation; live.recent = [];
         this.say(saved.id, `Switched to ${AGENT_NAMES[saved.agent]}. It starts a new conversation and has not seen the messages above.`);

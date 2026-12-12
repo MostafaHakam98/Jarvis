@@ -25,8 +25,7 @@ export interface AccountHome {
   sessions?: string;
 }
 /**
- * Providers whose CLI supports separate homes. Antigravity keeps its sign-in in the system keyring under one fixed name,
- * Antigravity keeps its one CLI login.
+ * Providers whose CLI supports separate homes. Antigravity keeps its sign-in in the system keyring under one fixed name.
  */
 export const ACCOUNT_HOMES: Partial<Record<AgentId, AccountHome>> = {
   claude: { variable: 'CLAUDE_CONFIG_DIR', main: env => env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'),

@@ -1446,7 +1446,7 @@ try {
     await send(page, { type: 'view', state: state() });
     await send(page, { type: 'entries', entries: [] });
     assert.equal(await page.isVisible('#empty'), true);
-    assert.match((await page.textContent('#emptyTitle'))!, /^(Good (morning|afternoon|evening)|Up late)\. What are we working on\?$/);
+    assert.equal(await page.textContent('#emptyTitle'), 'What will we build in shop-api?');
     await page.screenshot({ path: `.tmp/ui/${app}-${theme}-1-empty.png` });
     await accountChecks(page, app, theme);
 

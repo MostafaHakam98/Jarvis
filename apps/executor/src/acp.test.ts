@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
 import { createInterface } from 'node:readline';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Agent, AgentId, TurnHooks, TurnInput } from '../../vscode/src/agents/types.js';
@@ -36,7 +36,7 @@ function fakeAgent(id: AgentId, runs: TurnInput[], behaviour?: (input: TurnInput
 
 function harness(store: string, runs: TurnInput[], options: { refiner?: Refiner; behaviour?: Parameters<typeof fakeAgent>[2] } = {}) {
   const input = new PassThrough(); const output = new PassThrough();
-  const server = new JarvisAcp({ input, output, store, agents: () => ({ claude: fakeAgent('claude', runs, options.behaviour), codex: fakeAgent('codex', runs, options.behaviour), gemini: fakeAgent('gemini', runs, options.behaviour) }), ...(options.refiner ? { refiner: () => options.refiner } : {}) });
+  const server = new JarvisAcp({ input, output, store, agents: () => ({ claude: fakeAgent('claude', runs, options.behaviour), codex: fakeAgent('codex', runs, options.behaviour), antigravity: fakeAgent('antigravity', runs, options.behaviour) }), ...(options.refiner ? { refiner: () => options.refiner } : {}) });
   const received: Json[] = []; const waiters: { test(message: Json): boolean; resolve(message: Json): void }[] = [];
   createInterface({ input: output }).on('line', line => {
     const message = JSON.parse(line); received.push(message);
@@ -172,5 +172,23 @@ test('Yonder receives turn boundaries, approval states, titles and distinct repl
     const second = client.updates(sessionId).slice(first.length);
     assert.deepEqual(second.filter(update => update.sessionUpdate === 'state_update').map(update => update.state), ['running', 'idle']);
     assert.notEqual(second.find(update => update.sessionUpdate === 'agent_message_chunk').messageId, firstReplyId);
+  } finally { await client.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+
+test('saved Gemini ACP threads reopen as Antigravity without resuming the replaced CLI session', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'jarvis-acp-migration-'));
+  const store = join(directory, 'sessions.json');
+  const runs: TurnInput[] = [];
+  writeFileSync(store, JSON.stringify({ version: 1, sessions: [{ id: 'legacy', cwd: '/work/repo', agent: 'gemini', mode: 'plan', enhance: false, conversation: 'old-gemini-session', updatedAt: 1 }] }));
+  const client = harness(store, runs);
+  try {
+    await client.request('initialize', { protocolVersion: 1 });
+    const loaded = await client.request('session/load', { sessionId: 'legacy', cwd: '/work/repo', mcpServers: [] });
+    assert.equal(loaded.result.modes.currentModeId, 'plan');
+    await client.request('session/prompt', { sessionId: 'legacy', prompt: [{ type: 'text', text: '/jarvis' }] });
+    assert.ok(client.updates('legacy').some(update => update.sessionUpdate === 'agent_message_chunk' && /Antigravity.*no conversation yet/.test(update.content.text)));
+    await client.request('session/prompt', { sessionId: 'legacy', prompt: [{ type: 'text', text: 'hi' }] });
+    assert.equal(runs[0]!.conversationId, undefined);
   } finally { await client.close(); rmSync(directory, { recursive: true, force: true }); }
 });

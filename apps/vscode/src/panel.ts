@@ -75,7 +75,7 @@ export class JarvisPanel {
     void this.speaker.canPlay().then(value => { this.hostAudio = value; this.update(); });
     this.cwd = this.folder ? realpathSync(this.folder.path) : '';
     this.checkpoints = this.cwd ? new Checkpoints(this.cwd, platform.storage) : undefined;
-    this.mcp = new McpManager(agent => config.get(agent+'Path','') || agent, this.cwd || homedir(), state => this.post({type:'mcpAuth',state}));
+    this.mcp = new McpManager(agent => config.get(agent+'Path','') || (agent === 'antigravity' ? 'agy' : agent), this.cwd || homedir(), state => this.post({type:'mcpAuth',state}));
     this.preview = new BrowserPreview({ executable: () => config.get('browserPath', ''), remote: platform.remote,
       changed: (open, url) => this.post({ type: 'browserPreviewState', open, url }),
       capture: data => {
@@ -90,7 +90,7 @@ export class JarvisPanel {
     this.history = new HistoryStore(platform.storage, this.cwd, text => this.post({ type: 'toast', text }));
     this.agents = agents ?? {
       claude: new ClaudeAgent(() => config.get('claudePath', '') || 'claude', () => config.get('claudeModel', ''), undefined, () => this.accounts.env('claude')),
-      antigravity: new AntigravityAgent(() => config.get('antigravityPath', '') || 'antigravity', () => config.get('antigravityModel', '')),
+      antigravity: new AntigravityAgent(() => config.get('antigravityPath', '') || 'agy', () => config.get('antigravityModel', '')),
       codex: new CodexAgent(() => config.get('codexPath', '') || 'codex', () => config.get('codexModel', ''), undefined, this.cwd || undefined, () => this.accounts.env('codex')),
     };
     this.refiner = new AgentRefiner(this.agents, (): RefineSettings => ({

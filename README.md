@@ -1,5 +1,7 @@
 # Jarvis
 
+Version **1.0.0** brings multi-account routing, Antigravity, Autopilot, Connections, Catch-up and the Yonder ACP bridge into one release. Desktop adds a navigation rail on wide windows, clearer account controls and a quieter conversation layout. The VS Code panel keeps its compact toolbar.
+
 Talk to **Claude Code**, **Codex**, or **Antigravity**: speak or type a request, watch the agent work, answer its approvals and questions, and continue the conversation, without opening a terminal. Jarvis comes as a VS Code side panel and as a desktop app for Ubuntu and Windows.
 
 User guides: [VS Code extension](apps/vscode/README.md), [desktop app](apps/desktop/README.md).
@@ -56,7 +58,7 @@ node scripts/vscode-test.mjs ui # native multi-chat UI, commands and settings mi
 node scripts/vscode-test.mjs   # the extension inside a separate, isolated VS Code window
 npm run test:desktop       # the desktop app with an isolated profile; screenshots in .tmp/desktop/
 npm run package:extension  # apps/vscode/jarvis-<version>.vsix
-code --install-extension apps/vscode/jarvis-0.13.1.vsix
+code --install-extension apps/vscode/jarvis-1.0.0.vsix
 npm run desktop            # run the desktop app from source
 npm run package:desktop    # AppImage, .deb and Windows zip (installer too on Windows or with Wine) in apps/desktop/release/
 ```

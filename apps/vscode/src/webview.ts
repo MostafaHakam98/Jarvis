@@ -858,11 +858,11 @@ function renderViewContent() {
 
   const empty = !entries.length;
   $('empty').hidden = !empty;
-  $('emptyTitle').textContent = hasFolder ? `${greeting()}. What are we working on?` : 'Open a folder to start';
-  $('emptyText').textContent = !hasFolder ? `Jarvis runs ${label()} inside a ${desktop ? 'project' : 'workspace'} folder.` : `Say it the way you would to a teammate, in any language. ${mode.empty}`;
+  $('emptyTitle').textContent = hasFolder ? `What will we build${view.workspace ? " in " + view.workspace : ""}?` : 'Open a folder to start';
+  $('emptyText').textContent = !hasFolder ? `Jarvis runs ${label()} inside a ${desktop ? 'project' : 'workspace'} folder.` : `Bring a task, a question, or an idea. ${mode.empty}`;
   const emptyRefine = $('emptyRefine');
   emptyRefine.hidden = !hasFolder || refine.mode === 'off';
-  emptyRefine.querySelector('span')!.textContent = `${refine.by} turns your words into an optimized prompt${refine.mode === 'review' ? ' for you to review' : ''}`;
+  emptyRefine.querySelector('span')!.textContent = `${refine.by} helps shape your request${refine.mode === 'review' ? ' for you to review' : ''}`;
   document.querySelector<HTMLElement>('.starters')!.hidden = !hasFolder;
   ($('bigMic') as HTMLButtonElement).hidden = !hasFolder;
 
