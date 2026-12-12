@@ -20,17 +20,17 @@ const html = renderWebview({ nonce: 'testnonce', cspSource: origin, script: `${o
 const composer: NonNullable<ViewState['composer']> = {
   loading: false,
   catalogs: {
-    gemini: { models: [{ id: 'gemini-test', label: 'Gemini test', efforts: [] }], skills: [], providers: [] },
+    antigravity: { models: [{ id: 'gemini-4-neon-low', label: 'Gemini 4 Neon (Low)', efforts: [] }], skills: [], providers: [] },
     claude: { skills: [{ id: 'fixture-debug', name: 'fixture-debug', description: 'Diagnose a fixture bug', scope: 'Claude CLI' }, { id: 'fixture-review', name: 'fixture-review', description: 'Review a fixture', scope: 'Claude CLI' }],
       models: [{ id: 'sonnet', label: 'Sonnet', efforts: ['low', 'high'] }, { id: 'opus', label: 'Opus', efforts: ['low', 'high'] }], providers: [], defaultModel: 'sonnet' },
     codex: { skills: [{ id: '/fixture/SKILL.md', name: 'fixture-codex', description: 'Codex fixture skill', path: '/fixture/SKILL.md' }],
       models: [{ id: 'codex-test', label: 'Codex test model', efforts: ['low', 'medium', 'high'] }], providers: [{ id: 'proxy', label: 'Fixture gateway' }], defaultModel: 'codex-test', defaultProvider: 'openai' },
   },
-  execution: { gemini: { model: '', provider: '' }, claude: { model: '', provider: '' }, codex: { model: '', provider: '' } }, enhance: { agent: 'claude', model: 'sonnet', provider: '' },
+  execution: { antigravity: { model: '', provider: '' }, claude: { model: '', provider: '' }, codex: { model: '', provider: '' } }, enhance: { agent: 'claude', model: 'sonnet', provider: '' },
 };
 const state = (overrides: Partial<ViewState> = {}, chat: Partial<ViewState['chat']> = {}): ViewState => ({
   composer, workspace: 'shop-api', autoSend: true, refine: { mode: 'auto', by: 'Claude · sonnet' },
-  agents: { gemini: { ready: true }, claude: { ready: true }, codex: { ready: true } },
+  agents: { antigravity: { ready: true }, claude: { ready: true }, codex: { ready: true } },
   voice: { phase: 'idle', hasKey: true, stopsOnSilence: true },
   ...overrides,
   chat: { agent: 'claude', mode: 'ask', busy: false, attachments: [], ...chat },
@@ -184,7 +184,7 @@ async function chatViewChecks(page: Page, app: string, theme: string) {
   assert.equal(await page.locator('#entries .thinking').count(), 1, 'full work can be restored');
   await page.click('#optionsButton'); await page.click('#subagentsButton');
   assert.ok((await posted(page)).some(message => message.type === 'subagents'));
-  await send(page, { type: 'view', state: state({}, { agent: 'gemini' }) });
+  await send(page, { type: 'view', state: state({}, { agent: 'antigravity' }) });
   await page.click('#optionsButton');
   assert.equal(await page.locator('#subagentsButton').isDisabled(), true);
   assert.match(await page.locator('#subagentsHint').innerText(), /does not expose/);
@@ -306,15 +306,15 @@ async function connectionsChecks(page: Page, app: string, theme: string) {
 async function cacheChecks(page: Page, app: string, theme: string) {
   const viewport = page.viewportSize();
   await send(page, { type: 'entries', entries: [] });
-  for (const mode of ['ask', 'auto', 'full', 'plan'] as const) for (const agent of ['claude', 'codex', 'gemini'] as const) {
+  for (const mode of ['ask', 'auto', 'full', 'plan'] as const) for (const agent of ['claude', 'codex', 'antigravity'] as const) {
     for (const voice of [false, true]) {
       const usage = { windows: [{ label: '5h', usedPercent: 43 }], inputTokens: 1000, outputTokens: 30, contextPercent: 12, costUsd: 0.01,
-        ...(agent === 'gemini' ? {} : { cache: { inputTokens: 1000, readTokens: 700, writeTokens: 150 } }) };
+        ...(agent === 'antigravity' ? {} : { cache: { inputTokens: 1000, readTokens: 700, writeTokens: 150 } }) };
       await send(page, { type: 'view', state: state({ voice: { ...state().voice, phase: voice ? 'transcribing' : 'idle' } }, { agent, mode, busy: true, usage }) });
       assert.match((await page.textContent('#usage'))!, /5h: 43% used/);
       assert.match((await page.textContent('#usage'))!, /Context: 12%/);
-      assert.equal(await page.locator('#usage .cacheStat').count(), agent === 'gemini' ? 0 : 1, `${agent}, ${mode}, ${voice ? 'voice' : 'typed'}`);
-      if (agent !== 'gemini') {
+      assert.equal(await page.locator('#usage .cacheStat').count(), agent === 'antigravity' ? 0 : 1, `${agent}, ${mode}, ${voice ? 'voice' : 'typed'}`);
+      if (agent !== 'antigravity') {
         assert.equal(await page.textContent('#usage .cacheStat'), 'Cache: 70% reused');
         assert.match((await page.getAttribute('#usage .cacheStat', 'title'))!, /700 of 1,000 input tokens reused/);
         assert.match((await page.getAttribute('#usage .cacheStat', 'title'))!, /150 tokens written to cache; writes are not hits/);
@@ -361,7 +361,7 @@ async function accountChecks(page: Page, app: string, theme: string) {
   await page.click('[data-login="claude"]');
   assert.deepEqual((await posted(page)).at(-1), { type: 'account', agent: 'claude', action: 'login' });
   await send(page, { type: 'account', state: { agent: 'claude', action: 'login', busy: true, url: 'https://claude.ai/oauth/authorize?state=fixture' } });
-  assert.equal(await page.isDisabled('[data-login="gemini"]'), true);
+  assert.equal(await page.isDisabled('[data-login="antigravity"]'), true);
   await page.click('button:has-text("Continue in browser")');
   assert.deepEqual((await posted(page)).at(-1), { type: 'openExternal', url: 'https://claude.ai/oauth/authorize?state=fixture' });
   await page.click('button:has-text("Cancel sign-in")');
@@ -376,7 +376,7 @@ async function accountChecks(page: Page, app: string, theme: string) {
     queue: [{ id: 'account-retry', text: 'Retry after switching accounts', mode: 'ask' as const, attachments: [] }] };
   await send(page, { type: 'view', state: state({}, paused) });
   await send(page, { type: 'account', state: { agent: 'claude', action: 'login', busy: false } });
-  for (const provider of ['claude', 'codex', 'gemini'] as const) {
+  for (const provider of ['claude', 'codex', 'antigravity'] as const) {
     assert.equal(await page.isDisabled(`[data-login="${provider}"]`), false, 'paused requests do not block signing in again');
     assert.equal(await page.isDisabled(`[data-logout="${provider}"]`), false, 'sign-out is available immediately after sign-in');
     await page.click(`[data-logout="${provider}"]`);
@@ -408,14 +408,14 @@ async function accountChecks(page: Page, app: string, theme: string) {
   assert.equal(await page.evaluate('document.activeElement.id'), 'connection', 'dismissal restores focus');
   assert.equal(await page.evaluate('document.querySelector(".top").inert'), false);
   await page.setViewportSize({ width: 980, height: 800 });
-  await send(page, { type: 'view', state: state({}, { agent: 'gemini' }) });
-  assert.equal(await page.getAttribute('body', 'data-tint'), 'gemini');
-  assert.equal(await page.getAttribute('[data-agent="gemini"]', 'aria-checked'), 'true');
+  await send(page, { type: 'view', state: state({}, { agent: 'antigravity' }) });
+  assert.equal(await page.getAttribute('body', 'data-tint'), 'antigravity');
+  assert.equal(await page.getAttribute('[data-agent="antigravity"]', 'aria-checked'), 'true');
   await page.click('#runModelButton');
-  assert.equal(await page.inputValue('#optionAgent'), 'gemini');
-  assert.match((await page.textContent('#optionModel'))!, /Gemini test/);
+  assert.equal(await page.inputValue('#optionAgent'), 'antigravity');
+  assert.match((await page.textContent('#optionModel'))!, /Gemini 4 Neon \(Low\)/);
   assert.equal(await page.isDisabled('#optionProvider'), true);
-  assert.equal(await page.isDisabled('#optionEffort'), true, 'Gemini effort is never guessed');
+  assert.equal(await page.isDisabled('#optionEffort'), true, 'Antigravity effort is never guessed');
   await page.keyboard.press('Escape');
   await send(page, { type: 'view', state: state() });
   if (viewport) await page.setViewportSize(viewport);
@@ -428,7 +428,7 @@ async function multipleAttachments(page: Page) {
   const runs: TurnInput[] = [];
   const agent = (id: AgentId): Agent => ({ id, label: id, async check() {}, async list() { return []; }, async history() { return []; },
     async complete() { return ''; }, async run(input) { runs.push(input); }, dispose() {} });
-  const chat = new Chat({ claude: agent('claude'), gemini: agent('gemini'), codex: agent('codex') }, '/fixture', { conversation: () => undefined, remember: () => {} }, emit);
+  const chat = new Chat({ claude: agent('claude'), antigravity: agent('antigravity'), codex: agent('codex') }, '/fixture', { conversation: () => undefined, remember: () => {} }, emit);
   const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
   const selections: PickedFile[][] = [
     [{ name: 'first.ts', bytes: Buffer.from('first') }, { name: 'broken.png', bytes: Buffer.from('invalid image') },
@@ -529,7 +529,7 @@ async function queueEditorChecks(page: Page, app: string, theme: string) {
   const running = new Promise<void>(resolve => { release = resolve; });
   const agent = (id: AgentId): Agent => ({ id, label: id, async check() {}, async list() { return []; }, async history() { return []; },
     async complete() { return ''; }, async run(input) { runs.push(input); if (runs.length === 1) await running; }, dispose() {} });
-  const chat = new Chat({ claude: agent('claude'), gemini: agent('gemini'), codex: agent('codex') }, '/fixture', { conversation: () => undefined, remember: () => {} }, emit);
+  const chat = new Chat({ claude: agent('claude'), antigravity: agent('antigravity'), codex: agent('codex') }, '/fixture', { conversation: () => undefined, remember: () => {} }, emit);
   const target = (queued: string | undefined) => (file: Parameters<Chat['attach']>[0]) => queued ? chat.attachQueued(queued, file) : chat.attach(file);
   const work: Promise<void>[] = [];
   await page.exposeFunction('queueHost', async (message: ClientMessage) => {
@@ -981,7 +981,7 @@ async function fullAccessPermissionChecks(page: Page, app: string, theme: string
       decisions.push(await hooks.ask({ kind: 'permission', title: 'Read follow-up output', canAlways: true }, signal));
       hooks.emit({ type: 'textDone', id: 'full-mode-result', text: 'The same run continued with Full access.' });
     } });
-  const chat = new Chat({ claude: agent('claude'), gemini: agent('gemini'), codex: agent('codex') }, '/fixture', { conversation: () => undefined, remember: () => {} }, patch => {
+  const chat = new Chat({ claude: agent('claude'), antigravity: agent('antigravity'), codex: agent('codex') }, '/fixture', { conversation: () => undefined, remember: () => {} }, patch => {
     updates = updates.then(() => send(page, patch)).then(() => {});
   }, 'codex');
   await page.exposeFunction('permissionHost', (message: ClientMessage) => {
@@ -1329,7 +1329,7 @@ try {
     if (process.argv.includes('--accounts')) {
       await accountChecks(page, app, theme);
       assert.deepEqual(errors, []);
-      console.log(`PASS ${app}, ${theme}: accounts, cancellation, focus, Gemini models and narrow layout`);
+      console.log(`PASS ${app}, ${theme}: accounts, cancellation, focus, Antigravity models and narrow layout`);
       await page.close(); continue;
     }
     if (process.argv.includes('--motion')) {
@@ -1842,7 +1842,7 @@ try {
 
     // Setup problem and no-folder states.
     await send(page, { type: 'entries', entries: [] });
-    await send(page, { type: 'view', state: state({ agents: { gemini: { ready: true }, claude: { ready: true }, codex: { ready: false, problem: 'Could not find "codex". Install Codex and run "codex login", or set "jarvis.codexPath".' } } }, { agent: 'codex' }) });
+    await send(page, { type: 'view', state: state({ agents: { antigravity: { ready: true }, claude: { ready: true }, codex: { ready: false, problem: 'Could not find "codex". Install Codex and run "codex login", or set "jarvis.codexPath".' } } }, { agent: 'codex' }) });
     assert.equal(await page.isVisible('#setup'), true);
     assert.equal(await page.isDisabled('#send'), true);
     await page.screenshot({ path: `.tmp/ui/${app}-${theme}-6-setup.png` });

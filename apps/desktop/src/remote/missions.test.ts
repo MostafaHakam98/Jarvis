@@ -33,6 +33,15 @@ async function fixture(context: { after(action: () => Promise<void>): void }) {
     checks(value: typeof checks) { checks = value; }, revoke() { revoked = true; }, advance(ms: number) { now += ms; } };
 }
 
+test('saved Gemini missions migrate both their primary agent and step results', async context => {
+  const f = await fixture(context); await f.create();
+  f.reply(plan([{ title: 'Fix', instructions: 'Fix it.' }])); await f.missions.tick();
+  const mission = f.missions.find('fix-bug');
+  Object.assign(mission, { agent: 'gemini' }); Object.assign(mission.steps[0]!, { agent: 'gemini' });
+  const restored = new Missions(f.host).find('fix-bug');
+  assert.equal(restored.agent, 'antigravity'); assert.equal(restored.steps[0]!.agent, 'antigravity');
+});
+
 test('a mission plans read-only, waits for approval, then runs one verified step at a time and reports evidence', async context => {
   const f = await fixture(context); await f.create();
   f.reply(plan([{ title: 'Reproduce', instructions: 'Add a failing test.', verify: 'npm test -- page', dependsOn: [] }, { title: 'Fix', instructions: 'Fix the bound.', verify: 'npm test', dependsOn: [1] }], { finalVerify: 'npm run check', risks: ['Touches shared code'] }));

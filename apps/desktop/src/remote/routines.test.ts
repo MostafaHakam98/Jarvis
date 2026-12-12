@@ -38,6 +38,14 @@ async function fixture(context: { after(action: () => Promise<void>): void }, st
     blocked(value: boolean) { blocked = value; }, pairing(value: Pairing | undefined) { pairing = value; }, script(value: typeof script) { script = value; } };
 }
 
+test('saved Gemini routines remain listed and execute with Antigravity', async context => {
+  const f = await fixture(context); const task = await f.create();
+  Object.assign(task, { agent: 'gemini' });
+  assert.equal(f.engine.find('hourly').agent, 'antigravity');
+  f.script(async routine => { assert.equal(routine.agent, 'antigravity'); return 'Checked.'; });
+  await f.engine.tick(); assert.deepEqual(f.runs, ['hourly']);
+});
+
 test('routines persist schedules, run hourly, and skip accumulated intervals after sleep', async context => {
   const f = await fixture(context); const task = await f.create();
   await f.engine.tick(); assert.deepEqual(f.runs, ['hourly']); assert.match(f.reports[0]!.text, /Repository checked/);
@@ -107,7 +115,7 @@ test('pause, run once, resume, configure and remove work without overlapping exe
   await f.engine.change('hourly', 'pause'); await f.engine.tick(); assert.equal(f.runs.length, 0);
   await f.engine.change('hourly', 'run'); await f.engine.tick(); assert.equal(f.runs.length, 1); assert.equal(f.engine.find('hourly').enabled, false);
   assert.equal(f.engine.find('hourly').runs![0]!.trigger, 'manual');
-  await f.engine.configure('hourly', { agent: 'gemini', mode: 'plan' });
+  await f.engine.configure('hourly', { agent: 'antigravity', mode: 'plan' });
   await f.engine.change('hourly', 'resume'); await f.engine.tick(); assert.equal(f.runs.length, 1);
   f.advance(HOUR);
   let release!: () => void;

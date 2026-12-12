@@ -52,7 +52,7 @@ jobs:
         shell: powershell
         run: |
           try {
-            & ./apps/desktop/resources/windows/Install-Tools.ps1 -ComponentsCsv 'claude,codex,gemini'
+            & ./apps/desktop/resources/windows/Install-Tools.ps1 -ComponentsCsv 'claude,codex'
           } finally {
             New-Item -ItemType Directory -Path .tmp -Force | Out-Null
             $report = Join-Path $env:LOCALAPPDATA 'Jarvis\tools\setup-report.json'

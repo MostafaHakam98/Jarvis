@@ -6,9 +6,9 @@ This is a self-hosted worker, not a hosted subscription or VM provisioning syste
 
 ## Prepare the chosen host
 
-Use a Linux server with Node 22+, Git and enough storage/RAM for your project and any local speech models. Install and sign in to the provider CLIs you want on **that host**, under the service's user account. Claude Code, Codex and Gemini use their normal CLI authentication; Jarvis does not copy their credentials from the laptop. Existing provider setup instructions and the Windows optional-tool selections remain applicable to their platforms.
+Use a Linux server with Node 22+, Git and enough storage/RAM for your project and any local speech models. Install and sign in to the provider CLIs you want on **that host**, under the service's user account. Claude Code, Codex and Antigravity (`agy`) use their normal CLI authentication; Jarvis does not copy their credentials from the laptop. Existing provider setup instructions and the Windows optional-tool selections remain applicable to their platforms.
 
-Clone your real repository, preserve its agent instructions, and install/test its dependencies. Start with the phone permission ceiling set to **ask**. Telegram can change the selected provider with **/agent claude**, **/agent codex** or **/agent gemini**, and **/mode ask|auto|plan** stays within the configured ceiling.
+Clone your real repository, preserve its agent instructions, and install/test its dependencies. Start with the phone permission ceiling set to **ask**. Telegram can change the selected provider with **/agent claude**, **/agent codex** or **/agent antigravity**, and **/mode ask|auto|plan** stays within the configured ceiling.
 
 Use a separate Telegram bot for the server initially. If reusing the laptop's bot, stop its old poller first: machine-local ownership cannot coordinate two different machines. Pair the phone once on the server. Cross-machine session migration and automatic repository synchronization are not implemented.
 

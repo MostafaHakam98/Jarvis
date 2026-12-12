@@ -5,7 +5,6 @@ Var JarvisSelectedTools
 Var JarvisAgreements
 Var JarvisClaude
 Var JarvisCodex
-Var JarvisGemini
 Var JarvisNode
 Var JarvisGit
 Var JarvisPython
@@ -50,11 +49,10 @@ Function JarvisToolsPage
   Pop $0
   !insertmacro JarvisToolBox $JarvisClaude 0 30 48% "Claude Code (recommended)"
   !insertmacro JarvisToolBox $JarvisCodex 0 48 48% "Codex CLI (recommended)"
-  !insertmacro JarvisToolBox $JarvisGemini 0 66 48% "Gemini CLI"
   !insertmacro JarvisToolBox $JarvisGit 52% 30 48% "Git for Windows / Bash"
   !insertmacro JarvisToolBox $JarvisPython 52% 48 48% "Python 3.12 (local voice)"
   !insertmacro JarvisToolBox $JarvisCode 52% 66 48% "Visual Studio Code"
-  !insertmacro JarvisToolBox $JarvisNode 0 86 100% "Private Node.js 22 (automatic for Codex/Gemini)"
+  !insertmacro JarvisToolBox $JarvisNode 0 86 100% "Private Node.js 22 (automatic for Codex)"
   ${NSD_SetState} $JarvisClaude ${BST_CHECKED}
   ${NSD_SetState} $JarvisCodex ${BST_CHECKED}
   ${NSD_CreateCheckbox} 0 102u 100% 24u "I accept the selected WinGet packages' source and license agreements (Git, Python, VS Code)."
@@ -82,7 +80,6 @@ Function JarvisToolsLeave
   StrCpy $JarvisAgreements ""
   !insertmacro JarvisReadTool $JarvisClaude "claude"
   !insertmacro JarvisReadTool $JarvisCodex "codex"
-  !insertmacro JarvisReadTool $JarvisGemini "gemini"
   !insertmacro JarvisReadTool $JarvisNode "node"
   !insertmacro JarvisReadTool $JarvisGit "git"
   !insertmacro JarvisReadTool $JarvisPython "python"

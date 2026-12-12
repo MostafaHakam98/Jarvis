@@ -1,6 +1,6 @@
 import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { AGENT_IDS, type AgentId, type Answer, type Ask, type Mode, type Question } from '../../../vscode/src/agents/types.js';
-import type { RemoteRequest } from '../../../vscode/src/chat.js';
+import type { RemoteRequest, TurnContext } from '../../../vscode/src/chat.js';
 import { fileAttachment, MAX_IMAGE_BYTES, MAX_TEXT_BYTES } from '../../../vscode/src/attachments.js';
 import type { RemoteChat } from '../../../vscode/src/workspace.js';
 import type { Turn, TurnEvent } from '../turns.js';
@@ -10,6 +10,9 @@ import type { ChannelAdapter, Choice, Inbound, Outbound, Sender } from './types.
 
 /** What the bridge needs from `ChatWorkspace.remote`. */
 export interface RemoteWorkspace {
+  setContext?(reader: (name?: string) => Promise<TurnContext | undefined>): void;
+  /** Opens or focuses a foreground chat; never sends a request or changes its mode. */
+  compose?(title: string, text: string, context: string): string | undefined;
   queue?(paneId: string): { id: string; text: string; attachments: string[]; interrupted?: boolean; reviewKey?: string }[];
   recover?(paneId: string, action: 'resume' | 'remove' | 'retry', id: string | undefined, ceiling: 'ask' | 'auto'): Promise<void>;
   providers?(ids: AgentId[]): Promise<import('../../../vscode/src/away.js').AwayCheck[]>;
@@ -232,7 +235,7 @@ export class RemoteBridge {
       '/new: start a new conversation',
       '/stop: stop the current request',
       '/queue: review saved work; /queue resume, remove <id>, retry <id>',
-      '/agent [claude|codex|gemini]: inspect or change the phone chat agent',
+      '/agent [claude|codex|antigravity]: inspect or change the phone chat agent',
       '/mode [ask|auto|plan]: inspect or change its mode within the desktop ceiling',
       '/folders and /open <name>: approved repositories',
       '/away: readiness/dashboard summary; /away on, on-reviewed, off, summary',
@@ -338,7 +341,7 @@ export class RemoteBridge {
           return this.say(chat ? `${name === 'agent' ? 'Agent' : 'Mode'}: ${name === 'agent' ? chat.agent ?? 'not ready' : effectiveMode}.` : 'Send a message first, or specify an agent or mode to create the phone chat.');
         }
         if (!workspace || !this.folder) return this.say('Open a project folder on the desktop first.');
-        if (name === 'agent' && !AGENT_IDS.includes(args as AgentId)) return this.say('Use /agent claude, codex or gemini.');
+        if (name === 'agent' && !AGENT_IDS.includes(args as AgentId)) return this.say('Use /agent claude, codex or antigravity.');
         if (name === 'mode' && !['ask', 'auto', 'plan'].includes(args)) return this.say('Use /mode ask, auto or plan. Full access is never available from Telegram.');
         if (name === 'mode' && args === 'auto' && this.options.ceiling() !== 'auto') return this.say('Auto exceeds the desktop phone permission ceiling. Change that ceiling on the desktop first.');
         if (chat?.busy || chat?.queued) return this.say('Stop the request and clear queued work before changing its agent or mode.');

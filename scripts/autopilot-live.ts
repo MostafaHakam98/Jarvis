@@ -9,7 +9,7 @@ import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ClaudeAgent, type ClaudeSdk } from '../apps/vscode/src/agents/claude.js';
 import { CodexAgent } from '../apps/vscode/src/agents/codex.js';
-import { GeminiAgent } from '../apps/vscode/src/agents/gemini.js';
+import { AntigravityAgent } from '../apps/vscode/src/agents/antigravity.js';
 import type { AgentId } from '../apps/vscode/src/agents/types.js';
 import type { Platform, Secrets } from '../apps/vscode/src/platform.js';
 import { DesktopSettings } from '../apps/desktop/src/settings.js';
@@ -51,7 +51,7 @@ git('config', 'user.name', 'Jarvis Live'); git('config', 'user.email', 'live@jar
 
 const bundledSdk = () => import(pathToFileURL(resolve('apps/vscode/dist/claude-agent-sdk.mjs')).href) as Promise<ClaudeSdk>;
 // Fresh agents per session, like the hosts: closing a session's chat closes its agents.
-const agents = () => ({ gemini: new GeminiAgent(() => 'gemini', () => ''), claude: new ClaudeAgent(() => 'claude', () => '', bundledSdk), codex: new CodexAgent(() => 'codex', () => '') });
+const agents = () => ({ antigravity: new AntigravityAgent(() => 'agy', () => ''), claude: new ClaudeAgent(() => 'claude', () => '', bundledSdk), codex: new CodexAgent(() => 'codex', () => '') });
 const state = new JsonFile<DesktopState>(join(data, 'state.json'), { global: {}, folders: {} });
 const settings = new DesktopSettings(new JsonFile<Record<string, unknown>>(join(data, 'settings.json'), {}));
 await settings.update('remoteModeCeiling', 'auto');

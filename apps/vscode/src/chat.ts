@@ -26,6 +26,8 @@ export type Entry = (
 export interface Attachment { id: string; label: string; content: string; image?: ImageInput }
 export interface QueuedFile { id: string; label: string; preview?: string; detail?: string }
 export interface ConversationRef { id: string; title: string }
+/** Host-owned context refreshed at delivery, including for resumed sessions and queued requests. */
+export interface TurnContext { label: string; text: string }
 export interface ChatState {
   recoveryError?: string;
   queueSending?: string;
@@ -107,6 +109,8 @@ function withAttachment(list: Attachment[], attachment: Attachment): Attachment[
   return [...list.filter(item => !replaces(item)), attachment];
 }
 const title = (text: string) => text.replace(/\s+/g, ' ').trim().slice(0, 80) || 'New conversation';
+/** Native provider commands must retain their exact command text. */
+const nativeCommand = (text: string) => /^[/!$]/.test(text.trimStart());
 const reviewKey = (item: Queued) => createHash('sha256').update(JSON.stringify(item)).digest('hex');
 /** Modes from least to most permissive. `plan` only reads and proposes. */
 const PERMISSIVENESS: Record<Mode, number> = { plan: 0, ask: 1, auto: 2, full: 3 };
@@ -157,7 +161,15 @@ export class Chat {
     private readonly publish: (patch: ChatPatch) => void, private agent: AgentId = 'claude', private mode: Mode = 'ask',
     private readonly refiner?: Refiner, private readonly workspace = '', private readonly execution?: () => RunOptions,
     private readonly beforeTurn?: (text: string) => Promise<{ finish(): Promise<void>; notice?: string } | undefined>,
-    private readonly journal?: WorkJournal, private readonly remoteCeiling?: () => 'ask' | 'auto') {}
+    private readonly journal?: WorkJournal, private readonly remoteCeiling?: () => 'ask' | 'auto',
+    private readonly turnContext?: () => Promise<TurnContext | undefined>) {}
+
+  private async context(signal: AbortSignal): Promise<string | undefined> {
+    const context = await untilAborted(Promise.resolve(this.turnContext?.()), signal);
+    signal.throwIfAborted();
+    if (context) this.notice(context.label, 'info');
+    return context?.text;
+  }
 
   get state(): ChatState {
     return { earlierMessages: this.earlier.length, agent: this.agent, mode: this.mode, busy: this.busy, ...(this.recoveryBlocked ? { recoveryError: this.recoveryBlocked } : {}), ...(this.status ? { status: this.status } : {}), ...(this.enhancing ? { enhancing: true } : {}),
@@ -175,8 +187,9 @@ export class Chat {
   restoreWork(saved: WorkRecovery) {
     this.idle();
     if (!saved.queue.length && !saved.active) return;
+    const handoff = saved.archiveId === this.archiveId && saved.agent === this.agent && !saved.conversation ? this.handoff : undefined;
     this.archiveId = saved.archiveId; this.agent = saved.agent;
-    this.conversation = saved.conversation; this.handoff = saved.handoff;
+    this.conversation = saved.conversation; this.handoff = saved.handoff ?? handoff;
     this.queue = structuredClone([...(saved.active ? [{ ...saved.active, interrupted: true }] : []), ...saved.queue]) as Queued[];
     for (const item of this.queue) {
       if (item.interrupted) item.continuation = true;
@@ -452,8 +465,10 @@ export class Chat {
       // A crash between steering and acknowledgement must not silently resend this message.
       if (active) { item.interrupted = true; this.saveWork(); }
       const agent = this.agents[this.agent];
+      const canSteer = active && !active.abort.signal.aborted && clampMode(active.mode, item.modeCeiling) === active.mode;
+      const context = canSteer && this.turnContext && !nativeCommand(item.text) ? await this.context(active.abort.signal) : undefined;
       const result = active && !active.abort.signal.aborted && clampMode(active.mode, item.modeCeiling) === active.mode
-        ? await untilAborted(Promise.resolve(agent.steer?.({ ...item.options, text: [item.text, ...item.attachments.map(file => file.content)].filter(Boolean).join('\n\n'),
+        ? await untilAborted(Promise.resolve(agent.steer?.({ ...item.options, text: [context, item.text, ...item.attachments.map(file => file.content)].filter(Boolean).join('\n\n'),
           images: item.attachments.flatMap(file => file.image ? [file.image] : []), voice: item.voice, cwd: this.cwd, mode: active.mode })), active.abort.signal) ?? 'unavailable'
         : 'idle';
       if (this.disposed) return;
@@ -544,8 +559,9 @@ export class Chat {
       }
       sent = request;
       item.request = request; this.saveWork();
-      const continuationNote = continuation && !/^[/!$]/.test(request.trimStart()) ? 'Continue the in-progress task using the work already done, applying this user update:' : '';
-      const prompt = [this.handoff?.text, continuationNote, request, ...attachments.map(item => item.content)].filter(Boolean).join('\n\n');
+      const continuationNote = continuation && !nativeCommand(request) ? 'Continue the in-progress task using the work already done, applying this user update:' : '';
+      const context = this.turnContext && !nativeCommand(request) ? await this.context(abort.signal) : undefined;
+      const prompt = [this.handoff?.text, context, continuationNote, request, ...attachments.map(item => item.content)].filter(Boolean).join('\n\n');
       const images = attachments.flatMap(item => item.image ? [item.image] : []);
       try { checkpoint = await this.beforeTurn?.(text); if (checkpoint?.notice) this.notice(checkpoint.notice, 'info'); }
       catch (error) { item.request = request; if (!item.forced) this.queue.unshift(item); throw error; }

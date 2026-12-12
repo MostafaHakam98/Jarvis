@@ -7,7 +7,7 @@ import type { ActionItem, CardLabel, CatchupCard, CatchupSnapshot, Confidence, E
  * the same inputs always produce the same review, which is what makes "Why this first?" explainable.
  */
 export const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const PROVIDERS: Record<string, string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
+const PROVIDERS: Record<string, string> = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
 export const providerName = (id: string) => PROVIDERS[id] ?? id;
 const clip = (text: string, max = 180) => { const flat = text.replace(/\s+/g, ' ').trim(); return flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat; };
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;

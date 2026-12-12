@@ -35,15 +35,15 @@
   --claude-2: #f0a35e;
   --codex: #6e7bff;
   --codex-2: #22b8cf;
-  --gemini: #4285d4;
-  --gemini-2: #36a5a5;
+  --antigravity: #4285d4;
+  --antigravity-2: #36a5a5;
   --agent: var(--claude);
   --agent-2: var(--claude-2);
   --agent-gradient: linear-gradient(135deg, var(--agent), var(--agent-2));
   --enhance-gradient: linear-gradient(90deg, var(--violet), var(--pink), var(--agent-2));
 }
 body[data-tint="codex"] { --agent: var(--codex); --agent-2: var(--codex-2); }
-body[data-tint="gemini"] { --agent: var(--gemini); --agent-2: var(--gemini-2); }
+body[data-tint="antigravity"] { --agent: var(--antigravity); --agent-2: var(--antigravity-2); }
 .tone-blue { --tone: var(--blue); }
 .tone-cyan { --tone: var(--cyan); }
 .tone-teal { --tone: var(--teal); }
@@ -146,7 +146,7 @@ body[data-platform="win32"] .titleBar { padding-right: calc(100vw - env(titlebar
 .agents button:hover:not(.active):not(:disabled) { color: var(--fg); }
 .agentDot { width: 7px; height: 7px; border-radius: 50%; background: var(--claude); }
 [data-agent="codex"] > .agentDot { background: var(--codex); }
-[data-agent="gemini"] > .agentDot { background: var(--gemini); }
+[data-agent="antigravity"] > .agentDot { background: var(--antigravity); }
 .agents button.active { color: var(--fg); background: color-mix(in srgb, var(--agent) 14%, var(--surface)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--agent) 30%, transparent), 0 1px 3px #0001; }
 .agents button.active .agentDot { background: var(--agent); }
 .conversation { display: flex; align-items: center; gap: 4px; min-width: 0; flex: 1; padding: 4px 8px; border-radius: 6px; text-align: left; font-weight: 500; }
@@ -813,7 +813,7 @@ textarea { padding: 14px 16px 6px; min-height: 58px; }
 .accountMark { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 12px; color: var(--agent); background: color-mix(in srgb, var(--agent) 10%, var(--bg)); border: 1px solid color-mix(in srgb, var(--agent) 24%, var(--edge)); }
 .accountRow[data-provider="claude"] { --agent: var(--claude); }
 .accountRow[data-provider="codex"] { --agent: var(--codex); }
-.accountRow[data-provider="gemini"] { --agent: var(--gemini); }
+.accountRow[data-provider="antigravity"] { --agent: var(--antigravity); }
 .accountInfo { min-width: 0; }
 .accountInfo strong { font-weight: 600; }
 .accountStatus { margin: 3px 0 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }

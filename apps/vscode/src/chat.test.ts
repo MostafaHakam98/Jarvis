@@ -1,7 +1,7 @@
 import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ActionFailure } from '@jarvis/audio/errors';
-import { Chat, clampMode, type ChatPatch, type ConversationRef, type Entry } from './chat.js';
+import { Chat, clampMode, type ChatPatch, type ConversationRef, type Entry, type TurnContext } from './chat.js';
 import { UsageLimitReached, type Agent, type AgentId, type SteerResult, type TurnHooks, type TurnInput } from './agents/types.js';
 import type { RefineInput, RefineMode, Refiner } from './refine.js';
 
@@ -26,14 +26,72 @@ class FakeRefiner implements Refiner {
   constructor(public mode: RefineMode) {}
   async refine(input: RefineInput, signal: AbortSignal) { this.inputs.push(input); return { text: await this.reply(input, signal), by: 'Claude · sonnet' }; }
 }
-function fixture(refiner?: Refiner) {
-  const agents = { claude: new FakeAgent('claude'), gemini: new FakeAgent('gemini'), codex: new FakeAgent('codex') };
+function fixture(refiner?: Refiner, turnContext?: () => Promise<TurnContext | undefined>) {
+  const agents = { claude: new FakeAgent('claude'), antigravity: new FakeAgent('antigravity'), codex: new FakeAgent('codex') };
   const remembered = new Map<AgentId, ConversationRef | undefined>();
   const patches: ChatPatch[] = [];
-  const chat = new Chat(agents, '/work', { conversation: agent => remembered.get(agent), remember: (agent, value) => remembered.set(agent, value) }, patch => patches.push(patch), 'claude', 'ask', refiner, 'shop');
+  const chat = new Chat(agents, '/work', { conversation: agent => remembered.get(agent), remember: (agent, value) => remembered.set(agent, value) }, patch => patches.push(patch), 'claude', 'ask', refiner, 'shop', undefined, undefined, undefined, undefined, turnContext);
   return { chat, agents, remembered, patches };
 }
 const kinds = (entries: Entry[]) => entries.map(entry => entry.kind);
+
+test('live host context refreshes on resumed and switched-provider turns without changing user text or mode', async () => {
+  let context: TurnContext | undefined = { label: 'Autopilot context: forms (running).', text: 'Forms: implementing validation.' };
+  const f = fixture(undefined, async () => context);
+  await f.chat.send('What is ready?');
+  assert.equal(f.agents.claude.runs[0]!.text, 'Forms: implementing validation.\n\nWhat is ready?');
+  context = { label: 'Autopilot context: forms (running).', text: 'Forms: validation verified.' };
+  await f.chat.send('Run the forms locally');
+  assert.equal(f.agents.claude.runs[1]!.text, 'Forms: validation verified.\n\nRun the forms locally');
+  assert.equal(f.agents.claude.runs[1]!.conversationId, 'S1');
+  assert.equal(f.agents.claude.runs[1]!.mode, 'ask');
+  assert.deepEqual(f.chat.transcript.filter(entry => entry.kind === 'user').map(entry => entry.text), ['What is ready?', 'Run the forms locally']);
+  await f.chat.setAgent('codex');
+  await f.chat.send('Give me the preview URL');
+  assert.match(f.agents.codex.runs[0]!.text, /Forms: validation verified\.\n\nGive me the preview URL/);
+  context = undefined;
+  await f.chat.send('Continue');
+  assert.equal(f.agents.codex.runs[1]!.text, 'Continue');
+  f.chat.dispose();
+});
+
+test('queued turns and live steering read context when delivered, not when enqueued', async () => {
+  let version = 1;
+  const f = fixture(undefined, async () => ({ label: `Context ${version}`, text: `Snapshot ${version}` }));
+  let finish!: () => void;
+  const started = new Promise<void>(resolve => {
+    f.agents.claude.script = async () => { resolve(); await new Promise<void>(resolve => { finish = resolve; }); };
+  });
+  const first = f.chat.send('Status'); await started;
+  await f.chat.send('Open preview');
+  version = 2;
+  const steered: TurnInput[] = [];
+  f.agents.claude.steer = async input => { steered.push(input); return 'sent'; };
+  await f.chat.forceQueued(f.chat.state.queue![0]!.id);
+  assert.equal(steered[0]!.text, 'Snapshot 2\n\nOpen preview');
+  await f.chat.send('Check the URL');
+  version = 3;
+  f.agents.claude.script = async () => {};
+  finish(); await first;
+  assert.equal(f.agents.claude.runs[1]!.text, 'Snapshot 3\n\nCheck the URL');
+  assert.equal(f.chat.state.queue!.length, 0);
+  f.chat.dispose();
+});
+
+test('unavailable linked context holds the request without running an unbriefed agent', async () => {
+  let fail = true;
+  const f = fixture(undefined, async () => {
+    if (fail) throw new Error('The linked Autopilot is unavailable.');
+    return { label: 'Context restored', text: 'Current snapshot' };
+  });
+  await f.chat.send('Start its preview');
+  assert.equal(f.agents.claude.runs.length, 0);
+  assert.equal(f.chat.state.queuePaused, true);
+  assert.equal(f.chat.state.queue!.length, 1);
+  fail = false; await f.chat.resumeQueue();
+  assert.equal(f.agents.claude.runs[0]!.text, 'Current snapshot\n\nStart its preview');
+  f.chat.dispose();
+});
 
 test('a first turn starts a conversation, remembers it, and the next turn resumes it', async () => {
   const { chat, agents, remembered } = fixture();
@@ -122,11 +180,11 @@ test('switching agents for a handoff does not resurrect cache counts from anothe
 
 test('cache usage reaches chat state in all permission, enhancement and typed/voice modes', { timeout: 10_000 }, async () => {
   for (const mode of ['ask', 'auto', 'full', 'plan'] as const) for (const refine of ['off', 'auto', 'review'] as const) {
-    for (const voice of [false, true]) for (const agent of ['claude', 'codex', 'gemini'] as const) {
+    for (const voice of [false, true]) for (const agent of ['claude', 'codex', 'antigravity'] as const) {
       const { chat, agents } = fixture({ mode: refine, async refine() { return { text: 'Enhanced request', by: 'Fixture' }; } });
       await chat.setAgent(agent); chat.setMode(mode);
       const cache = { inputTokens: 1000, readTokens: 700 };
-      agents[agent].script = async hooks => hooks.emit({ type: 'usage', usage: { inputTokens: 1000, ...(agent === 'gemini' ? {} : { cache }) } });
+      agents[agent].script = async hooks => hooks.emit({ type: 'usage', usage: { inputTokens: 1000, ...(agent === 'antigravity' ? {} : { cache }) } });
       const sending = chat.send('Check the cache usage for this request', voice);
       if (refine === 'review') {
         for (let tries = 0; tries < 20 && !chat.transcript.some(entry => entry.kind === 'ask' && entry.state === 'pending'); tries++)
@@ -138,7 +196,7 @@ test('cache usage reaches chat state in all permission, enhancement and typed/vo
       await sending;
       assert.equal(agents[agent].runs[0]?.mode, mode);
       assert.equal(!!agents[agent].runs[0]?.voice, voice);
-      assert.deepEqual(chat.state.usage?.cache, agent === 'gemini' ? undefined : cache, `${agent}, ${mode}, ${refine}, ${voice ? 'voice' : 'typed'}`);
+      assert.deepEqual(chat.state.usage?.cache, agent === 'antigravity' ? undefined : cache, `${agent}, ${mode}, ${refine}, ${voice ? 'voice' : 'typed'}`);
       chat.dispose();
     }
   }
@@ -766,7 +824,7 @@ test('all mixed attachment labels survive history save, restore, export and impo
 });
 
 test('queued turns snapshot model, provider, effort, delegation and selected native skill independently of later choices', async () => {
-  const agents = { claude: new FakeAgent('claude'), gemini: new FakeAgent('gemini'), codex: new FakeAgent('codex') };
+  const agents = { claude: new FakeAgent('claude'), antigravity: new FakeAgent('antigravity'), codex: new FakeAgent('codex') };
   let choice = { model: 'first', provider: '', effort: 'low' as const, subagents: 'auto' as 'auto' | 'off' };
   const chat = new Chat(agents, '/fixture', { conversation: () => undefined, remember: () => {} }, () => {}, 'codex', 'ask', undefined, '', () => choice);
   let finish!: () => void;
@@ -956,7 +1014,7 @@ test('a run ending before steer acceptance falls back once, without duplicating 
 });
 
 test('Claude continuation keeps a forced slash command at the beginning of the prompt', async () => {
-  const { chat, agents } = fixture(); const end = deferred<void>();
+  const { chat, agents } = fixture(undefined, async () => ({ label: 'Autopilot context', text: 'Current forms work' })); const end = deferred<void>();
   agents.claude.script = async hooks => { hooks.emit({ type: 'session', id: 'S1' }); if (agents.claude.runs.length === 1) await end.promise; };
   agents.claude.steer = async () => { end.resolve(); return 'resume'; };
   const first = chat.send('initial'); await new Promise(resolve => setImmediate(resolve));
@@ -1093,7 +1151,7 @@ test('worker content cannot overwrite main replies or contaminate handoff contex
 });
 
 test('checkpoints bracket actual queued turns, and Stop retains the lease until provider cleanup settles', async () => {
-  const agents = { claude: new FakeAgent('claude'), codex: new FakeAgent('codex'), gemini: new FakeAgent('gemini') };
+  const agents = { claude: new FakeAgent('claude'), codex: new FakeAgent('codex'), antigravity: new FakeAgent('antigravity') };
   let complete!: () => void; let entered!: () => void;
   const started = new Promise<void>(resolve => { entered = resolve; });
   const work = new Promise<void>(resolve => { complete = resolve; });
@@ -1113,7 +1171,7 @@ test('checkpoints bracket actual queued turns, and Stop retains the lease until 
 });
 
 test('checkpoint capture failure prevents execution and preserves the queued request with its attachments', async () => {
-  const agents = { claude: new FakeAgent('claude'), codex: new FakeAgent('codex'), gemini: new FakeAgent('gemini') };
+  const agents = { claude: new FakeAgent('claude'), codex: new FakeAgent('codex'), antigravity: new FakeAgent('antigravity') };
   const chat = new Chat(agents, '/work', { conversation: () => undefined, remember() {} }, () => {}, 'claude', 'ask', undefined, 'repo', undefined,
     async () => { throw new Error('Checkpoint storage unavailable'); });
   chat.attach({ id: 'img', label: 'notes.txt', content: 'original attachment' });

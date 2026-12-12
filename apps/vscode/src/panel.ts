@@ -13,8 +13,8 @@ import { ActionFailure } from '@jarvis/audio/errors';
 import { Chat, type ChatMemory, type ConversationRef, type RemoteRequest } from './chat.js';
 import { ClaudeAgent } from './agents/claude.js';
 import { CodexAgent } from './agents/codex.js';
-import { GeminiAgent } from './agents/gemini.js';
-import { AGENT_IDS } from './agents/types.js';
+import { AntigravityAgent } from './agents/antigravity.js';
+import { AGENT_IDS, currentAgent } from './agents/types.js';
 import type { Agent, AgentId, Mode } from './agents/types.js';
 import { ClientMessageSchema, type ClientMessage, type HostMessage, type ViewState } from './protocol.js';
 import { Voice } from './voice.js';
@@ -41,7 +41,7 @@ export class JarvisPanel {
   private readonly chat: Chat | undefined;
   private readonly voice: Voice;
   private readonly agents: Record<AgentId, Agent>;
-  private readonly health: ViewState['agents'] = { claude: { ready: false }, codex: { ready: false }, gemini: { ready: false } };
+  private readonly health: ViewState['agents'] = { claude: { ready: false }, codex: { ready: false }, antigravity: { ready: false } };
   private readonly disposables: Disposable[] = [];
   private readonly folder: Platform['folder'];
   private readonly cwd: string;
@@ -49,7 +49,7 @@ export class JarvisPanel {
   private hostAudio = false;
   private readonly refiner: AgentRefiner;
   private readonly history: HistoryStore;
-  private catalogs: Record<AgentId, AgentCatalog> = { claude: emptyCatalog(), codex: emptyCatalog(), gemini: emptyCatalog() };
+  private catalogs: Record<AgentId, AgentCatalog> = { claude: emptyCatalog(), codex: emptyCatalog(), antigravity: emptyCatalog() };
   private catalogLoading = false;
   private catalogWork: Promise<void> | undefined;
   private authentication: AbortController | undefined;
@@ -85,7 +85,7 @@ export class JarvisPanel {
     this.history = new HistoryStore(join(platform.storage, 'chats'), this.cwd, text => this.post({ type: 'toast', text }));
     this.agents = agents ?? {
       claude: new ClaudeAgent(() => config.get('claudePath', '') || 'claude', () => config.get('claudeModel', '')),
-      gemini: new GeminiAgent(() => config.get('geminiPath', '') || 'gemini', () => config.get('geminiModel', '')),
+      antigravity: new AntigravityAgent(() => config.get('antigravityPath', '') || 'agy', () => config.get('antigravityModel', '')),
       codex: new CodexAgent(() => config.get('codexPath', '') || 'codex', () => config.get('codexModel', ''), undefined, this.cwd || undefined),
     };
     this.refiner = new AgentRefiner(this.agents, (): RefineSettings => ({
@@ -98,7 +98,7 @@ export class JarvisPanel {
     const journal = this.folder && platform.workRecovery !== false ? new RecoveryStore(platform.workStorage ?? platform.storage, this.cwd, platform.workRecovery ?? 'main') : undefined;
     if (this.folder) {
       this.chat = new Chat(this.agents, this.cwd, memory, patch => { this.post(patch); this.observed(patch); this.saveHistory(); if (patch.type === 'state') this.update(); },
-        platform.workspaceState.get<AgentId>('saycraft.agent', 'claude'), platform.globalState.get<Mode>('saycraft.mode', 'ask'), this.refiner, this.folder.name, () => this.execution(this.chat?.state.agent ?? 'claude'),
+        currentAgent(platform.workspaceState.get<AgentId>('saycraft.agent', 'claude')), platform.globalState.get<Mode>('saycraft.mode', 'ask'), this.refiner, this.folder.name, () => this.execution(this.chat?.state.agent ?? 'claude'),
         async text => {
           if (!config.get('checkpointsEnabled', true)) return undefined;
           const run = await this.checkpoints?.begin(text); if (!run) return undefined;
@@ -106,7 +106,7 @@ export class JarvisPanel {
             await run.finish(); await platform.workspaceState.update('jarvis.lastCheckpoint', run.id);
             this.post({ type: 'checkpointReady', id: run.id });
           } };
-        }, journal, () => config.get<string>('remoteModeCeiling', 'ask') === 'auto' ? 'auto' : 'ask');
+        }, journal, () => config.get<string>('remoteModeCeiling', 'ask') === 'auto' ? 'auto' : 'ask', platform.turnContext);
     }
     this.voice = new Voice(platform.secrets, config, new LocalSpeech(platform.storage, resource('speech-worker.py'), () => config.get('localSpeechModel', 'small')), {
       changed: () => this.update(),
@@ -122,7 +122,7 @@ export class JarvisPanel {
       platform.onMessage(raw => void this.receive(raw)),
       platform.onHidden(() => { this.voice.cancel(); this.speaker.stop(); }),
       config.onDidChange(affects => {
-        if (['claudePath', 'codexPath', 'geminiPath'].some(affects)) { void this.checkAgents(); void this.refreshCatalog(); }
+        if (['claudePath', 'codexPath', 'antigravityPath'].some(affects)) { void this.checkAgents(); void this.refreshCatalog(); }
         else this.update();
       }),
       platform.secrets.onDidChange(() => void this.voice.refreshKey()),
@@ -242,7 +242,7 @@ export class JarvisPanel {
       case 'refine': await this.platform.settings.update('refinePrompts', message.mode); return this.update();
       case 'refreshCatalog': return this.refreshCatalog();
       case 'subagents': {
-        if (chat?.state.agent === 'gemini') throw new ActionFailure('Gemini ACP does not expose subagent controls in Jarvis.');
+        if (chat?.state.agent === 'antigravity') throw new ActionFailure('Antigravity ACP does not expose subagent controls in Jarvis.');
         await this.platform.workspaceState.update('saycraft.subagents', message.mode);
         this.update(); return;
       }
@@ -257,7 +257,7 @@ export class JarvisPanel {
       }
       case 'enhancerOptions': {
         const agent = message.agent === 'same' ? chat?.state.agent ?? 'claude' : message.agent;
-        if (agent === 'gemini') throw new ActionFailure('Choose Claude or Codex for prompt enhancement. Gemini ACP does not provide a tool-free enhancement request.');
+        if (agent === 'antigravity') throw new ActionFailure('Choose Claude or Codex for prompt enhancement. Antigravity ACP does not provide a tool-free enhancement request.');
         checkOptions(this.catalogs[agent], message.provider, message.model, '');
         if (agent === 'claude' && message.provider) throw new ActionFailure('Claude uses its existing configured provider.');
         await this.platform.settings.update('refineWith', message.agent);
@@ -483,7 +483,7 @@ export class JarvisPanel {
     const config = this.platform.settings;
     const effort = config.get<string>(`${agent}Effort`, '');
     return { model: config.get(`${agent}Model`, ''), provider: agent === 'codex' ? config.get('codexProvider', '') : '', ...(effort ? { effort: effort as Effort } : {}),
-      ...(agent !== 'gemini' ? { subagents: this.platform.workspaceState.get<import('./agents/types.js').SubagentMode>('saycraft.subagents', 'auto') } : {}) };
+      ...(agent !== 'antigravity' ? { subagents: this.platform.workspaceState.get<import('./agents/types.js').SubagentMode>('saycraft.subagents', 'auto') } : {}) };
   }
   private refreshCatalog(): Promise<void> {
     if (!this.folder) return Promise.resolve();
@@ -503,7 +503,7 @@ export class JarvisPanel {
   private state(): ViewState {
     const chat = this.chat?.state ?? { agent: 'claude' as const, mode: 'ask' as const, busy: false, attachments: [] };
     return {
-      ...(this.folder ? { workspace: this.folder.name } : {}), composer: { catalogs: this.catalogs, loading: this.catalogLoading, execution: { claude: this.execution('claude'), codex: this.execution('codex'), gemini: this.execution('gemini') },
+      ...(this.folder ? { workspace: this.folder.name } : {}), composer: { catalogs: this.catalogs, loading: this.catalogLoading, execution: { claude: this.execution('claude'), codex: this.execution('codex'), antigravity: this.execution('antigravity') },
         enhance: { agent: this.platform.settings.get<AgentId | 'same'>('refineWith', 'claude'), model: this.platform.settings.get('refineModel', ''), provider: this.platform.settings.get('refineProvider', '') } }, chat, agents: this.health, autoSend: this.autoSend,
       refine: { mode: this.refiner.mode, by: this.refiner.label(chat.agent) },
       voice: { phase: this.voice.phase, ...(this.voice.startedAt ? { startedAt: this.voice.startedAt } : {}), hasKey: this.voice.hasKey, stopsOnSilence: this.voice.stopsOnSilence, language: this.voice.language, hostAudio: this.hostAudio },

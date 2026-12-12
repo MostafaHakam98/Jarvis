@@ -2,7 +2,7 @@
   "name": "jarvis-desktop",
   "productName": "Jarvis",
   "version": "0.14.0",
-  "description": "Talk to Claude Code, Codex or Gemini from a desktop window: speak or type, watch the work, approve changes.",
+  "description": "Talk to Claude Code, Codex or Antigravity from a desktop window: speak or type, watch the work, approve changes.",
   "private": true,
   "type": "module",
   "license": "UNLICENSED",
@@ -41,11 +41,11 @@
       "icon": "resources/icon.png",
       "category": "Development",
       "executableName": "jarvis",
-      "synopsis": "Talk to Claude Code, Codex or Gemini",
+      "synopsis": "Talk to Claude Code, Codex or Antigravity",
       "desktop": {
         "entry": {
           "Name": "Jarvis",
-          "Comment": "Talk to Claude Code, Codex or Gemini",
+          "Comment": "Talk to Claude Code, Codex or Antigravity",
           "Keywords": "claude;codex;ai;voice;coding;"
         }
       }

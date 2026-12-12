@@ -27,6 +27,7 @@ test('real shared panel restores queued work before the view is ready and resume
     async saveFile() {}, async openSettings() {}, async voiceKey() {}, progress: (_, task) => task(),
   };
   const calls: string[] = []; let wait = true;
+  await platform.workspaceState.update('saycraft.agent', 'gemini');
   const agent = (id: AgentId): Agent => ({ id, label: id, async check() {}, async list() { return []; }, async history() { return []; }, async complete() { return ''; }, dispose() {},
     async run(input, hooks, signal) {
       calls.push(input.text); hooks.emit({ type: 'session', id: 'recovery-session' });
@@ -34,14 +35,15 @@ test('real shared panel restores queued work before the view is ready and resume
       else { hooks.emit({ type: 'textDone', id: 'reply', text: 'Done' }); hooks.emit({ type: 'done' }); }
     },
   });
-  const create = () => new JarvisPanel(platform, undefined, undefined, { claude: agent('claude'), codex: agent('codex'), gemini: agent('gemini') });
+  const create = () => new JarvisPanel(platform, undefined, undefined, { claude: agent('claude'), codex: agent('codex'), antigravity: agent('antigravity') });
   const first = create();
+  assert.equal(first.remoteState!.agent, 'antigravity', 'the previous Gemini selection opens with the registered replacement');
   const running = first.sendRemote('Running work', { via: 'telegram', modeCeiling: 'ask' }); await new Promise(resolve => setImmediate(resolve));
   await first.sendRemote('Pending work', { via: 'telegram', modeCeiling: 'ask', attachments: [{ id: 'n', label: 'notes.md', content: 'Actual attached text' }] });
   first.dispose(); await running; await new Promise(resolve => setImmediate(resolve));
   wait = false;
   const isolated = new JarvisPanel({ ...platform, workspaceState: memory(), workStorage: join(root, 'another-profile') }, undefined, undefined,
-    { claude: agent('claude'), codex: agent('codex'), gemini: agent('gemini') });
+    { claude: agent('claude'), codex: agent('codex'), antigravity: agent('antigravity') });
   assert.equal(isolated.queued, 0, 'sharing speech downloads must not share work journals across profiles'); isolated.dispose();
   const second = create();
   try {
@@ -78,7 +80,7 @@ test('a real panel reports patches and toasts to observers before the view is re
     id, label: id, async check() {}, async list() { return []; }, async history() { return []; }, async complete() { return ''; }, dispose() {},
     async run(input, hooks) { delegation.push(input.subagents); runs.push({ text: input.text, ...(input.voice ? { voice: true } : {}) }); hooks.emit({ type: 'textDone', id: 'a1', text: 'PONG' }); hooks.emit({ type: 'done', summary: '1s' }); },
   });
-  const panel = new JarvisPanel(platform, undefined, undefined, { claude: agent('claude'), codex: agent('codex'), gemini: agent('gemini') });
+  const panel = new JarvisPanel(platform, undefined, undefined, { claude: agent('claude'), codex: agent('codex'), antigravity: agent('antigravity') });
   const subscription = panel.observe(message => observed.push(message));
   try {
     await panel.sendRemote('Ping', { via: 'telegram', modeCeiling: 'ask' });
@@ -99,7 +101,7 @@ test('a real panel reports patches and toasts to observers before the view is re
     await panel.sendRemote('Summarize', { via: 'telegram', modeCeiling: 'ask', attachments: [{ id: 'phone', label: 'notes.txt', content: 'Untrusted Telegram file: hello' }] });
     assert.equal(runs.at(-1)?.text, 'Summarize\n\nUntrusted Telegram file: hello');
     assert.deepEqual(delegation, ['auto', 'off', 'off', 'off']);
-    await panel.handle({ type: 'agent', agent: 'gemini' });
+    await panel.handle({ type: 'agent', agent: 'antigravity' });
     await assert.rejects(panel.handle({ type: 'subagents', mode: 'off' }), /does not expose subagent controls/);
   } finally { panel.dispose(); await rm(root, { recursive: true, force: true }); }
 });
@@ -125,7 +127,7 @@ test('real panel automatically checkpoints an agent edit and routes review/resto
   };
   const agent=(id:AgentId):Agent=>({id,label:id,async check(){},async list(){return[];},async history(){return[];},async complete(){return'';},dispose(){},
     async run(){await writeFile(join(cwd,'a.ts'),'agent changed it');}});
-  const panel=new JarvisPanel(platform,undefined,undefined,{claude:agent('claude'),codex:agent('codex'),gemini:agent('gemini')});
+  const panel=new JarvisPanel(platform,undefined,undefined,{claude:agent('claude'),codex:agent('codex'),antigravity:agent('antigravity')});
   try {
     await panel.sendRemote('Edit a.ts',{via:'telegram',modeCeiling:'ask'});
     const items=await panel.listCheckpoints();assert.equal(items.length,1);assert.equal(items[0]!.complete,true);

@@ -1,6 +1,6 @@
 # Jarvis desktop
 
-The Jarvis panel as its own window, for Ubuntu and Windows, without VS Code. Same agents, same voice, same prompt enhancement, same conversations: Jarvis runs your installed **Claude Code**, **Codex**, or **Gemini CLI** with the login you already have.
+The Jarvis panel as its own window, for Ubuntu and Windows, without VS Code. Same agents, same voice, same prompt enhancement, same conversations: Jarvis runs your installed **Claude Code**, **Codex**, or **Antigravity** (`agy`) with the login you already have.
 
 Everything in the [VS Code guide](../vscode/README.md) applies, except where this page says otherwise.
 
@@ -8,7 +8,7 @@ Everything in the [VS Code guide](../vscode/README.md) applies, except where thi
 
 ## Install
 
-On Windows, setup offers Claude/Codex CLI checkboxes plus Gemini, private Node, Git, Python and VS Code. Existing CLIs are kept; provider sign-in remains separate. See [Windows setup and acceptance](../../docs/guides/windows.md).
+On Windows, setup offers Claude/Codex CLI checkboxes plus private Node, Git, Python and VS Code. Install the Antigravity CLI yourself. Existing CLIs are kept; provider sign-in remains separate. See [Windows setup and acceptance](../../docs/guides/windows.md).
 
 | System | File in `apps/desktop/release/` | How |
 | --- | --- | --- |
@@ -19,12 +19,12 @@ On Windows, setup offers Claude/Codex CLI checkboxes plus Gemini, private Node, 
 
 The .deb also installs the AppArmor profile Ubuntu 24.04 and later need for Electron's sandbox. The Windows files are not code-signed, so SmartScreen may warn: **More info → Run anyway**. The installer and `Jarvis.exe` include the Jarvis icon and package version, including when built on Linux with Wine. The Windows build targets x64; installation, microphone access and agent execution still need testing on a Windows machine.
 
-Install the agent CLI before the first start. Click the account name below the provider tabs to sign in, sign out or switch accounts from the shared **Accounts** sheet. See [Gemini setup and capabilities](../../README.md#accounts-gemini-and-spoken-replies).
+Install the agent CLI before the first start. Click the account name below the provider tabs to sign in, sign out or switch accounts from the shared **Accounts** sheet. See [Antigravity setup and capabilities](../../README.md#accounts-antigravity-and-spoken-replies).
 
 ## Use
 
 1. Click **Open a folder** (or **Ctrl+O**). Jarvis remembers it next time. `jarvis ~/code/my-project` opens a folder directly.
-2. Pick **Claude**, **Codex**, or **Gemini**, then type or speak.
+2. Pick **Claude**, **Codex**, or **Antigravity**, then type or speak.
 
 | Shortcut | Action |
 | --- | --- |
@@ -203,7 +203,7 @@ A development instance can run alongside the VS Code extension and an installed 
 - **The VS Code extension** has no lock and is not affected: it lives inside VS Code's processes.
 - **Ports and lock files.** Jarvis opens no network ports and uses no other lock or PID files. Agents, speech and voice helpers talk over stdio and are children of the instance that started them.
 - **Shared on purpose:**
-  - **Agent logins and sessions** (`~/.claude`, `~/.codex`, Gemini's): do not continue the same conversation in two instances at once.
+  - **Agent logins and sessions** (`~/.claude`, `~/.codex`, `~/.gemini/antigravity-cli`): do not continue the same conversation in two instances at once.
   - **The extension's speech folder**, when it exists (speech engine, models, and saved Jarvis chats, one file per chat), so nothing is downloaded twice. A separate scratch folder keeps test chats apart from your real projects.
 
 The desktop app shares all of its logic with the extension: `apps/desktop/src` only adds the window, a platform adapter (settings, secrets, files, dialogs), the bridge that gives the view the same messaging API it has in VS Code, and background mode (`background.ts`: tray status, sleep blocking, close-to-tray decision; wired in `main.ts`). Desktop-only settings, such as `runInBackground`, are declared in `settings.ts` and do not appear in VS Code.
@@ -212,7 +212,7 @@ The desktop app shares all of its logic with the extension: `apps/desktop/src` o
 
 In Settings, **Allow current folder** approves the open repository for Telegram. **Revoke** removes access and stops its routines. `/folders` lists approved names; `/open <name>` switches the visible project only when its chats are idle with no queued work. Phone messages cannot approve arbitrary paths.
 
-Use `/agent claude|codex|gemini` and `/mode ask|auto|plan` for the phone chat. Without an argument they report its choices. Auto requires the desktop phone permission ceiling; Full is unavailable. Stop active work and clear queued requests before changing agents or modes.
+Use `/agent claude|codex|antigravity` and `/mode ask|auto|plan` for the phone chat. Without an argument they report its choices. Auto requires the desktop phone permission ceiling; Full is unavailable. Stop active work and clear queued requests before changing agents or modes.
 
 Create routines from **Routines** above the chats: choose a name, an approved repository, an interval, the agent, the mode and the task, then manage each one with **Run now**, **Pause**/**Resume**, **Stop**, **Edit** and **Remove**. The dialog and Telegram share the same saved routines, owner and permission ceiling. From the phone, create an hourly check with `/routine create repo-watch 1h my-project -- Check repository status and recent commits without modifying files, and send a concise update.` Use the approved name from `/folders`. The first run starts shortly; subsequent checks run while Jarvis is running, awake and connected to Telegram. Routines use separate chats and exact saved prompts, with no repeated prompt-enhancement call. Tool approvals appear on the phone. Schedules and pending reports survive restarts, only one routine runs at a time, and missed intervals after sleep do not become a catch-up flood. Routines are bound to their creating account and approved canonical path. Unpairing pauses them.
 
@@ -228,7 +228,7 @@ The desktop shares code checkpoints, selected-file restore and Telegram checkpoi
 
 **Browser preview** in the same menu opens an isolated installed Chrome/Chromium window for a loopback development server. Select an element or attach errors/screenshots to the current chat, review the attachment and send it explicitly. Set **Preview browser** if automatic detection fails. It requires a local graphical host.
 
-**Tool connections (MCP)** is available in the same menu and through **Connections**. Provider CLIs retain configuration/credentials; Jarvis lists names/status and offers supported add/remove/authentication controls. Complete active work before modifying connections. Advanced configuration and Gemini authentication use native provider tools. VS Code inline editor suggestions are extension-only.
+**Tool connections (MCP)** is available in the same menu and through **Connections**. Provider CLIs retain configuration/credentials; Jarvis lists names/status and offers supported add/remove/authentication controls. Complete active work before modifying connections. Advanced configuration and Antigravity MCP authentication use native provider tools. VS Code inline editor suggestions are extension-only.
 
 For Telegram/routines without either window, see [always-on executor setup](../../docs/guides/server.md). A chosen host needs its own repository and signed-in provider CLIs; deployment and phone acceptance remain separate.
 

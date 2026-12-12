@@ -12,6 +12,30 @@ const initial = (): WorkRecovery => ({ archiveId: '12345678-1234-4234-8234-12345
   conversation: { id: 'session', title: 'Recovery fixture' }, queue: [] });
 const request = (id: string, text = 'Check the files') => ({ id, text, attachments: [], voice: false, mode: 'ask' as const, options: {} });
 const memory: ChatMemory = { conversation: () => undefined, remember() {} };
+
+test('legacy Gemini work stays recoverable without carrying its session ID into Antigravity', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'jarvis-recovery-migration-')); t.after(() => rm(root, { recursive: true, force: true }));
+  const store = new RecoveryStore(root, '/repo', 'main'); store.load();
+  store.save({ ...initial(), queue: [request('e1')] }); store.dispose();
+  const raw = JSON.parse(await readFile(store.path, 'utf8')); raw.agent = 'gemini';
+  await writeFile(store.path, JSON.stringify(raw));
+  const migrated = new RecoveryStore(root, '/repo', 'main').load()!;
+  assert.equal(migrated.agent, 'antigravity'); assert.equal(migrated.conversation, undefined);
+  assert.equal(migrated.queue[0]!.text, 'Check the files');
+  const f = harness({ load: () => migrated, save() {} }); f.complete();
+  f.chat.restore({ ...f.chat.snapshot, id: migrated.archiveId, agent: 'antigravity', entries: [
+    { kind: 'user', id: 'e2', text: 'Keep our earlier context', attachments: [] },
+    { kind: 'assistant', id: 'e3', text: 'The earlier result' },
+  ] });
+  f.chat.restoreWork(migrated); await f.chat.resumeQueue();
+  assert.equal(f.calls[0]!.conversationId, undefined);
+  assert.match(f.calls[0]!.text, /Keep our earlier context/); assert.match(f.calls[0]!.text, /The earlier result/);
+  f.chat.dispose();
+  raw.agent = 'antigravity';
+  await writeFile(store.path, JSON.stringify(raw));
+  assert.equal(new RecoveryStore(root, '/repo', 'main').load()!.conversation?.id, 'session');
+});
+
 function harness(store: WorkJournal, ceiling?: () => 'ask' | 'auto') {
   const calls: TurnInput[] = [];
   let wait = true;
@@ -23,7 +47,7 @@ function harness(store: WorkJournal, ceiling?: () => 'ask' | 'auto') {
       else hooks.emit({ type: 'done' });
     },
   });
-  const chat = new Chat({ claude: agent('claude'), codex: agent('codex'), gemini: agent('gemini') }, '/repo', memory, () => {}, 'claude', 'ask', undefined, '', undefined, undefined, store, ceiling);
+  const chat = new Chat({ claude: agent('claude'), codex: agent('codex'), antigravity: agent('antigravity') }, '/repo', memory, () => {}, 'claude', 'ask', undefined, '', undefined, undefined, store, ceiling);
   return { chat, calls, complete: () => { wait = false; }, finish: () => finish() };
 }
 

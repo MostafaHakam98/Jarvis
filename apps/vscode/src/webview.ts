@@ -771,10 +771,10 @@ function renderViewContent() {
   const { chat, voice } = view;
   renderAgentViews(); renderProjection();
   const subagents = view.composer?.execution[chat.agent].subagents ?? 'auto';
-  $<HTMLButtonElement>('subagentsButton').disabled = chat.agent === 'gemini';
+  $<HTMLButtonElement>('subagentsButton').disabled = chat.agent === 'antigravity';
   $('subagentsButton').setAttribute('aria-checked', String(subagents !== 'off'));
-  $('subagentsLabel').textContent = chat.agent === 'gemini' ? 'Subagents: Unavailable' : `Subagents: ${subagents === 'off' ? 'Off' : 'Automatic'}`;
-  $('subagentsHint').textContent = chat.agent === 'gemini' ? 'Gemini ACP does not expose subagent controls in Jarvis.'
+  $('subagentsLabel').textContent = chat.agent === 'antigravity' ? 'Subagents: Unavailable' : `Subagents: ${subagents === 'off' ? 'Off' : 'Automatic'}`;
+  $('subagentsHint').textContent = chat.agent === 'antigravity' ? 'Antigravity ACP does not expose subagent controls in Jarvis.'
     : 'Automatic lets the provider decide; it may work alone. Changes apply to the next request.';
   document.body.dataset.tint = chat.agent;
   document.body.classList.toggle('compact', display.compact);
@@ -1343,7 +1343,7 @@ function showAccounts() {
   accountRows = new Map();
   for (const id of AGENT_IDS) {
     const row = element('section', 'accountRow'); row.dataset.provider = id;
-    const mark = element('span', 'accountMark', icon(id === 'gemini' ? 'sparkle' : id === 'codex' ? 'terminal' : 'bot'));
+    const mark = element('span', 'accountMark', icon(id === 'antigravity' ? 'sparkle' : id === 'codex' ? 'terminal' : 'bot'));
     const info = element('div', 'accountInfo'); const status = element('p', 'accountStatus');
     info.append(element('strong', '', AGENT_NAMES[id]), status);
     const actions = element('div', 'accountActions');
@@ -1460,7 +1460,7 @@ function showModelOptions(enhancer = false, focusEffort = false) {
     const option = document.createElement('option'); option.value = item.id; option.textContent = item.label; return option;
   }));
   const agent = select(enhancer ? 'Enhancement agent' : 'Execution agent', 'optionAgent');
-  fill(agent, [...(enhancer ? [{ id: 'same', label: 'Same as execution agent' }] : []), ...AGENT_IDS.filter(id => !enhancer || id !== 'gemini').map(id => ({ id, label: AGENT_NAMES[id] }))]);
+  fill(agent, [...(enhancer ? [{ id: 'same', label: 'Same as execution agent' }] : []), ...AGENT_IDS.filter(id => !enhancer || id !== 'antigravity').map(id => ({ id, label: AGENT_NAMES[id] }))]);
   agent.value = enhancer ? view.composer?.enhance.agent ?? 'claude' : view.chat.agent;
   agent.disabled = !enhancer && (view.chat.busy || !!view.chat.queue?.length);
   const provider = select('Provider', 'optionProvider');
@@ -1504,7 +1504,7 @@ function showModelOptions(enhancer = false, focusEffort = false) {
     model.value = restore ? config?.model ?? '' : '';
     updateModelChoices();
     note.textContent = enhancer ? 'Choose a model reported by the selected CLI. Previously saved model IDs remain selectable. Same as execution agent follows the agent while keeping these enhancement settings.'
-      : `${id === 'claude' ? 'Models from your installed Claude Code.' : id === 'gemini' ? 'Models from your installed Gemini CLI.' : 'Models from your Codex CLI’s startup provider.'} Applies to new requests in this chat; active and already queued requests keep their model.`;
+      : `${id === 'claude' ? 'Models from your installed Claude Code.' : id === 'antigravity' ? 'Models from your installed Antigravity CLI.' : 'Models from your Codex CLI’s startup provider.'} Applies to new requests in this chat; active and already queued requests keep their model.`;
     if (!enhancer && provider.value && provider.value !== catalog.defaultProvider) note.textContent += ' This provider’s model list is unavailable; choose a saved model or enter its configured ID.';
     if (view?.composer?.loading) note.textContent += ' Refreshing CLI catalogs…';
     if (catalog.problem) note.textContent += ` ${catalog.problem}`;

@@ -5,6 +5,7 @@ import { checkSync, lockSync } from 'proper-lockfile';
 import { z } from 'zod';
 import { ActionFailure } from '@jarvis/audio/errors';
 import { imageInput } from './attachments.js';
+import { currentAgentState } from './agents/types.js';
 
 const text = z.string().max(200_000);
 const id = z.string().min(1).max(200);
@@ -20,13 +21,13 @@ export const WorkItemSchema = z.object({
   interrupted: z.boolean().optional(), editing: z.object({ text: text, attachments: z.array(attachment).max(10) }).optional(),
 });
 export type WorkItem = z.infer<typeof WorkItemSchema>;
-const work = z.object({
+const work = z.preprocess(currentAgentState, z.object({
   version: z.literal(1), workspace: z.string(), pane: z.string(), revision: z.string().uuid(),
-  archiveId: z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/), agent: z.enum(['claude', 'codex', 'gemini']),
+  archiveId: z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/), agent: z.enum(['claude', 'codex', 'antigravity']),
   conversation: z.object({ id, title: text }).optional(),
   handoff: z.object({ text, title: text }).optional(),
   queue: z.array(WorkItemSchema).max(11), active: WorkItemSchema.optional(),
-});
+}));
 export type WorkRecovery = Omit<z.infer<typeof work>, 'version' | 'workspace' | 'pane' | 'revision'>;
 export interface WorkJournal { load(): WorkRecovery | undefined; save(value: WorkRecovery): void; dispose?(): void }
 export const MAX_RECOVERY_BYTES = 64 * 1024 * 1024;

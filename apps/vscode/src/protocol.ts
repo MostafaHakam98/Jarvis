@@ -123,7 +123,7 @@ export const RoutineRequestSchema = z.object({
   type: z.literal('routines'),
   action: z.enum(['status', 'create', 'edit', 'run', 'pause', 'resume', 'stop', 'remove']),
   name: z.string().min(1).max(40).optional(), every: z.string().min(2).max(80).optional(), repository: z.string().min(1).max(50).optional(),
-  prompt: z.string().min(1).max(6000).optional(), agent: z.enum(['claude', 'codex', 'gemini']).optional(), mode: z.enum(['ask', 'auto', 'plan']).optional(),
+  prompt: z.string().min(1).max(6000).optional(), agent: z.enum(['claude', 'codex', 'antigravity']).optional(), mode: z.enum(['ask', 'auto', 'plan']).optional(),
   notify: z.enum(['always', 'changes', 'failures']).optional(), catchUp: z.enum(['once', 'skip']).optional(),
   destinations: z.array(z.string().min(1).max(260)).min(1).max(6).optional(), timeoutMinutes: z.number().int().min(1).max(240).optional(),
 });
@@ -133,7 +133,7 @@ export const MissionRequestSchema = z.object({
   type: z.literal('missions'),
   action: z.enum(['create', 'decide', 'abort', 'remove', 'agent']),
   name: z.string().min(1).max(40).optional(), repository: z.string().min(1).max(50).optional(), objective: z.string().min(1).max(4000).optional(),
-  acceptance: z.array(z.string().min(1).max(500)).max(10).optional(), agent: z.enum(['claude', 'codex', 'gemini']).optional(), mode: z.enum(['ask', 'auto']).optional(),
+  acceptance: z.array(z.string().min(1).max(500)).max(10).optional(), agent: z.enum(['claude', 'codex', 'antigravity']).optional(), mode: z.enum(['ask', 'auto']).optional(),
   decision: z.string().max(20).optional(), delivery: z.string().max(20).optional(), note: z.string().max(2000).optional(),
   option: z.enum(['approve', 'replan', 'continue', 'retry', 'skip', 'abort', 'extend', 'discard']).optional(),
 });
@@ -176,7 +176,7 @@ export interface AutopilotSnapshot {
 export type AutopilotHostMessage = { type: 'autopilot'; snapshot: AutopilotSnapshot; problem?: string; notice?: string; done?: AutopilotRequest['action'];
   checks?: { name: string; items: import('../../desktop/src/remote/autopilot-policy.js').ReadinessCheck[] }; draft?: import('../../desktop/src/remote/autopilot-policy.js').AutopilotDraft;
   preview?: import('../../desktop/src/remote/autopilot-policy.js').RoadmapPreview };
-const agentId = z.enum(['claude', 'codex', 'gemini']);
+const agentId = z.enum(['claude', 'codex', 'antigravity']);
 const ruleAction = z.enum(['auto', 'notify', 'ask', 'stop']);
 const command = z.string().max(300).refine(value => !/[\0\r\n]/.test(value), 'One line only');
 export const AutopilotSpecSchema = z.object({
@@ -195,7 +195,7 @@ export const AutopilotSpecSchema = z.object({
  */
 export const AutopilotRequestSchema = z.object({
   type: z.literal('autopilot'),
-  action: z.enum(['status', 'save', 'check', 'start', 'startWorktree', 'pause', 'resume', 'stop', 'remove', 'decide', 'item', 'draft', 'preview', 'ping', 'allowAuto']),
+  action: z.enum(['status', 'chat', 'save', 'check', 'start', 'startWorktree', 'pause', 'resume', 'stop', 'remove', 'decide', 'item', 'draft', 'preview', 'ping', 'allowAuto']),
   name: z.string().min(1).max(28).optional(), spec: AutopilotSpecSchema.optional(),
   decision: z.string().max(20).optional(), option: z.enum(['approve', 'replan', 'continue', 'retry', 'skip', 'abort', 'extend', 'done', 'apply', 'ignore', 'fix', 'finish']).optional(),
   item: z.string().max(20).optional(), itemAction: z.enum(['skip', 'retry']).optional(),
@@ -224,7 +224,7 @@ export const AnswerSchema = z.discriminatedUnion('kind', [
 ]);
 const CaptureFailureSchema = z.enum(['capture', 'denied', 'unavailable', 'device', 'empty', 'limit', 'systemUnavailable', 'systemAccess']) satisfies z.ZodType<CaptureFailure>;
 export const McpRequestSchema = z.object({
-  agent: z.enum(['claude','codex','gemini']), action: z.enum(['list','add','remove','enable','disable','login','callback','cancel','reload','config']),
+  agent: z.enum(['claude','codex','antigravity']), action: z.enum(['list','add','remove','enable','disable','login','callback','cancel','reload','config']),
   name: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/).optional(), transport: z.enum(['http','stdio']).optional(),
   target: z.string().min(1).max(4000).optional(), args: z.array(z.string().max(2000).refine(value => !/[\0\r\n]/.test(value))).max(30).optional(),
   confirmed: z.literal(true).optional(), callback: z.string().min(1).max(16000).optional(),
@@ -235,7 +235,7 @@ export const ClientMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('browserPreview'), action: z.enum(['open', 'close']), url: z.string().max(4000).optional() }),
   z.object({ type: z.literal('checkpoints'), id: z.string().uuid().optional() }),
   z.object({ type: z.literal('restoreCheckpoint'), id: z.string().uuid(), paths: z.array(z.string().min(1).max(4000)).min(1).max(2000), confirmed: z.literal(true) }),
-  z.object({ type: z.literal('account'), agent: z.enum(['claude', 'codex', 'gemini']), action: z.enum(['login', 'logout', 'cancel']) }),
+  z.object({ type: z.literal('account'), agent: z.enum(['claude', 'codex', 'antigravity']), action: z.enum(['login', 'logout', 'cancel']) }),
   z.object({ type: z.literal('ready') }),
   z.object({ type: z.literal('send'), text: z.string().max(100_000), voice: z.boolean().optional(), skill: z.string().max(4000).optional() }),
   z.object({ type: z.literal('stop') }),
@@ -250,13 +250,13 @@ export const ClientMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('resumeQueue') }),
   z.object({ type: z.literal('allowRetry'), id: z.string().max(40), confirmed: z.literal(true), reviewKey: z.string().regex(/^[a-f0-9]{64}$/) }),
   z.object({ type: z.literal('answer'), id: z.string().max(40), answer: AnswerSchema }),
-  z.object({ type: z.literal('agent'), agent: z.enum(['claude', 'codex', 'gemini']) }),
+  z.object({ type: z.literal('agent'), agent: z.enum(['claude', 'codex', 'antigravity']) }),
   z.object({ type: z.literal('mode'), mode: z.enum(['ask', 'auto', 'full', 'plan']) }),
   z.object({ type: z.literal('refine'), mode: z.enum(['off', 'auto', 'review']) }),
   z.object({ type: z.literal('refreshCatalog') }),
   z.object({ type: z.literal('subagents'), mode: z.enum(['auto', 'off']) }),
-  z.object({ type: z.literal('executionOptions'), activate: z.boolean().optional(), agent: z.enum(['claude', 'codex', 'gemini']), model: z.string().max(200), provider: z.string().max(200), effort: z.enum(['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']) }),
-  z.object({ type: z.literal('enhancerOptions'), agent: z.enum(['claude', 'codex', 'gemini', 'same']), model: z.string().max(200), provider: z.string().max(200) }),
+  z.object({ type: z.literal('executionOptions'), activate: z.boolean().optional(), agent: z.enum(['claude', 'codex', 'antigravity']), model: z.string().max(200), provider: z.string().max(200), effort: z.enum(['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']) }),
+  z.object({ type: z.literal('enhancerOptions'), agent: z.enum(['claude', 'codex', 'antigravity', 'same']), model: z.string().max(200), provider: z.string().max(200) }),
   z.object({ type: z.literal('pickConversation') }),
   z.object({ type: z.literal('newConversation') }),
   // queued: add to (or remove from) the queued request being edited instead of the composer.
@@ -266,7 +266,7 @@ export const ClientMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('loadEarlier') }),
   z.object({ type: z.literal('openHistory'), id: z.string().max(80) }),
   z.object({ type: z.literal('importHistory') }),
-  z.object({ type: z.literal('importNative'), agent: z.enum(['claude', 'codex', 'gemini']) }),
+  z.object({ type: z.literal('importNative'), agent: z.enum(['claude', 'codex', 'antigravity']) }),
   z.object({ type: z.literal('exportHistory'), id: z.string().max(80) }),
   z.object({ type: z.literal('image'), name: z.string().min(1).max(200), mimeType: z.string().max(80), base64: z.string().max(7_000_000), queued: z.string().max(40).optional() }),
   z.object({ type: z.literal('refreshConnection') }),

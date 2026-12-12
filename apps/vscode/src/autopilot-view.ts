@@ -8,7 +8,7 @@ import { DEFAULT_ANSWER_HOURS, DEFAULT_LIMITS, PRESETS, RULES, RULE_ACTIONS, pre
  * name and their sections repaint only when their data changes, so live updates never steal focus or collapse details.
  */
 type Post = (message: AutopilotRequest) => void;
-const AGENTS: AgentId[] = ['claude', 'codex', 'gemini'];
+const AGENTS: AgentId[] = ['claude', 'codex', 'antigravity'];
 const NAME = /^[a-z0-9][a-z0-9-]{0,27}$/;
 const title = (id: string) => id.charAt(0).toUpperCase() + id.slice(1);
 const node = <K extends keyof HTMLElementTagNameMap>(tag: K, text = '', className = '') => {
@@ -46,7 +46,7 @@ interface Form {
 interface Card {
   root: HTMLElement; name: HTMLElement; state: HTMLElement; meta: HTMLElement; now: HTMLElement; strip: HTMLElement; hold: HTMLElement; quota: HTMLElement;
   details: HTMLDetailsElement; roadmap: HTMLElement; log: HTMLElement; rules: HTMLElement; checks: HTMLElement;
-  start: HTMLButtonElement; pause: HTMLButtonElement; stop: HTMLButtonElement; edit: HTMLButtonElement; remove: HTMLButtonElement;
+  start: HTMLButtonElement; pause: HTMLButtonElement; stop: HTMLButtonElement; edit: HTMLButtonElement; remove: HTMLButtonElement; chat: HTMLButtonElement;
   keys: Record<string, string>; confirm?: { button: HTMLButtonElement; timer: ReturnType<typeof setTimeout>; label: string } | undefined;
 }
 
@@ -150,7 +150,10 @@ export class AutopilotView {
     (this.notice as unknown as { timer?: ReturnType<typeof setTimeout> }).timer = setTimeout(() => { this.notice.hidden = true; }, tone === 'bad' ? 12_000 : 5000);
   }
   private paintBusy() {
-    for (const card of this.cards.values()) for (const control of [card.start, card.pause, card.stop, card.edit, card.remove]) control.disabled = !!this.pending;
+    for (const card of this.cards.values()) {
+      for (const control of [card.start, card.pause, card.stop, card.edit, card.remove]) control.disabled = !!this.pending;
+      card.chat.disabled = !!this.pending || !this.snapshot?.paired || this.find(card.root.dataset.name!)?.repository !== this.snapshot?.currentRepository;
+    }
     this.paintCheckActions();
     if (this.form) this.paintForm();
     if (this.starter) this.paintStart();
@@ -258,6 +261,7 @@ export class AutopilotView {
     const roadmap = node('ol', '', 'apRoadmap'); const log = node('ol', '', 'apLog'); const rules = node('dl', '', 'apRules'); const checks = node('ul', '', 'apChecklist');
     details.append(summary, node('h4', 'Roadmap', 'apSubTitle'), roadmap, node('h4', 'Activity', 'apSubTitle'), log, node('h4', 'When something happens', 'apSubTitle'), rules);
     const card: Card = { root, name, state, meta, now, strip, hold, quota, details, roadmap, log, rules, checks, keys: {},
+      chat: button('Chat about this', 'secondary', () => this.send({ action: 'chat', name: autopilot.name })),
       start: button('Start', 'primary', () => this.send({ action: 'start', name: autopilot.name })),
       pause: button('Pause', 'secondary', () => { const current = this.find(autopilot.name); if (current) this.send({ action: current.state === 'paused' ? 'resume' : 'pause', name: autopilot.name }); }),
       stop: button('Stop', 'ghost apDanger'), edit: button('Edit', 'secondary', () => { const current = this.find(autopilot.name); if (current) this.openEditor(current); }), remove: button('Remove', 'ghost apDanger') };
@@ -269,7 +273,7 @@ export class AutopilotView {
     });
     confirm(card.stop, 'Stop', () => this.send({ action: 'stop', name: autopilot.name }));
     confirm(card.remove, 'Remove', () => this.send({ action: 'remove', name: autopilot.name }));
-    const actions = node('div', '', 'apActions'); actions.append(card.start, card.pause, card.edit, card.stop, card.remove);
+    const actions = node('div', '', 'apActions'); actions.append(card.chat, card.start, card.pause, card.edit, card.stop, card.remove);
     root.append(top, meta, strip, now, hold, quota, actions, checks, details);
     this.cards.set(autopilot.name, card);
     return card;
@@ -313,7 +317,9 @@ export class AutopilotView {
     card.start.hidden = live; card.start.textContent = autopilot.state === 'draft' ? 'Start' : 'Start again';
     card.pause.hidden = !live; card.pause.textContent = autopilot.state === 'paused' ? 'Resume' : 'Pause';
     card.stop.hidden = !live; card.edit.hidden = autopilot.state === 'running'; card.remove.hidden = live;
-    for (const control of [card.start, card.pause, card.stop, card.edit, card.remove]) control.disabled = !!this.pending || !this.snapshot?.paired;
+    for (const control of [card.chat, card.start, card.pause, card.stop, card.edit, card.remove]) control.disabled = !!this.pending || !this.snapshot?.paired;
+    card.chat.disabled ||= autopilot.repository !== this.snapshot?.currentRepository;
+    card.chat.title = autopilot.repository !== this.snapshot?.currentRepository ? 'Open this repository in Jarvis to chat about its Autopilot.' : 'Ask about progress or request a local preview with fresh Autopilot context.';
     this.section(card, 'roadmap', [autopilot.items, autopilot.state], () => card.roadmap.replaceChildren(...autopilot.items.map(item => this.itemRow(autopilot, item))));
     this.section(card, 'log', autopilot.log, () => card.log.replaceChildren(...[...autopilot.log].reverse().slice(0, 30).map(entry => {
       const row = node('li', '', 'apLogRow'); row.dataset.level = entry.level; row.append(node('time', clock(entry.at)), node('span', entry.text)); return row;

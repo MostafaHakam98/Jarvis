@@ -1,11 +1,27 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { HistoryStore, importHistory, MAX_HISTORY_BYTES } from './history.js';
 
 const fixture = (name: string) => readFile(resolve('apps/vscode/src/fixtures/history', name));
+
+test('legacy Gemini archives retain their transcript without resuming a session from the replaced CLI', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'jarvis-history-migration-'));
+  const original = JSON.parse((await fixture('jarvis.json')).toString());
+  Object.assign(original, { agent: 'gemini', source: 'gemini', workspace: '/work', conversation: { id: 'gemini-session', title: 'Old chat' } });
+  const directory = join(root, createHash('sha256').update('/work').digest('hex'));
+  await mkdir(directory, { recursive: true });
+  await writeFile(join(directory, `${original.id}.json`), JSON.stringify(original));
+  const restored = new HistoryStore(root, '/work').get(original.id)!;
+  assert.equal(restored.agent, 'antigravity'); assert.equal(restored.source, 'antigravity');
+  assert.equal(restored.conversation, undefined); assert.equal(restored.entries.length, original.entries.length);
+  Object.assign(original, { agent: 'antigravity', source: 'antigravity', conversation: { id: 'agy-session', title: 'New chat' } });
+  await writeFile(join(directory, `${original.id}.json`), JSON.stringify(original));
+  assert.equal(new HistoryStore(root, '/work').get(original.id)!.conversation?.id, 'agy-session');
+});
 
 test('Claude JSONL imports user/assistant prose and excludes duplicate, tool and sidechain records', async () => {
   const value = importHistory(await fixture('claude.jsonl'), '/work');

@@ -32,7 +32,7 @@ function watched(script: (hooks: TurnHooks, signal: AbortSignal) => Promise<void
   const events: TurnEvent[] = [];
   const watcher = new TurnWatcher(event => events.push(event), () => 1000);
   const agent = new ScriptedAgent('claude', script);
-  const chat = new Chat({ claude: agent, codex: new ScriptedAgent('codex', script), gemini: new ScriptedAgent('gemini', script) }, '/work',
+  const chat = new Chat({ claude: agent, codex: new ScriptedAgent('codex', script), antigravity: new ScriptedAgent('antigravity', script) }, '/work',
     { conversation: () => undefined, remember() {} }, patch => watcher.observe('p1', patch), 'claude', 'ask');
   return { chat, events, watcher, types: () => events.map(event => event.type) };
 }

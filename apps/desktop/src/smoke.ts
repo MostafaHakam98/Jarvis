@@ -2,6 +2,10 @@ import { app, Menu, type BrowserWindow, type Menu as MenuType } from 'electron';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ChatWorkspace } from '../../vscode/src/workspace.js';
+import type { RemoteControl } from './remote/controller.js';
+import type { JsonFile } from './store.js';
+import type { DesktopState } from './platform.js';
+import { DEFAULT_LIMITS, presetRules } from './remote/autopilot-policy.js';
 
 const wait = async (condition: () => boolean | Promise<boolean>, ms: number, label: string) => {
   const end = Date.now() + ms;
@@ -17,7 +21,8 @@ const wait = async (condition: () => boolean | Promise<boolean>, ms: number, lab
  * JARVIS_SMOKE=ui skips the agent requests.
  */
 export async function runSmokeTest(win: BrowserWindow, current: () => ChatWorkspace | undefined,
-  background: { trayMenu(): MenuType | undefined; keepingAwake(): boolean }): Promise<void> {
+  background: { trayMenu(): MenuType | undefined; keepingAwake(): boolean },
+  host?: { remote: RemoteControl; state: JsonFile<DesktopState>; folder: string | undefined }): Promise<void> {
   const out = process.env.JARVIS_SMOKE_OUT ?? join(app.getPath('userData'), 'smoke');
   mkdirSync(out, { recursive: true });
   const page = <T>(script: string) => win.webContents.executeJavaScript(`((document) => (${script}))(window.document.querySelector('iframe.active')?.contentDocument ?? window.document)`) as Promise<T>;
@@ -35,6 +40,9 @@ export async function runSmokeTest(win: BrowserWindow, current: () => ChatWorksp
   try {
     await wait(() => !win.webContents.isLoading(), 15_000, 'view loads');
     await wait(() => page<boolean>(`!!document.querySelector('#folderName') && document.querySelector('#folderName').textContent !== 'Open folder'`), 15_000, 'view shows the folder');
+    const agentIds = await page<string[]>(`[...document.querySelectorAll('.agents [data-agent]')].map(button => button.dataset.agent)`);
+    if (agentIds.join(',') !== 'claude,codex,antigravity' || !await page<boolean>(`document.querySelector('.agents [data-agent="antigravity"]').textContent.includes('Antigravity')`)) throw new Error('The desktop does not render the registered Antigravity adapter');
+    log('PASS agent selector registers Claude, Codex and Antigravity');
     log(`PASS view rendered with folder "${await page<string>(`document.querySelector('#folderName').textContent`)}"`);
     const panel = current();
     if (!panel) throw new Error('No panel');
@@ -143,6 +151,29 @@ export async function runSmokeTest(win: BrowserWindow, current: () => ChatWorksp
       await wait(() => win.webContents.executeJavaScript(`document.querySelectorAll('#chatPanes iframe:not([hidden])').length === 2`), 5_000, 'split shows both native chat views');
       await shot('5-split-chats');
       log('PASS two independent chat views, second-pane settings and split layout');
+      if (!host?.folder) throw new Error('No isolated Autopilot smoke host');
+      // Only the UI smoke's throwaway profile: no real pairing, agent request or Autopilot scheduling.
+      host.state.data.global.remotePairing = { userId: 'smoke', chatId: 'smoke', pairedAt: Date.now() };
+      await host.remote.allowCurrentFolder();
+      const repository = host.remote.repositories.list().find(repo => repo.path === host.folder)!.name;
+      const run = await host.remote.autopilots.define({ name: 'smoke-forms', repository, endpoint: 'Forms ready for a local preview (smoke fixture)',
+        acceptance: [], roadmap: '- [ ] Form validation\n- [ ] Local preview', playbook: 'Use the existing form components.',
+        agent: 'claude', fallbacks: [], mode: 'ask', rules: presetRules('balanced'), answerWithinHours: 0, whileWaiting: 'hold',
+        digestHours: 0, destinations: ['telegram'], commit: false, limits: { ...DEFAULT_LIMITS } }, host.folder);
+      run.state = 'running';
+      await host.remote.autopilots.pause(run.name);
+      const initialChats = panel.openChats.length;
+      const top = <T>(script: string) => win.webContents.executeJavaScript(script) as Promise<T>;
+      await top("document.getElementById('autopilotButton').click()");
+      await wait(() => top<boolean>("[...document.querySelectorAll('[data-name=\"smoke-forms\"] button')].some(button => button.textContent === 'Chat about this' && !button.disabled)"), 10_000, 'the installed app shows the linked chat action');
+      await shot('6-autopilot-chat-action');
+      await top("[...document.querySelectorAll('[data-name=\"smoke-forms\"] button')].find(button => button.textContent === 'Chat about this').click()");
+      await wait(() => panel.openChats.length === initialChats + 1 && panel.openChats.every(chat => chat.ready), 10_000, 'the linked chat opens through the installed host');
+      if (panel.busy || panel.queued || host.remote.autopilots.find(run.id).state !== 'paused') throw new Error('Opening the linked chat sent work or changed Autopilot');
+      const context = await host.remote.autopilots.chatContext(host.folder, run.id);
+      if (!context?.label.includes('smoke-forms (paused)') || !context.text.includes('For a requested local preview')) throw new Error('The installed chat lacks fresh Autopilot context or preview guidance');
+      await shot('7-autopilot-linked-chat');
+      log('PASS Autopilot card opens a separate chat without sending; fresh context includes local-preview guidance');
       log('DONE'); app.exit(0); return;
     }
     for (const agent of ['claude', 'codex'] as const) {

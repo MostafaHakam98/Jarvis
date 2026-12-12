@@ -1,7 +1,7 @@
 {
   "name": "saycraft-vscode",
   "displayName": "Jarvis",
-  "description": "Talk to Claude Code, Codex or Gemini from a side panel. Speak or type; Jarvis turns it into an optimized prompt, then you watch the work and approve changes, all inside VS Code.",
+  "description": "Talk to Claude Code, Codex or Antigravity from a side panel. Speak or type; Jarvis turns it into an optimized prompt, then you watch the work and approve changes, all inside VS Code.",
   "version": "0.14.0",
   "publisher": "saycraft-local",
   "private": true,
@@ -299,17 +299,17 @@
           "scope": "application",
           "description": "Optional ISO language code (for example ar, en, fr). Empty automatically detects the spoken language. Speech is transcribed in its original language."
         },
-        "jarvis.geminiPath": {
+        "jarvis.antigravityPath": {
           "type": "string",
-          "default": "gemini",
+          "default": "agy",
           "scope": "machine",
-          "description": "Gemini CLI executable. Install @google/gemini-cli with ACP support. Sign in from the Accounts sheet."
+          "description": "Antigravity CLI executable (agy). Jarvis runs it as \"agy acp\". Sign in from the Accounts sheet."
         },
-        "jarvis.geminiModel": {
+        "jarvis.antigravityModel": {
           "type": "string",
           "default": "",
           "scope": "application",
-          "description": "Optional Gemini model. Empty uses the Gemini CLI default; available models are reported by the CLI."
+          "description": "Optional Antigravity model, for example gemini-4-neon-medium. Empty uses the Antigravity default; available models are reported by the CLI (agy models)."
         },
         "jarvis.kokoroVoice": {
           "type": "string",

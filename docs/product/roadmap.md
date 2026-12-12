@@ -4,7 +4,7 @@ Reviewed 20 November 2026 against source, current plans and [primary-source comp
 
 ## What already exists
 
-Jarvis has desktop and VS Code apps, Claude/Codex/Gemini adapters, prompt enhancement and provider-reported usage, transcript import/export and agent handoff, voice, multi-chat queues, Telegram approvals/media, approved repositories, Away mode, code checkpoints, isolated browser context, provider-owned MCP management, opt-in Claude inline suggestions and a packaged self-hosted executor. Version 0.12.0 adds durable queue recovery, calendar jobs with a delivery outbox and email, and single-executor mission control (items 0 to 2 below).
+Jarvis has desktop and VS Code apps, Claude/Codex/Antigravity adapters, prompt enhancement and provider-reported usage, transcript import/export and agent handoff, voice, multi-chat queues, Telegram approvals/media, approved repositories, Away mode, code checkpoints, isolated browser context, provider-owned MCP management, opt-in Claude inline suggestions and a packaged self-hosted executor. Version 0.12.0 adds durable queue recovery, calendar jobs with a delivery outbox and email, and single-executor mission control (items 0 to 2 below).
 
 The executor is not deployed to a selected server. Manual phone, Windows, real-account, SMTP and remote CI checks remain in the [verification register](../verification/README.md).
 

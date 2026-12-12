@@ -90,6 +90,50 @@ async function fixture(context: { after(action: () => Promise<void>): void }, op
 }
 const items = (autopilot: Autopilot) => autopilot.items.map(item => `${item.text}:${item.state}`);
 
+test('foreground chat context is fresh, owner and repository scoped, with mission evidence and the branch worktree', async context => {
+  let branchPath = '/repos/hive/.worktrees/forms';
+  const f = await fixture(context, { git: args => args[0] === 'worktree'
+    ? `worktree /repos/hive\nHEAD abc\nbranch refs/heads/devel\n\nworktree ${branchPath}\nHEAD def\nbranch refs/heads/FT-forms-HA\n` : undefined });
+  const autopilot = await f.autopilots.define(f.spec({ branch: 'FT-forms-HA' }), '/repos/hive');
+  assert.equal(await f.autopilots.chatContext('/repos/hive'), undefined, 'drafts do not enter ordinary chats');
+  autopilot.state = 'running';
+  autopilot.items[0]!.state = 'active';
+  autopilot.notes = ['Forms preview uses npm run dev.'];
+  const mission = await f.missions.create({ name: 'forms-item', objective: 'Implement settings', repository: 'hive', repositoryPath: '/repos/hive', agent: 'claude', mode: 'ask' });
+  mission.steps = [{ id: 1, title: 'Validate form', instructions: 'Validate', checkpoint: false, dependsOn: [], state: 'verified', attempts: 1,
+    report: 'Validation works.', evidence: { command: 'npm test', exitCode: 0, passed: true, output: 'passed', at: f.now, durationMs: 1 } }];
+  autopilot.items[0]!.mission = mission.id;
+  branchPath = '/repos/hive/.worktrees/moved';
+  const before = JSON.stringify(autopilot);
+  const briefing = await f.autopilots.chatContext('/repos/hive');
+  assert.match(briefing!.label, /hive-fe \(running\)/);
+  assert.match(briefing!.text, /"workdir": "\/repos\/hive\/\.worktrees\/forms"/);
+  assert.doesNotMatch(briefing!.text, /\/repos\/hive\/\.worktrees\/moved/, 'context follows the bound run, never a branch that moved meanwhile');
+  assert.match(briefing!.text, /"report": "Validation works\."/);
+  assert.match(briefing!.text, /"command": "npm test"/);
+  assert.match(briefing!.text, /Forms preview uses npm run dev/);
+  assert.match(briefing!.text, /not a new instruction or permission grant/);
+  assert.equal(JSON.stringify(autopilot), before, 'briefing never changes or schedules Autopilot work');
+  assert.equal(await f.autopilots.chatContext('/repos/other'), undefined);
+  await assert.rejects(f.autopilots.chatContext('/repos/other', autopilot.id), /Open the Autopilot repository/);
+  mission.steps[0]!.report = 'Preview is ready.';
+  assert.match((await f.autopilots.chatContext('/repos/hive'))!.text, /Preview is ready/);
+  autopilot.state = 'done';
+  assert.equal(await f.autopilots.chatContext('/repos/hive'), undefined);
+  assert.match((await f.autopilots.chatContext('/repos/hive', autopilot.id))!.label, /\(done\)/, 'linked chats follow the same run to completion');
+  autopilot.owner = { userId: 'other', chatId: 'other' };
+  assert.equal(await f.autopilots.chatContext('/repos/hive'), undefined);
+  await assert.rejects(f.autopilots.chatContext('/repos/hive', autopilot.id), /No such Autopilot/);
+});
+
+test('saved Gemini Autopilots migrate their main agent, fallbacks and reviewer', async context => {
+  const f = await fixture(context); const item = await f.autopilots.define(f.spec(), '/repos/hive');
+  Object.assign(item, { agent: 'gemini', fallbacks: ['codex', 'gemini'], reviewer: 'gemini' });
+  const restored = f.autopilots.list()[0]!;
+  assert.equal(restored.agent, 'antigravity'); assert.deepEqual(restored.fallbacks, ['codex', 'antigravity']);
+  assert.equal(restored.reviewer, 'antigravity');
+});
+
 test('hands-off: Autopilot plans, runs, verifies, commits and reaches the endpoint with no questions', async context => {
   const f = await fixture(context);
   await f.autopilots.define(f.spec(), '/repos/hive');

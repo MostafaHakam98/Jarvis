@@ -12,7 +12,7 @@ const origin = 'http://jarvis.test';
 const dark = { '--vscode-foreground': '#cccccc', '--vscode-descriptionForeground': '#9d9d9d', '--vscode-sideBar-background': '#181818', '--vscode-editorWidget-background': '#202020', '--vscode-input-background': '#313131', '--vscode-input-border': '#3c3c3c', '--vscode-button-secondaryBackground': '#313131', '--vscode-button-secondaryForeground': '#cccccc', '--vscode-focusBorder': '#0078d4', '--vscode-widget-border': '#313131', '--vscode-textCodeBlock-background': '#2b2b2b', '--vscode-font-family': 'system-ui, sans-serif', '--vscode-font-size': '13px', '--vscode-editor-font-family': 'monospace', '--vscode-toolbar-hoverBackground': '#5a5d5e50' };
 const light = { '--vscode-foreground': '#3b3b3b', '--vscode-descriptionForeground': '#717171', '--vscode-sideBar-background': '#f8f8f8', '--vscode-editorWidget-background': '#ffffff', '--vscode-input-background': '#ffffff', '--vscode-input-border': '#cecece', '--vscode-button-secondaryBackground': '#e5e5e5', '--vscode-button-secondaryForeground': '#3b3b3b', '--vscode-focusBorder': '#005fb8', '--vscode-widget-border': '#e5e5e5', '--vscode-textCodeBlock-background': '#f0f0f0', '--vscode-font-family': 'system-ui, sans-serif', '--vscode-font-size': '13px', '--vscode-editor-font-family': 'monospace', '--vscode-toolbar-hoverBackground': '#b8b8b850' };
 const NOW = Date.now();
-const state: ViewState = { workspace: 'hive', autoSend: true, refine: { mode: 'off', by: 'Claude' }, agents: { gemini: { ready: true }, claude: { ready: true }, codex: { ready: true } },
+const state: ViewState = { workspace: 'hive', autoSend: true, refine: { mode: 'off', by: 'Claude' }, agents: { antigravity: { ready: true }, claude: { ready: true }, codex: { ready: true } },
   voice: { phase: 'idle', hasKey: true, stopsOnSilence: true }, chat: { agent: 'claude', mode: 'ask', busy: false, attachments: [] } };
 
 const hive: AutopilotView = {
@@ -111,6 +111,12 @@ try {
     assert.match(await card.locator('.apRules').textContent() ?? '', /The agent needs information or accessAsk me/);
     await card.screenshot({ path: `.tmp/ui/autopilot-card-${name}.png` });
     if (name === 'dark') {
+      // The matching card opens a linked foreground chat; other repositories require switching folders first.
+      assert.ok(await pane.locator(`.apCard[data-name="${aramco.name}"]`).getByRole('button', { name: 'Chat about this' }).isDisabled());
+      await card.getByRole('button', { name: 'Chat about this' }).click();
+      assert.deepEqual((await posted(page)).at(-1), { type: 'autopilot', action: 'chat', name: 'hive-frontend' });
+      await emit(page, { type: 'autopilot', snapshot, done: 'chat', notice: 'Chat opened for hive-frontend.' });
+      assert.ok(await pane.isVisible(), 'wide views keep Autopilot docked beside the chat');
       // Answering in the queue sends exactly that decision.
       await pane.locator('.apDecision button', { hasText: 'Apply changes' }).click();
       assert.deepEqual((await posted(page)).at(-1), { type: 'autopilot', action: 'decide', decision: 'd1e2f3a4', option: 'apply' });
@@ -272,6 +278,10 @@ try {
       await page.setViewportSize({ width: 760, height: 900 });
       assert.ok(await page.locator('iframe[data-chat="main"]').isHidden());
       await page.screenshot({ path: `.tmp/ui/autopilot-narrow-${name}.png` });
+      await card.getByRole('button', { name: 'Chat about this' }).click();
+      await emit(page, { type: 'autopilot', snapshot, done: 'chat' });
+      assert.ok(await pane.isHidden(), 'a narrow view switches back to the chat after opening it');
+      assert.ok(await page.locator('iframe[data-chat="main"]').isVisible());
       await page.setViewportSize({ width: 1360, height: 960 });
       await page.locator('#catchupButton').click();
       assert.ok(await pane.isHidden()); assert.equal(await toggle.getAttribute('aria-pressed'), 'false');

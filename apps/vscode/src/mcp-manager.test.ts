@@ -8,7 +8,12 @@ import { mcpArguments, mcpServers, mcpWebUrl, McpManager, type McpAuthState } fr
 test('MCP commands use verified provider arguments and never a shell; destructive/configuration actions require explicit confirmation',()=>{
   assert.deepEqual(mcpArguments({agent:'codex',action:'add',name:'docs',transport:'http',target:'https://example.com/mcp',confirmed:true}),['mcp','add','docs','--url','https://example.com/mcp']);
   assert.deepEqual(mcpArguments({agent:'claude',action:'add',name:'docs',transport:'stdio',target:'npx',args:['-y','tool;echo nope'],confirmed:true}),['mcp','add','--scope','user','docs','--','npx','-y','tool;echo nope']);
-  assert.deepEqual(mcpArguments({agent:'gemini',action:'remove',name:'docs',confirmed:true}),['mcp','remove','--scope','user','docs']);
+  // agy mcp 1.5.25: no scopes, flags before <name>, -- before a stdio command.
+  assert.deepEqual(mcpArguments({agent:'antigravity',action:'remove',name:'docs',confirmed:true}),['mcp','remove','docs']);
+  assert.deepEqual(mcpArguments({agent:'antigravity',action:'add',name:'docs',transport:'http',target:'https://example.com/mcp',confirmed:true}),['mcp','add','--type','http','docs','https://example.com/mcp']);
+  assert.deepEqual(mcpArguments({agent:'antigravity',action:'add',name:'fs',transport:'stdio',target:'npx',args:['-y','server'],confirmed:true}),['mcp','add','fs','--','npx','-y','server']);
+  assert.deepEqual(mcpArguments({agent:'antigravity',action:'enable',name:'docs'}),['mcp','enable','docs']);
+  assert.throws(()=>mcpArguments({agent:'antigravity',action:'login',name:'docs'}),/no MCP sign-in/);
   assert.throws(()=>mcpArguments({agent:'codex',action:'remove',name:'docs'}),/Confirm/);
   assert.throws(()=>mcpArguments({agent:'claude',action:'login',name:'--config'}),/server name/);
   assert.throws(()=>mcpArguments({agent:'codex',action:'disable',name:'docs'}),/native provider/);
@@ -20,7 +25,7 @@ test('MCP inventory strips URLs, environment values and headers instead of forwa
   assert.deepEqual(mcpServers('codex',output),[{name:'docs',state:'configured'},{name:'disabled',state:'disabled'}]);
   assert.deepEqual(mcpServers('claude','Checking MCP server health...\ndocs: npx tool - ✓ Connected\nprivate: https://x?token=secret - Failed to connect'),[{name:'docs',state:'connected'},{name:'private',state:'unavailable'}]);
   assert.ok(!JSON.stringify(mcpServers('codex',output)).includes('secret'));
-  assert.throws(()=>mcpServers('gemini','Unrecognized status output'),/Unsupported/);
+  assert.throws(()=>mcpServers('antigravity','Unrecognized status output'),/Unsupported/);
 });
 test('native MCP authentication accepts callbacks only for the matching pending flow and cancellation waits for the process',async t=>{
   const root=await mkdtemp(join(tmpdir(),'jarvis-mcp-cli-'));t.after(()=>rm(root,{recursive:true,force:true}));

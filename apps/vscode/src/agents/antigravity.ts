@@ -1,19 +1,16 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { promisify } from 'node:util';
 import { childEnv } from './env.js';
 import { createInterface } from 'node:readline';
 import type { Interface } from 'node:readline';
-import { readFile, realpath, readdir } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { createRequire } from 'node:module';
-import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { ActionFailure } from '@jarvis/audio/errors';
 import { launcher, locate } from './locate.js';
-import { authCommand, loginLink } from './auth.js';
-import { clip, LIMIT_TEXT, UsageLimitReached, type AccountAction, type Agent, type AgentCatalog, type Completion, type HistoryMessage, type TurnHooks, type TurnInput } from './types.js';
+import { loginLink } from './auth.js';
+import { clip, LIMIT_TEXT, UsageLimitReached, type AccountAction, type Agent, type AgentCatalog, type Completion, type Connection, type Conversation, type HistoryMessage, type TurnHooks, type TurnInput, type UsageWindow } from './types.js';
 import { VOICE_PREFIX } from './usage.js';
 
+const exec = promisify(execFile);
 type Json = Record<string, any>;
 /**
  * The cause the CLI attached to an error. ACP turns any ordinary exception into -32603 "Internal error" and puts the
@@ -26,14 +23,15 @@ function errorCause(data: unknown): string {
   for (const key of ['details', 'message', 'error']) if (typeof fields[key] === 'string' && fields[key].trim()) return fields[key].trim();
   return '';
 }
-/** Gemini reports quota exhaustion as a JSON-RPC error; keep it apart from other failures so queued work waits. */
-export function geminiFailure(error: Json): ActionFailure {
+/** Quota exhaustion arrives as a JSON-RPC error; keep it apart from other failures so queued work waits. */
+export function antigravityFailure(error: Json): ActionFailure {
   const summary = String(error.message ?? '').trim();
   const cause = errorCause(error.data);
   const generic = !summary || /^internal error\.?$/i.test(summary);
   const text = cause && generic ? cause : cause && !summary.includes(cause) ? `${summary}: ${cause}` : summary || 'Request failed.';
-  const message = `Gemini: ${clip(text, 600)}`;
+  const message = `Antigravity: ${clip(text, 600)}`;
   const detail = `${error.message ?? ''} ${typeof error.data === 'string' ? error.data : JSON.stringify(error.data ?? '')}`;
+  if (error.code === -32000 && /auth/i.test(detail)) return new ActionFailure('Antigravity: sign in from Accounts, or run "agy" once in a terminal.');
   return error.code === 429 || LIMIT_TEXT.test(detail) ? new UsageLimitReached(message) : new ActionFailure(message);
 }
 
@@ -52,8 +50,8 @@ export class AcpConnection {
     let stderr = '';
     child.stderr.on('data', (chunk: Buffer) => { stderr = (stderr + chunk.toString()).slice(-16_000); const url = loginLink(stderr); if (url) this.link?.(url); });
     child.stdin.on('error', () => {});
-    child.once('error', () => this.stop('Gemini could not start. Check its CLI path.'));
-    child.once('exit', () => this.stop('Gemini closed. Update Gemini CLI if it does not support --acp.'));
+    child.once('error', () => this.stop('Antigravity could not start. Check its CLI path.'));
+    child.once('exit', () => this.stop('Antigravity closed. Update the Antigravity CLI if "agy acp" is not available.'));
   }
   private stop(message: string) {
     if (!this.alive) return;
@@ -62,10 +60,10 @@ export class AcpConnection {
     this.pending.clear(); this.listeners.clear(); this.permission = undefined; this.link = undefined; this.lines.close();
   }
   request(method: string, params: unknown, timeout = 30_000): Promise<Json> {
-    if (!this.alive) return Promise.reject(new ActionFailure('Gemini is not running.'));
+    if (!this.alive) return Promise.reject(new ActionFailure('Antigravity is not running.'));
     return new Promise((resolve, reject) => {
       const id = ++this.next;
-      const timer = timeout ? setTimeout(() => { this.pending.delete(id); reject(new ActionFailure(`Gemini did not answer ${method}. Try again.`)); }, timeout) : undefined;
+      const timer = timeout ? setTimeout(() => { this.pending.delete(id); reject(new ActionFailure(`Antigravity did not answer ${method}. Try again.`)); }, timeout) : undefined;
       this.pending.set(id, { resolve, reject, ...(timer ? { timer } : {}) });
       this.write({ jsonrpc: '2.0', id, method, params });
     });
@@ -84,51 +82,70 @@ export class AcpConnection {
       void result.then(value => this.write({ jsonrpc: '2.0', id: message.id, result: value }), () => this.write({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'Client method is not supported.' } }));
     } else if (message.id !== undefined) {
       const pending = this.pending.get(message.id); this.pending.delete(message.id); clearTimeout(pending?.timer);
-      if (message.error) pending?.reject(geminiFailure(message.error));
+      if (message.error) pending?.reject(antigravityFailure(message.error));
       else pending?.resolve(message.result ?? {});
     } else if (message.method === 'session/update') for (const listener of this.listeners) listener(message.params ?? {});
   }
-  dispose() { this.stop('Gemini connection closed.'); this.child.kill(); }
+  dispose() { this.stop('Antigravity connection closed.'); this.child.kill(); }
 }
 
-/** ACP mode IDs per Jarvis mode, newest name first: Gemini CLI renamed auto_edit to autoEdit. */
-const modes: Record<TurnInput['mode'], string[]> = { ask: ['default'], auto: ['autoEdit', 'auto_edit'], full: ['yolo'], plan: ['plan'] };
-const modeNames: Record<TurnInput['mode'], string> = { ask: 'Ask first', auto: 'Auto', full: 'Full access', plan: 'Plan' };
-const toolDetail = (call: Json) => (call.content ?? []).map((part: Json) => part.type === 'diff'
-  ? `${part.path}\n- ${part.oldText ?? ''}\n+ ${part.newText ?? ''}` : part.content?.text ?? '').join('\n');
+/**
+ * ACP mode IDs per Jarvis mode, as offered by agy acp 1.5. agy has no "approve everything" mode: Full access uses auto
+ * (edits and safe commands run) and Jarvis handles the remaining requests through its normal approval policy.
+ */
+const modes: Record<TurnInput['mode'], string> = { ask: 'default', auto: 'accept-edits', full: 'auto', plan: 'plan' };
+const toolDetail = (call: Json) => {
+  const parts = (call.content ?? []).map((part: Json) => part.type === 'diff'
+    ? `${part.path}\n- ${part.oldText ?? ''}\n+ ${part.newText ?? ''}` : part.content?.text ?? '').filter(Boolean).join('\n');
+  if (parts) return parts;
+  // agy describes commands in rawInput (CommandLine) rather than in content.
+  const input = call.rawInput ?? call.args;
+  if (typeof input?.CommandLine === 'string') return input.CommandLine;
+  return input && typeof input === 'object' ? JSON.stringify(input, null, 1) : '';
+};
+/** `agy usage --json` groups quota by model family; each bucket reports the fraction that remains. */
+export function antigravityWindows(report: Json): UsageWindow[] {
+  return (report.command?.data?.groups ?? []).flatMap((group: Json) => (group.buckets ?? []).flatMap((bucket: Json) => {
+    if (typeof bucket.remaining_fraction !== 'number' || !Number.isFinite(bucket.remaining_fraction)) return [];
+    const resetsAt = Date.parse(String(bucket.reset_time ?? ''));
+    return [{ label: `${group.name ?? 'Models'} · ${bucket.window === 'weekly' ? 'weekly' : bucket.window === '5h' ? '5 hours' : bucket.name ?? 'limit'}`,
+      usedPercent: Math.min(100, Math.max(0, 100 * (1 - bucket.remaining_fraction))), ...(resetsAt > Date.now() ? { resetsAt: Math.floor(resetsAt / 1000) } : {}) }];
+  }));
+}
 
-export class GeminiAgent implements Agent {
-  readonly id = 'gemini' as const;
-  readonly label = 'Gemini';
+export class AntigravityAgent implements Agent {
+  readonly id = 'antigravity' as const;
+  readonly label = 'Antigravity';
   private server: AcpConnection | undefined;
   private starting: Promise<AcpConnection> | undefined;
   private capabilities: Json = {};
   private sessions = new Set<string>();
-  /** Mode IDs this CLI offered in its last session/new or session/load reply. Resumed in-memory sessions reuse them. */
-  private offeredModes: string[] | undefined;
   private disposed = false;
-  private readonly discovery = new Set<GeminiAgent>();
+  private readonly discovery = new Set<AntigravityAgent>();
   constructor(private readonly executable: () => string, private readonly model: () => string,
     private readonly launch?: (path: string) => ChildProcessWithoutNullStreams | Promise<ChildProcessWithoutNullStreams>) {}
-  private find() { return locate(this.executable(), 'Install Gemini CLI (https://geminicli.com/docs/get-started/installation/) or set jarvis.geminiPath.'); }
+  private find() { return locate(this.executable(), 'Install the Antigravity CLI (https://antigravity.google/docs/cli/) or set jarvis.antigravityPath.'); }
   async check() { await this.find(); }
-  async connection() {
-    await this.check();
-    if (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY) return { label: 'Gemini · API key from environment' };
-    if (process.env.GOOGLE_GENAI_USE_VERTEXAI === 'true') return { label: 'Gemini · Vertex AI' };
-    const home = process.env.GEMINI_CLI_HOME || homedir();
-    const accounts = JSON.parse(await readFile(join(home, '.gemini', 'google_accounts.json'), 'utf8').catch(() => '{}')) as { active?: string };
-    if (!accounts.active) throw new ActionFailure('Sign in to Gemini from Accounts, or configure GEMINI_API_KEY before starting Jarvis.');
-    return { label: accounts.active };
+  /** The account itself is not exposed by agy; its quota report proves the sign-in works and fills the usage meter. */
+  async connection(): Promise<Connection> {
+    const launch = await launcher(await this.find());
+    let report: Json;
+    try {
+      const { stdout } = await exec(launch.file, [...launch.args, 'usage', '--json'], { env: childEnv(), timeout: 30_000, maxBuffer: 256_000, windowsHide: true });
+      report = JSON.parse(stdout);
+    } catch { throw new ActionFailure('Sign in to Antigravity from Accounts, or run "agy" once in a terminal.'); }
+    if (report.status !== 'SUCCESS') throw new ActionFailure('Sign in to Antigravity from Accounts, or run "agy" once in a terminal.');
+    const windows = antigravityWindows(report);
+    return { label: 'Antigravity · Google account', ...(windows.length ? { usage: { windows } } : {}) };
   }
   private connect(): Promise<AcpConnection> {
     if (this.disposed) return Promise.reject(new ActionFailure('This chat is closed.'));
     if (this.server?.alive) return Promise.resolve(this.server);
     this.starting ??= (async () => {
-      this.sessions.clear(); this.offeredModes = undefined;
+      this.sessions.clear();
       const path = await this.find();
       const command = await launcher(path);
-      const child = this.launch ? await this.launch(path) : spawn(command.file, [...command.args, '--acp'], { stdio: ['pipe', 'pipe', 'pipe'], env: childEnv(), windowsHide: true });
+      const child = this.launch ? await this.launch(path) : spawn(command.file, [...command.args, 'acp'], { stdio: ['pipe', 'pipe', 'pipe'], env: childEnv(), windowsHide: true });
       const server = new AcpConnection(child); this.server = server;
       if (this.disposed) { server.dispose(); throw new ActionFailure('This chat is closed.'); }
       const hello = await server.request('initialize', { protocolVersion: 1, clientInfo: { name: 'jarvis', version: '0.8.0' }, clientCapabilities: {} });
@@ -147,34 +164,14 @@ export class GeminiAgent implements Agent {
     finally { server.link = undefined; action.signal.removeEventListener('abort', abort); }
   }
   async logout() {
-    if (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || process.env.GOOGLE_GENAI_USE_VERTEXAI === 'true')
-      throw new ActionFailure('Gemini is using an environment credential. Remove it from the environment and restart Jarvis to disconnect it.');
-    // Use Gemini's own credential implementation, including encrypted keychain storage. No token copying or parsing.
-    const path = await this.find();
-    const launch = await launcher(path);
-    const cli = await realpath(launch.args.at(-1) || path);
-    let modulePath: string;
-    try {
-      const require = createRequire(cli);
-      const core = require.resolve('@google/gemini-cli-core');
-      modulePath = join(dirname(core), 'code_assist', 'oauth2.js');
-    } catch {
-      // npm's current distribution bundles the same exported core API next to gemini.js.
-      const core = (await readdir(dirname(cli))).sort().find(name => /^core-[\w-]+\.js$/.test(name));
-      if (!core) throw new ActionFailure('This Gemini installation does not expose account sign-out. Update Gemini CLI or run /auth signout in Gemini once.');
-      modulePath = join(dirname(cli), core);
-    }
-    const node = await locate('node', 'Install Node.js to manage the Gemini account.');
-    await authCommand({ file: node, args: [] }, ['--input-type=module', '-e',
-      'const core = await import(process.argv[1]); await core.clearCachedCredentialFile();', pathToFileURL(modulePath).href]);
-    this.resetConnection();
+    const server = await this.connect();
+    if (!this.capabilities.auth?.logout) throw new ActionFailure('This Antigravity CLI cannot sign out over ACP. Run /logout in "agy" instead.');
+    try { await server.request('logout', {}); } finally { this.resetConnection(); }
   }
   async catalog(cwd: string): Promise<AgentCatalog> {
-    await this.connection();
     if (this.disposed) throw new ActionFailure('This chat is closed.');
-    // ACP has no required unload method. Discovery must not accumulate sessions
-    // inside the conversation worker every time the catalog is refreshed.
-    const temporary = new GeminiAgent(this.executable, this.model, this.launch);
+    // ACP sessions stay loaded in the server; discovery uses its own short-lived process so refreshes do not pile up.
+    const temporary = new AntigravityAgent(this.executable, this.model, this.launch);
     this.discovery.add(temporary);
     try {
       const server = await temporary.connect();
@@ -183,21 +180,31 @@ export class GeminiAgent implements Agent {
         skills: [], providers: [], ...(session.models?.currentModelId ? { defaultModel: session.models.currentModelId } : {}) };
     } finally { this.discovery.delete(temporary); temporary.dispose(); }
   }
-  async list(_cwd: string) { return []; } // Jarvis archives persist Gemini conversations; ACP has no required list method.
+  async list(cwd: string): Promise<Conversation[]> {
+    const server = await this.connect();
+    if (!this.capabilities.sessionCapabilities?.list) return [];
+    const result = await server.request('session/list', { cwd });
+    return (result.sessions ?? []).filter((session: Json) => !session.cwd || session.cwd === cwd).slice(0, 50).map((session: Json) => ({
+      id: String(session.sessionId), title: String(session.title || 'Untitled conversation').replace(/\s+/g, ' ').slice(0, 120),
+      updatedAt: Date.parse(String(session.updatedAt ?? '')) || 0 }));
+  }
   async history(cwd: string, conversationId: string): Promise<HistoryMessage[]> {
     if (this.sessions.size && !this.sessions.has(conversationId)) this.resetConnection();
     const server = await this.connect(); const messages: HistoryMessage[] = [];
     const off = server.on(params => {
       if (params.sessionId !== conversationId) return;
       const update = params.update;
-      if (update?.content?.type === 'text' && ['user_message_chunk', 'agent_message_chunk'].includes(update.sessionUpdate))
-        messages.push({ role: update.sessionUpdate === 'user_message_chunk' ? 'user' : 'assistant', text: update.content.text });
+      if (update?.content?.type !== 'text' || !['user_message_chunk', 'agent_message_chunk'].includes(update.sessionUpdate)) return;
+      const role = update.sessionUpdate === 'user_message_chunk' ? 'user' : 'assistant';
+      // Replay may split one message into chunks; consecutive chunks of one role belong together.
+      const last = messages.at(-1);
+      if (last?.role === role) last.text += update.content.text; else messages.push({ role, text: update.content.text });
     });
     try { await server.request('session/load', { sessionId: conversationId, cwd, mcpServers: [] }); this.sessions.add(conversationId); return messages; }
     finally { off(); }
   }
   async complete(_request: Completion, _signal: AbortSignal): Promise<string> {
-    throw new ActionFailure('Gemini does not expose tool-free prompt enhancement through ACP. Choose Claude or Codex as the enhancement agent, or send as written.');
+    throw new ActionFailure('Antigravity does not expose tool-free prompt enhancement through ACP. Choose Claude or Codex as the enhancement agent, or send as written.');
   }
   async run(input: TurnInput, hooks: TurnHooks, signal: AbortSignal) {
     signal.throwIfAborted();
@@ -210,7 +217,7 @@ export class GeminiAgent implements Agent {
     /** Whether the turn produced anything visible: reply text or tool work. */
     let answered = false;
     const turnId = randomUUID();
-    const id = () => `gemini-${turnId}-${sequence}`;
+    const id = () => `antigravity-${turnId}-${sequence}`;
     const flush = () => {
       if (text) hooks.emit({ type: 'textDone', id: id(), text });
       if (thinking) hooks.emit({ type: 'thinkingDone', id: `${id()}-thinking`, text: thinking });
@@ -227,8 +234,9 @@ export class GeminiAgent implements Agent {
       } else if (['tool_call', 'tool_call_update'].includes(update.sessionUpdate)) {
         answered = true;
         flush();
+        const detail = toolDetail(update);
         hooks.emit({ type: 'tool', id: update.toolCallId, ...(update.title ? { title: update.title } : {}),
-          status: update.status === 'completed' ? 'done' : update.status === 'failed' ? 'error' : 'running', ...(update.content ? { output: clip(toolDetail(update), 6000) } : {}) });
+          status: update.status === 'completed' ? 'done' : update.status === 'failed' ? 'error' : 'running', ...(detail ? { output: clip(detail, 6000) } : {}) });
       } else if (update.sessionUpdate === 'usage_update' && update.size > 0) {
         hooks.emit({ type: 'usage', usage: { contextPercent: Math.min(100, 100 * update.used / update.size) } });
       }
@@ -236,10 +244,12 @@ export class GeminiAgent implements Agent {
     server.permission = async params => {
       if (signal.aborted || params.sessionId !== sessionId) return { outcome: { outcome: 'cancelled' } };
       const options: Json[] = params.options ?? [];
-      const answer = await hooks.ask({ kind: 'permission', title: params.toolCall?.title || 'Gemini tool request',
+      const pick = (kind: string) => options.find(option => option.kind === kind);
+      // The host owns Full access approvals too, including unattended refusal rules and live mode changes.
+      const answer = await hooks.ask({ kind: 'permission', title: params.toolCall?.title || 'Antigravity tool request',
         detail: clip(toolDetail(params.toolCall ?? {}), 8000), canAlways: options.some(option => option.kind === 'allow_always') }, signal);
       const kind = answer.kind === 'permission' ? answer.decision === 'allow' ? 'allow_once' : answer.decision === 'always' ? 'allow_always' : 'reject_once' : 'reject_once';
-      const chosen = options.find(option => option.kind === kind) ?? (kind === 'allow_always' ? options.find(option => option.kind === 'allow_once') : undefined);
+      const chosen = pick(kind) ?? (kind === 'allow_always' ? pick('allow_once') : undefined);
       return { outcome: chosen ? { outcome: 'selected', optionId: chosen.optionId } : { outcome: 'cancelled' } };
     };
     // Killing an unresponsive worker also settles all outstanding requests and approvals.
@@ -249,24 +259,17 @@ export class GeminiAgent implements Agent {
     try {
       let session: Json;
       if (sessionId) {
-        if (!this.capabilities.loadSession && !this.sessions.has(sessionId)) throw new ActionFailure('This Gemini CLI cannot resume saved sessions. Start a new conversation.');
+        if (!this.capabilities.loadSession && !this.sessions.has(sessionId)) throw new ActionFailure('This Antigravity CLI cannot resume saved sessions. Start a new conversation.');
         session = this.sessions.has(sessionId) ? {} : await server.request('session/load', { sessionId, cwd: input.cwd, mcpServers: [] });
       } else { session = await server.request('session/new', { cwd: input.cwd, mcpServers: [] }); sessionId = session.sessionId; }
       signal.throwIfAborted();
-      if (!sessionId) throw new ActionFailure('Gemini did not create a session.');
+      if (!sessionId) throw new ActionFailure('Antigravity did not create a session.');
       this.sessions.add(sessionId); hooks.emit({ type: 'session', id: sessionId });
-      if (Array.isArray(session.modes?.availableModes)) this.offeredModes = session.modes.availableModes.map((mode: Json) => String(mode.id));
-      // Fail closed if the CLI cannot enforce the requested permission mode, especially plan-only.
-      const modeId = this.offeredModes ? modes[input.mode].find(candidate => this.offeredModes!.includes(candidate)) : modes[input.mode][0];
-      if (!modeId) throw new ActionFailure(`This Gemini CLI does not support ${input.mode} mode. Update Gemini CLI or choose another mode.`);
-      try { await server.request('session/set_mode', { sessionId, modeId }); }
-      catch (error) {
-        // Gemini refuses edit-without-asking modes in folders it does not trust; say how to fix it instead of "Internal error".
-        if (error instanceof ActionFailure && /untrusted folder/i.test(error.message)) {
-          throw new ActionFailure(`Gemini will not run in ${modeNames[input.mode]} mode in a folder it does not trust (${input.cwd}). Trust it in Gemini (start "gemini" in that folder and run /permissions trust), or switch this chat to Ask first or Plan.`);
-        }
-        throw error;
-      }
+      // Fail closed if the CLI does not offer the requested permission mode, especially plan-only.
+      const offered: string[] | undefined = Array.isArray(session.modes?.availableModes) ? session.modes.availableModes.map((mode: Json) => String(mode.id)) : undefined;
+      const modeId = modes[input.mode];
+      if (offered && !offered.includes(modeId)) throw new ActionFailure(`This Antigravity CLI does not support ${input.mode} mode. Update the Antigravity CLI or choose another mode.`);
+      await server.request('session/set_mode', { sessionId, modeId });
       const modelId = input.model || this.model();
       if (modelId) await server.request('session/set_model', { sessionId, modelId });
       accepting = true;
@@ -279,11 +282,10 @@ export class GeminiAgent implements Agent {
         ...(typeof result.usage.inputTokens === 'number' ? { inputTokens: result.usage.inputTokens } : {}),
         ...(typeof result.usage.outputTokens === 'number' ? { outputTokens: result.usage.outputTokens } : {}),
       } });
-      if (!signal.aborted && result.stopReason !== 'end_turn') throw new ActionFailure(`Gemini stopped: ${result.stopReason || 'unknown reason'}.`);
-      // After retrying an empty or thinking-only model response itself, the CLI ends the turn with nothing and drops
-      // the message from the session. That is not an answer. Commands ("/", "$") may legitimately print nothing.
+      if (!signal.aborted && result.stopReason !== 'end_turn') throw new ActionFailure(`Antigravity stopped: ${result.stopReason || 'unknown reason'}.`);
+      // A turn that ends with nothing is not an answer. Commands ("/", "$") may legitimately print nothing.
       if (!signal.aborted && !answered && !/^[/$]/.test(input.text.trim())) {
-        throw new ActionFailure('Gemini finished without replying: the model returned an empty response. Your message was not kept in the Gemini conversation; send it again.');
+        throw new ActionFailure('Antigravity finished without replying: the model returned an empty response. Send your message again.');
       }
       if (!signal.aborted) hooks.emit({ type: 'done' });
     } finally { off(); server.permission = undefined; signal.removeEventListener('abort', abort); clearTimeout(cancelTimer); }

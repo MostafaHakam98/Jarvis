@@ -40,24 +40,25 @@ export function mcpArguments(request:McpRequest):string[] {
   if(action==='list')return ['mcp','list',...(agent==='codex'?['--json']:[])];
   if(!name||!namePattern.test(name))throw new Error('Enter a server name using letters, numbers, dots, hyphens or underscores.');
   if(action==='login'){
-    if(agent==='gemini')throw new Error('Authenticate Gemini MCP servers through its native /mcp auth command.');
+    if(agent==='antigravity')throw new Error('Antigravity has no MCP sign-in command. Add the server with its headers, or sign in from the agy CLI.');
     return ['mcp','login',name,'--no-browser'];
   }
+  // agy mcp has no scopes: its servers are always global.
+  const scoped=agent==='claude'?['--scope','user']:[];
   if(action==='remove'){
     if(!request.confirmed)throw new Error('Confirm removal of this provider connection first.');
-    return ['mcp','remove',...(agent==='codex'?[]:['--scope','user']),name];
+    return ['mcp','remove',...scoped,name];
   }
   if(action==='enable'||action==='disable'){
-    if(agent!=='gemini')throw new Error('Use the native provider configuration to toggle this server.');
+    if(agent!=='antigravity')throw new Error('Use the native provider configuration to toggle this server.');
     return ['mcp',action,name];
   }
   if(action!=='add')throw new Error('Unsupported MCP operation.');
   if(!request.confirmed)throw new Error('Review and confirm this MCP connection before adding it.');
   if(!request.target?.trim())throw new Error('Enter a command or server URL.');
-  const scoped=agent==='codex'?[]:['--scope','user'];
   if(request.transport==='http'){
     const url=mcpWebUrl(request.target);
-    return agent==='codex'?['mcp','add',name,'--url',url]:['mcp','add',...scoped,'--transport','http',name,url];
+    return agent==='codex'?['mcp','add',name,'--url',url]:agent==='antigravity'?['mcp','add','--type','http',name,url]:['mcp','add',...scoped,'--transport','http',name,url];
   }
   if(request.transport!=='stdio'||/[\0\r\n]/.test(request.target)||request.target.startsWith('-'))throw new Error('Choose HTTP or a single executable name/path for stdio.');
   return agent==='codex'?['mcp','add',name,'--',request.target,...(request.args??[])]:['mcp','add',...scoped,name,'--',request.target,...(request.args??[])];
@@ -71,7 +72,7 @@ export class McpManager {
     if(agent==='claude'&&process.env.CLAUDE_CONFIG_DIR)throw new Error('A custom Claude configuration directory is active. Use its native CLI for advanced edits.');
     return agent==='codex'?join(process.env.CODEX_HOME??join(homedir(),'.codex'),'config.toml')
       :agent==='claude'?join(homedir(),'.claude.json')
-      :join(homedir(),'.gemini','settings.json');
+      :join(homedir(),'.gemini','config','mcp_config.json');
   }
   private async launch(agent:AgentId):Promise<Launch>{if(this.resolveLaunch)return this.resolveLaunch(agent);return launcher(await locate(this.path(agent), 'Install this provider CLI before managing its MCP servers.'));}
   async list(agent:AgentId):Promise<McpServer[]>{

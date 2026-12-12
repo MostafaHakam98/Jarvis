@@ -6,7 +6,7 @@ const node = <K extends keyof HTMLElementTagNameMap>(tag: K, text = '', classNam
   const item = document.createElement(tag); item.textContent = text; if (className) item.className = className; return item;
 };
 const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
-const AGENTS: AgentId[] = ['claude', 'codex', 'gemini'];
+const AGENTS: AgentId[] = ['claude', 'codex', 'antigravity'];
 const MODES: { value: RoutineMode; label: string }[] = [
   { value: 'ask', label: 'Ask before changes' }, { value: 'plan', label: 'Plan only' }, { value: 'auto', label: 'Auto (within the phone ceiling)' },
 ];

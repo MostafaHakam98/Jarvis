@@ -269,7 +269,7 @@ export async function startWorkspace() {
     }
     if (message.type === 'routinesStatus') { for (const id of frames.keys()) deliver(id, message); return; }
     switch (message.type) {
-      case 'autopilot': autopilot.receive(message); paintAutopilotButton(message.snapshot); return;
+      case 'autopilot': autopilot.receive(message); paintAutopilotButton(message.snapshot); if (message.done === 'chat' && !message.problem) toChats(); return;
       case 'catchupPanel': showCatchup(message.open, false); return;
       case 'catchupBusy': catchup.loading(message.text); return;
       case 'catchup':
@@ -288,6 +288,8 @@ export async function startWorkspace() {
       for (const id of frames.keys()) deliver(id, { type: 'remoteSheet', remote: message.remote });
       return;
     }
+    // Toolbar dialogs render inside the active chat, hidden by docked panes in narrow views.
+    if (message.type === 'connectionsForm' || message.type === 'awayForm' || message.type === 'routinesForm') toChats();
     if (message.type !== 'workspace') { deliver(active, message); return; }
     const nextKey = JSON.stringify([message.active, message.split, message.chats.map(chat => chat.id)]);
     const changed = nextKey !== layoutKey;

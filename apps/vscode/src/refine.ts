@@ -16,7 +16,7 @@ export interface Refiner {
 }
 export interface RefineSettings { mode: RefineMode; agent: AgentId | 'same'; model: string; provider?: string }
 
-const names: Record<AgentId, string> = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini' };
+const names: Record<AgentId, string> = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
 
 /** Short replies ("yes", "go on"), slash commands and shell escapes are sent untouched. */
 export function worthRefining(text: string): boolean {
