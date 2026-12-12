@@ -248,6 +248,7 @@ export class RemoteControl {
   attach(workspace: RemoteWorkspace | undefined, folder: string | undefined) {
     if (this.folder !== folder || this.workspace !== workspace) this.away?.reset();
     this.workspace = workspace; this.folder = folder;
+    workspace?.setContext?.(id => folder ? this.autopilots.chatContext(folder, id) : Promise.resolve(undefined));
     this.bridge.attach(workspace, folder);
     // Approvals made before identities existed learn theirs while their folder is still in place.
     if (folder) void this.repositoryChange(() => this.repositories.recordIdentities()).catch(() => {});
@@ -546,10 +547,10 @@ export class RemoteControl {
     if (!this.options.routineSession) throw new Error('Background execution is unavailable in this Jarvis build.');
     const folder = await worktreeOf(repo.path, scope.workdir, signal);
     // Unattended Autopilot turns: Claude and Codex run with Jarvis answering their requests within the refusal list (Codex
-    // in a workspace sandbox without network access, so network commands ask Jarvis). Gemini's full mode cannot ask Jarvis, so it keeps Auto, which asks your
-    // phone before commands. Never above the ceiling.
+    // in a workspace sandbox without network access, so network commands ask Jarvis). Antigravity stays in accept-edits:
+    // its native auto mode may execute commands without a permission request, bypassing Jarvis's refusal list. Never above the ceiling.
     const allowed = this.options.settings.get<string>('remoteModeCeiling', 'ask') === 'auto';
-    const mode = (task.mode === 'auto' || task.mode === 'full') && !allowed ? 'ask' : task.mode === 'full' && task.agent === 'gemini' ? 'auto' : task.mode;
+    const mode = (task.mode === 'auto' || task.mode === 'full') && !allowed ? 'ask' : task.mode === 'full' && task.agent === 'antigravity' ? 'auto' : task.mode;
     const session = this.options.routineSession({ ...task, mode }, folder);
     const store = stateStore(this.options.state);
     const bridge = new RemoteBridge({
@@ -609,7 +610,7 @@ export class RemoteControl {
       '/routine notify <name> always|changes|failures: changes sends only meaningful differences',
       '/routine deliver <name> telegram,email: email needs /email add first',
       '/routine catchup <name> once|skip: after downtime, run once or wait for the next slot',
-      '/routine limit <name> <minutes>, /routine agent <name> claude|codex|gemini, /routine mode <name> ask|auto|plan, /routine task <name> -- <new task>',
+      '/routine limit <name> <minutes>, /routine agent <name> claude|codex|antigravity, /routine mode <name> ask|auto|plan, /routine task <name> -- <new task>',
       '/routine tz <Area/City>: default timezone. /routine quiet 22:00-07:00|off: hold reports, then send one digest.',
       '/agenda [hours]: what runs next. Jobs run only while this host is on and Telegram is connected; missed slots are never replayed in a burst.'].join('\n');
     if (!owner) return 'Pair your phone first.';
@@ -661,7 +662,7 @@ export class RemoteControl {
       await this.routines.change(target, action as 'pause' | 'resume' | 'run' | 'stop' | 'remove'); return `${target}: ${action === 'run' ? 'queued to run once' : action === 'remove' ? 'removed' : action === 'resume' ? 'resumed' : action === 'pause' ? 'future runs paused' : 'stopped and paused'}.`;
     }
     if (action === 'agent') {
-      if (!AGENT_IDS.includes(value as AgentId)) return 'Choose claude, codex or gemini.';
+      if (!AGENT_IDS.includes(value as AgentId)) return 'Choose claude, codex or antigravity.';
       await this.routines.configure(target, { agent: value as AgentId }); return `${target}: agent ${value}.`;
     }
     if (action === 'mode') {
@@ -723,7 +724,7 @@ export class RemoteControl {
       'Add acceptance criteria on following lines that start with "- ".',
       'Jarvis plans read-only, sends the plan with its verification commands for approval, then runs one step at a time. It runs each check itself, repairs a failed step once, pauses at checkpoints and asks you before anything uncertain.',
       '/mission show <name> | plan <name> | approve <name> | replan <name> -- <notes> | abort <name> | remove <name>',
-      '/mission agent <name> claude|codex|gemini (keeps the objective and results) | mode <name> ask|auto',
+      '/mission agent <name> claude|codex|antigravity (keeps the objective and results) | mode <name> ask|auto',
       '/mission verify <name> <step> -- <command|none> | deliver <name> telegram,email',
       '/decisions lists everything waiting for you; /decide <id> <option>.'].join('\n');
     if (action === 'new') {
@@ -742,7 +743,7 @@ export class RemoteControl {
     if (action === 'abort') { await this.missions.abort(mission.name); return `${mission.name}: aborted. Changes already made stay in the repository.`; }
     if (action === 'remove') { await this.missions.remove(mission.name); return `${mission.name}: removed.`; }
     if (action === 'agent') {
-      if (!AGENT_IDS.includes(value as AgentId)) return 'Choose claude, codex or gemini.';
+      if (!AGENT_IDS.includes(value as AgentId)) return 'Choose claude, codex or antigravity.';
       await this.missions.configure(mission.name, { agent: value as AgentId }); return `${mission.name}: later steps use ${value}, briefed from the mission capsule.`;
     }
     if (action === 'mode') {
@@ -917,6 +918,13 @@ export class RemoteControl {
     const need = <T>(value: T | undefined, what: string): T => { if (value === undefined || value === '') throw new Error(`Choose ${what} first.`); return value; };
     switch (request.action) {
       case 'status': return reply();
+      case 'chat': {
+        const autopilot = this.autopilots.find(need(request.name, 'an Autopilot'));
+        if (!this.folder || !this.workspace?.compose) throw new Error('Open the Autopilot repository in a chat window first.');
+        await this.autopilots.chatContext(this.folder, autopilot.id);
+        if (!this.workspace.compose(`Autopilot: ${autopilot.name}`, '', autopilot.id)) throw new Error('Close an idle chat first: the chat limit has been reached.');
+        return reply({ notice: `Chat opened for ${autopilot.name}. Ask about progress or request a local preview. Autopilot keeps its current state.` });
+      }
       case 'save': case 'check': {
         const spec = need(request.spec, 'the Autopilot settings') as AutopilotSpec;
         const repo = this.repositories.resolve(spec.repository);

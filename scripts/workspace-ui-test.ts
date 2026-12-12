@@ -26,8 +26,8 @@ try {
         window.posted = []; window.chatStates = {}; window.ids = ['main']; window.active = 'main'; window.split = false;
         window.emit = message => window.postMessage(message, '*');
         window.layout = () => window.emit({ type: 'workspace', chats: window.ids.map(id => ({ id, title: id === 'main' ? 'First chat' : 'Second chat', busy: true, waiting: false })), active: window.active, split: window.split });
-        window.state = id => window.chatStates[id] ??= { workspace: 'fixture', agents: { gemini: { ready: true }, claude: { ready: true }, codex: { ready: true } }, chat: { agent: 'claude', mode: 'ask', busy: false, attachments: [] }, autoSend: true, refine: { mode: 'auto', by: 'Claude' }, voice: { phase: 'idle', hasKey: false, stopsOnSilence: true },
-          composer: { loading: false, catalogs: { gemini: { models: [], skills: [], providers: [] }, claude: { models: [{ id: 'sonnet', label: 'Sonnet', efforts: [] }, { id: 'opus', label: 'Opus', efforts: [] }], skills: [], providers: [] }, codex: { models: [{ id: 'codex-test', label: 'Codex test model', efforts: [] }], skills: [], providers: [] } }, execution: { gemini: { model: '', provider: '' }, claude: { model: '', provider: '' }, codex: { model: '', provider: '' } }, enhance: { agent: 'claude', model: '', provider: '' } } };
+        window.state = id => window.chatStates[id] ??= { workspace: 'fixture', agents: { antigravity: { ready: true }, claude: { ready: true }, codex: { ready: true } }, chat: { agent: 'claude', mode: 'ask', busy: false, attachments: [] }, autoSend: true, refine: { mode: 'auto', by: 'Claude' }, voice: { phase: 'idle', hasKey: false, stopsOnSilence: true },
+          composer: { loading: false, catalogs: { antigravity: { models: [], skills: [], providers: [] }, claude: { models: [{ id: 'sonnet', label: 'Sonnet', efforts: [] }, { id: 'opus', label: 'Opus', efforts: [] }], skills: [], providers: [] }, codex: { models: [{ id: 'codex-test', label: 'Codex test model', efforts: [] }], skills: [], providers: [] } }, execution: { antigravity: { model: '', provider: '' }, claude: { model: '', provider: '' }, codex: { model: '', provider: '' } }, enhance: { agent: 'claude', model: '', provider: '' } } };
         window.acquireVsCodeApi = () => ({ getState: () => JSON.parse(localStorage.getItem('workspaceTest') || 'null'), setState: state => localStorage.setItem('workspaceTest', JSON.stringify(state)), postMessage: message => {
           window.posted.push(message);
           if (message.type === 'workspaceReady') window.layout();
@@ -139,6 +139,23 @@ try {
       await first.locator('#remoteSetting button:has-text("Disconnect")').click();
       assert.equal(await page.evaluate('window.posted.at(-1).message.type'), 'remoteDisconnect');
       await first.locator('.sheetHead button').click();
+      // Toolbar dialogs live in the chat frame, which docked panes hide in a narrow sidebar.
+      for (const width of [760, 1100]) for (const mode of ['autopilot', 'catchup']) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.locator(`#${mode}Button`).click();
+        assert.equal(await page.locator('iframe[data-chat="main"]').isVisible(), width >= 900);
+        await page.locator('#connections').click();
+        assert.deepEqual(await page.evaluate('window.posted.at(-1)'), { type: 'connections' });
+        await page.evaluate(() => (window as any).emit({ type: 'connectionsForm', remote: { token: 'none', on: false, connected: false, status: '' } }));
+        await first.locator('#sheetTitle', { hasText: 'Connections' }).waitFor({ timeout: 5000 });
+        assert.ok(await page.locator('iframe[data-chat="main"]').isVisible(), 'Connections reveals its chat frame');
+        assert.equal(await page.locator(`#${mode}Pane`).isVisible(), width >= 900, 'wide views keep the docked pane');
+        assert.equal(await first.locator('#remoteToken').getAttribute('type'), 'password');
+        await page.screenshot({ path: `.tmp/ui/workspace-${app}-${theme}-${mode}-connections-${width}.png`, animations: 'disabled' });
+        await first.locator('.sheetHead button').click();
+        if (width >= 900) await page.locator(`#${mode}Button`).click();
+        assert.equal(await first.locator('#input').inputValue(), 'Draft for first chat', 'opening Connections preserves the chat draft');
+      }
       assert.equal(await page.locator('#remoteIndicator').getAttribute('aria-label'), 'Telegram online');
       assert.match((await page.getAttribute('#remoteIndicator', 'title'))!, /Connected as @fixture_bot\. Paired with Mostafa\./);
       await page.locator('.chatWorkspaceBar').screenshot({ path: `.tmp/ui/workspace-${app}-${theme}-telegram-connected.png` });
@@ -334,6 +351,21 @@ try {
     assert.equal(await page.locator('body').getAttribute('data-jarvis-theme'),'forest','workspace appearance survives reload');
     assert.equal(await first.locator('body').getAttribute('data-jarvis-theme'),'forest');
     assert.equal(await first.locator('#input').inputValue(), 'Draft for first chat', 'scoped drafts survive reload');
+    if (app === 'desktop') {
+      await first.locator('#optionsButton').click();
+      await first.locator('[data-theme="host"]').click();
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      const rail = await page.locator('.chatWorkspaceBar').boundingBox();
+      const pane = await page.locator('#chatPanes').boundingBox();
+      assert.ok(rail && pane && rail.width <= 200 && pane.x >= rail.x + rail.width, 'wide desktop docks navigation beside the chat');
+      assert.ok(await page.locator('.workspaceBrand').isVisible());
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await first.locator('#emptyTitle').waitFor();
+      await page.screenshot({ path: `.tmp/ui/release-workspace-${theme}-1440.png`, animations: 'disabled' });
+      await page.setViewportSize({ width: 650, height: 900 });
+      assert.equal(await page.locator('.workspaceBrand').isVisible(), false, 'navigation returns to the compact toolbar');
+      assert.ok((await page.locator('.chatWorkspaceBar').boundingBox())!.height < 55);
+    }
     assert.deepEqual(errors, [], `${app}, ${theme}: no workspace or iframe errors`);
     console.log(`PASS workspace ${app}, ${theme}: split, switching, images, streams, scroll, drafts and narrow panel`);
     await page.close();

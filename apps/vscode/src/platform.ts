@@ -37,6 +37,8 @@ export interface PickOptions<T> {
 export interface EditorContext { path: string; languageId: string; selection?: { text: string; startLine: number; endLine: number } }
 
 export interface Platform {
+  /** Live background-work context for the foreground chat. Never grants additional permissions. */
+  turnContext?(): Promise<import('./chat.js').TurnContext | undefined>;
   /** Stable pane identity for host-local recovery; routines use their scheduler's separate recovery policy. */
   workRecovery?: string | false;
   /** Stable profile data directory; recovery must not follow a shared/downloaded speech-model directory. */

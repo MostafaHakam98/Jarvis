@@ -16,10 +16,11 @@ export function loginLink(output: string): string | undefined {
   return undefined;
 }
 
-export async function authCommand(launch: Launch, args: string[], action?: AccountAction): Promise<void> {
+/** account: the environment of the account to change (its CLI home variable), empty for the CLI's main login. */
+export async function authCommand(launch: Launch, args: string[], action?: AccountAction, account: Record<string, string> = {}): Promise<void> {
   action?.signal.throwIfAborted();
   await new Promise<void>((resolve, reject) => {
-    const env = { ...childEnv() }; delete env.CLAUDECODE;
+    const env = { ...childEnv(account) }; delete env.CLAUDECODE;
     const child = spawn(launch.file, [...launch.args, ...args], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let output = ''; let lastLink = '';
     const abort = () => { child.kill(); reject(new ActionFailure('Sign-in cancelled.')); };

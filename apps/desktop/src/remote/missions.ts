@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { UsageLimitReached, type AgentId } from '../../../vscode/src/agents/types.js';
+import { currentAgent, UsageLimitReached, type AgentId } from '../../../vscode/src/agents/types.js';
 import type { DesktopState } from '../platform.js';
 import type { JsonFile } from '../store.js';
 import type { Pairing } from './bridge.js';
@@ -197,7 +197,8 @@ export class Missions {
   private all(): Mission[] {
     const data = this.host.state.data.global.missions;
     if (!Array.isArray(data)) { this.host.state.data.global.missions = []; return this.host.state.data.global.missions as Mission[]; }
-    return (data as Mission[]).filter(item => !!item && typeof item.id === 'string' && NAME.test(item.name) && Array.isArray(item.steps) && typeof item.owner?.userId === 'string');
+    return (data as Mission[]).filter(item => !!item && typeof item.id === 'string' && NAME.test(item.name) && Array.isArray(item.steps) && typeof item.owner?.userId === 'string')
+      .map(item => { item.agent = currentAgent(item.agent); for (const step of item.steps) if (step?.agent) step.agent = currentAgent(step.agent); return item; });
   }
   private owned(mission: Mission) { const me = this.host.pairing(); return !!me && me.userId === mission.owner.userId && me.chatId === mission.owner.chatId; }
   list(): Mission[] { return this.all().filter(mission => this.owned(mission)); }

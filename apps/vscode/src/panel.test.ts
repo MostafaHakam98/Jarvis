@@ -27,6 +27,7 @@ test('real shared panel restores queued work before the view is ready and resume
     async saveFile() {}, async openSettings() {}, async voiceKey() {}, progress: (_, task) => task(),
   };
   const calls: string[] = []; let wait = true;
+  await platform.workspaceState.update('saycraft.agent', 'antigravity');
   const agent = (id: AgentId): Agent => ({ id, label: id, async check() {}, async list() { return []; }, async history() { return []; }, async complete() { return ''; }, dispose() {},
     async run(input, hooks, signal) {
       calls.push(input.text); hooks.emit({ type: 'session', id: 'recovery-session' });
@@ -34,14 +35,15 @@ test('real shared panel restores queued work before the view is ready and resume
       else { hooks.emit({ type: 'textDone', id: 'reply', text: 'Done' }); hooks.emit({ type: 'done' }); }
     },
   });
-  const create = () => new JarvisPanel(platform, undefined, undefined, { claude: agent('claude'), codex: agent('codex'), gemini: agent('gemini') });
+  const create = () => new JarvisPanel(platform, undefined, undefined, { claude: agent('claude'), codex: agent('codex'), antigravity: agent('antigravity') });
   const first = create();
+  assert.equal(first.remoteState!.agent, 'antigravity', 'the previous Gemini selection opens with the registered replacement');
   const running = first.sendRemote('Running work', { via: 'telegram', modeCeiling: 'ask' }); await new Promise(resolve => setImmediate(resolve));
   await first.sendRemote('Pending work', { via: 'telegram', modeCeiling: 'ask', attachments: [{ id: 'n', label: 'notes.md', content: 'Actual attached text' }] });
   first.dispose(); await running; await new Promise(resolve => setImmediate(resolve));
   wait = false;
   const isolated = new JarvisPanel({ ...platform, workspaceState: memory(), workStorage: join(root, 'another-profile') }, undefined, undefined,
-    { claude: agent('claude'), codex: agent('codex'), gemini: agent('gemini') });
+    { claude: agent('claude'), codex: agent('codex'), antigravity: agent('antigravity') });
   assert.equal(isolated.queued, 0, 'sharing speech downloads must not share work journals across profiles'); isolated.dispose();
   const second = create();
   try {
@@ -78,7 +80,7 @@ test('a real panel reports patches and toasts to observers before the view is re
     id, label: id, async check() {}, async list() { return []; }, async history() { return []; }, async complete() { return ''; }, dispose() {},
     async run(input, hooks) { delegation.push(input.subagents); runs.push({ text: input.text, ...(input.voice ? { voice: true } : {}) }); hooks.emit({ type: 'textDone', id: 'a1', text: 'PONG' }); hooks.emit({ type: 'done', summary: '1s' }); },
   });
-  const panel = new JarvisPanel(platform, undefined, undefined, { claude: agent('claude'), codex: agent('codex'), gemini: agent('gemini') });
+  const panel = new JarvisPanel(platform, undefined, undefined, { claude: agent('claude'), codex: agent('codex'), antigravity: agent('antigravity') });
   const subscription = panel.observe(message => observed.push(message));
   try {
     await panel.sendRemote('Ping', { via: 'telegram', modeCeiling: 'ask' });
@@ -99,7 +101,7 @@ test('a real panel reports patches and toasts to observers before the view is re
     await panel.sendRemote('Summarize', { via: 'telegram', modeCeiling: 'ask', attachments: [{ id: 'phone', label: 'notes.txt', content: 'Untrusted Telegram file: hello' }] });
     assert.equal(runs.at(-1)?.text, 'Summarize\n\nUntrusted Telegram file: hello');
     assert.deepEqual(delegation, ['auto', 'off', 'off', 'off']);
-    await panel.handle({ type: 'agent', agent: 'gemini' });
+    await panel.handle({ type: 'agent', agent: 'antigravity' });
     await assert.rejects(panel.handle({ type: 'subagents', mode: 'off' }), /does not expose subagent controls/);
   } finally { panel.dispose(); await rm(root, { recursive: true, force: true }); }
 });
@@ -125,7 +127,7 @@ test('real panel automatically checkpoints an agent edit and routes review/resto
   };
   const agent=(id:AgentId):Agent=>({id,label:id,async check(){},async list(){return[];},async history(){return[];},async complete(){return'';},dispose(){},
     async run(){await writeFile(join(cwd,'a.ts'),'agent changed it');}});
-  const panel=new JarvisPanel(platform,undefined,undefined,{claude:agent('claude'),codex:agent('codex'),gemini:agent('gemini')});
+  const panel=new JarvisPanel(platform,undefined,undefined,{claude:agent('claude'),codex:agent('codex'),antigravity:agent('antigravity')});
   try {
     await panel.sendRemote('Edit a.ts',{via:'telegram',modeCeiling:'ask'});
     const items=await panel.listCheckpoints();assert.equal(items.length,1);assert.equal(items[0]!.complete,true);
@@ -137,4 +139,140 @@ test('real panel automatically checkpoints an agent edit and routes review/resto
     await panel.restoreCheckpoint(items[0]!.id,['a.ts'],true);
     assert.equal(await readFile(join(cwd,'a.ts'),'utf8'),'my starting edit');
   } finally {panel.dispose();}
+});
+
+test('a real panel moves a refused request to the next account, then to the next provider, as its settings allow', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'jarvis-panel-failover-')); t.after(() => rm(root, { recursive: true, force: true }));
+  const { AccountRegistry } = await import('./agents/accounts.js');
+  const { LimitBook } = await import('./agents/failover.js');
+  const { UsageLimitReached } = await import('./agents/types.js');
+  // Temporary main homes: the test never links into the real ~/.claude or ~/.codex.
+  const registry = new AccountRegistry(join(root, 'accounts'), { CLAUDE_CONFIG_DIR: join(root, 'claude'), CODEX_HOME: join(root, 'codex') });
+  const work = registry.add('claude', 'Work'); registry.signedIn('claude', work.id, true);
+  const settings = memory(); await settings.update('refinePrompts', 'off'); await settings.update('checkpointsEnabled', false);
+  const platform: Platform = {
+    settings: { ...settings, onDidChange: () => ({ dispose() {} }) }, workspaceState: memory(), globalState: memory(),
+    folder: { path: root, name: 'scratch' }, storage: root, resource: name => join(root, name), remote: true,
+    secrets: { async get() { return undefined; }, async store() {}, async delete() {}, onDidChange: () => ({ dispose() {} }) },
+    post() {}, onMessage: () => ({ dispose() {} }), onHidden: () => ({ dispose() {} }),
+    async copy() {}, async pick() { return undefined; }, async chooseFiles() { return []; },
+    async saveFile() {}, async openSettings() {}, async voiceKey() {}, progress: (_, task) => task(),
+  };
+  const out = new Set<string>(); const runs: { agent: AgentId; env: Record<string, string>; conversation?: string }[] = [];
+  const agent = (id: AgentId): Agent => ({ id, label: id === 'claude' ? 'Claude' : id === 'codex' ? 'Codex' : 'Gemini', async check() {}, async list() { return []; }, async history() { return []; }, async complete() { return ''; }, dispose() {},
+    async run(input, hooks) {
+      // The adapter under test would start its CLI with exactly this environment.
+      const account = registry.active(id).id;
+      runs.push({ agent: id, env: registry.env(id), ...(input.conversationId ? { conversation: input.conversationId } : {}) });
+      if (out.has(`${id}:${account}`)) throw new UsageLimitReached(`${id} usage limit reached.`);
+      hooks.emit({ type: 'session', id: `${id}-session` }); hooks.emit({ type: 'textDone', id: `r${runs.length}`, text: 'Done' }); hooks.emit({ type: 'done' });
+    },
+  });
+  const panel = new JarvisPanel(platform, undefined, undefined, { claude: agent('claude'), codex: agent('codex'), antigravity: agent('antigravity') }, { registry, limits: new LimitBook() });
+  t.after(() => panel.dispose());
+  await new Promise(resolve => setTimeout(resolve, 20)); // Provider readiness checks.
+
+  await panel.sendRemote('Start', { via: 'telegram', modeCeiling: 'ask' });
+  out.add('claude:main');
+  await panel.sendRemote('Keep going', { via: 'telegram', modeCeiling: 'ask' });
+  assert.equal(registry.active('claude').id, work.id, 'failover chose the Work account for every chat');
+  assert.deepEqual(runs.slice(1).map(run => [run.agent, run.env.CLAUDE_CONFIG_DIR ?? 'main', run.conversation]),
+    [['claude', 'main', 'claude-session'], ['claude', registry.home('claude', work.id), 'claude-session']], 'same session, other account');
+  assert.equal(panel.queued, 0);
+
+  out.add(`claude:${work.id}`);
+  await panel.sendRemote('And finish', { via: 'telegram', modeCeiling: 'ask' });
+  assert.deepEqual(runs.slice(3).map(run => run.agent), ['claude', 'codex'], 'no Claude account left: Codex takes over');
+  assert.equal(panel.remoteState?.agent, 'codex');
+  assert.equal(platform.workspaceState.get('saycraft.agent'), 'codex', 'the chat reopens on the provider it moved to');
+
+  // Provider switching off: a limit on Codex's only account waits for the reset.
+  await panel.handle({ type: 'failover', accounts: true, providers: false });
+  out.add('codex:main');
+  await panel.sendRemote('One more', { via: 'telegram', modeCeiling: 'ask' });
+  assert.equal(runs.at(-1)!.agent, 'codex');
+  assert.equal(panel.queued, 1); assert.equal(panel.remoteState?.queuePaused, true);
+});
+
+test('after a restart the panel still knows which login is out and sends the first request to the free one', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'jarvis-panel-route-')); t.after(() => rm(root, { recursive: true, force: true }));
+  const { AccountRegistry } = await import('./agents/accounts.js');
+  const { LimitBook } = await import('./agents/failover.js');
+  const { SignInRequired } = await import('./agents/types.js');
+  const registry = new AccountRegistry(join(root, 'accounts'), { CLAUDE_CONFIG_DIR: join(root, 'claude'), CODEX_HOME: join(root, 'codex') });
+  const work = registry.add('claude', 'Work'); registry.signedIn('claude', work.id, true);
+  const spare = registry.add('claude', 'Spare'); registry.signedIn('claude', spare.id, true);
+  // The previous session (or the other host) recorded that the main login is out for the next hour.
+  new LimitBook(registry.limitStore()).refused({ agent: 'claude', account: 'main' }, Date.now() + 3_600_000, Date.now());
+  const settings = memory(); await settings.update('refinePrompts', 'off'); await settings.update('checkpointsEnabled', false);
+  const platform: Platform = {
+    settings: { ...settings, onDidChange: () => ({ dispose() {} }) }, workspaceState: memory(), globalState: memory(),
+    folder: { path: root, name: 'scratch' }, storage: root, resource: name => join(root, name), remote: true,
+    secrets: { async get() { return undefined; }, async store() {}, async delete() {}, onDidChange: () => ({ dispose() {} }) },
+    post() {}, onMessage: () => ({ dispose() {} }), onHidden: () => ({ dispose() {} }),
+    async copy() {}, async pick() { return undefined; }, async chooseFiles() { return []; },
+    async saveFile() {}, async openSettings() {}, async voiceKey() {}, progress: (_, task) => task(),
+  };
+  const accountsUsed: string[] = []; let expired = '';
+  const agent = (id: AgentId): Agent => ({ id, label: id === 'claude' ? 'Claude' : id, async check() {}, async list() { return []; }, async history() { return []; }, async complete() { return ''; }, dispose() {},
+    async run(_input, hooks) {
+      const account = registry.active(id).id; accountsUsed.push(account);
+      if (account === expired) throw new SignInRequired('Claude Code is not logged in on this account.');
+      hooks.emit({ type: 'session', id: 'S' }); hooks.emit({ type: 'textDone', id: `r${accountsUsed.length}`, text: 'Done' }); hooks.emit({ type: 'done' });
+    },
+  });
+  const panel = new JarvisPanel(platform, undefined, undefined, { claude: agent('claude'), codex: agent('codex'), antigravity: agent('antigravity') }, { registry, limits: new LimitBook(registry.limitStore()) });
+  t.after(() => panel.dispose());
+  await new Promise(resolve => setTimeout(resolve, 20));
+  await panel.sendRemote('First request', { via: 'telegram', modeCeiling: 'ask' });
+  assert.deepEqual(accountsUsed, [work.id], 'the known-out main login was never asked');
+  // The Work login expires: the request moves to Spare, and Work is marked as needing a sign-in.
+  expired = work.id;
+  await panel.sendRemote('Second request', { via: 'telegram', modeCeiling: 'ask' });
+  assert.deepEqual(accountsUsed, [work.id, work.id, spare.id]);
+  assert.equal(registry.list('claude').find(account => account.id === work.id)?.signedIn, false);
+  assert.equal(panel.queued, 0);
+});
+
+test('adding an account signs it in at once without changing the account in use, and every result reaches the sheet', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'jarvis-panel-accounts-')); t.after(() => rm(root, { recursive: true, force: true }));
+  const { AccountRegistry } = await import('./agents/accounts.js');
+  const { LimitBook } = await import('./agents/failover.js');
+  const registry = new AccountRegistry(join(root, 'accounts'), { CLAUDE_CONFIG_DIR: join(root, 'claude'), CODEX_HOME: join(root, 'codex') });
+  const settings = memory(); await settings.update('refinePrompts', 'off');
+  const posted: HostMessage[] = [];
+  const platform: Platform = {
+    settings: { ...settings, onDidChange: () => ({ dispose() {} }) }, workspaceState: memory(), globalState: memory(),
+    folder: { path: root, name: 'scratch' }, storage: root, resource: name => join(root, name), remote: true,
+    secrets: { async get() { return undefined; }, async store() {}, async delete() {}, onDidChange: () => ({ dispose() {} }) },
+    post: message => posted.push(message), onMessage: () => ({ dispose() {} }), onHidden: () => ({ dispose() {} }),
+    async copy() {}, async pick() { return undefined; }, async chooseFiles() { return []; },
+    async saveFile() {}, async openSettings() {}, async voiceKey() {}, progress: (_, task) => task(),
+  };
+  const signedInAs: string[] = [];
+  const agent = (id: AgentId): Agent => ({ id, label: id === 'claude' ? 'Claude' : id, async check() {}, async list() { return []; }, async history() { return []; }, async complete() { return ''; }, dispose() {},
+    async run() {}, async login(action) { signedInAs.push(registry.active(id).label); action.link('https://claude.ai/oauth/authorize?state=fixture'); },
+  });
+  const panel = new JarvisPanel(platform, undefined, undefined, { claude: agent('claude'), codex: agent('codex'), antigravity: agent('antigravity') }, { registry, limits: new LimitBook() });
+  t.after(() => panel.dispose());
+  await panel.handle({ type: 'ready' });
+  const sheet = () => posted.filter((message): message is Extract<HostMessage, { type: 'account' }> => message.type === 'account').map(message => message.state);
+  await panel.handle({ type: 'account', agent: 'claude', action: 'add', label: 'Work' });
+  assert.deepEqual(signedInAs, ['Work'], 'the browser sign-in ran for the new account');
+  assert.equal(registry.active('claude').label, 'Main login', 'signing in does not switch the account in use');
+  assert.equal(registry.list('claude').find(account => account.label === 'Work')?.signedIn, true);
+  assert.equal(sheet().at(-1)?.message, '"Work" is signed in. Choose Use to switch Claude to it.');
+  assert.ok(sheet().some(state => state.busy && state.url?.startsWith('https://claude.ai/')), 'the sheet offered Continue in browser');
+  const work = registry.list('claude').find(account => account.label === 'Work')!;
+  await panel.handle({ type: 'account', agent: 'claude', action: 'use', account: work.id });
+  assert.equal(sheet().at(-1)?.message, 'Claude now uses "Work" for new requests.');
+  await panel.handle({ type: 'account', agent: 'claude', action: 'add', label: 'work' });
+  assert.deepEqual([sheet().at(-1)?.action, sheet().at(-1)?.error], ['add', 'An account named "work" already exists.'], 'mistakes are reported in the sheet, not thrown away');
+  // Added while work is queued elsewhere: it waits for its own Sign in.
+  await panel.handle({ type: 'account', agent: 'claude', action: 'add', label: 'Spare', signIn: false });
+  assert.deepEqual(signedInAs, ['Work']);
+  assert.match(sheet().at(-1)!.message!, /Added "Spare"\. Choose Sign in on it/);
+  const spare = registry.list('claude').find(account => account.label === 'Spare')!;
+  await panel.handle({ type: 'account', agent: 'claude', action: 'remove', account: spare.id });
+  assert.equal(sheet().at(-1)?.message, 'Removed "Spare" and the sign-in Jarvis kept for it.');
 });

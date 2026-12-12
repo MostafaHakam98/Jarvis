@@ -17,7 +17,7 @@ test('headless executor pairs, authorizes, runs tasks/routines, persists routing
     id,label:id,async check(){},async list(){return[];},async history(){return[];},async complete(){return'';},dispose(){},
     async run(input,hooks){runs.push(input.text);await writeFile(join(folder,'result.txt'),'done');hooks.emit({type:'textDone',id:'result',text:'Executor task verified.'});hooks.emit({type:'done',summary:'1s'});},
   });
-  const agents=()=>({claude:agent('claude'),codex:agent('codex'),gemini:agent('gemini')});
+  const agents=()=>({claude:agent('claude'),codex:agent('codex'),antigravity:agent('antigravity')});
   const options={folder,data,resources:resolve('apps/vscode/resources'),env:{JARVIS_TELEGRAM_BOT_TOKEN:'123:fixture-only'},ownerDirectory:join(root,'owner'),agents,status:(text:string)=>statuses.push(text),
     adapter:(_token:string,_offset:unknown,health:(online:boolean)=>void)=>({
       channel:'telegram' as const,capabilities:TELEGRAM_CAPABILITIES,send:async(_to:unknown,message:Outbound)=>{sent.push(message);},
@@ -62,7 +62,7 @@ test('shutdown during executor startup cannot resurrect polling',async t=>{
   const root=await mkdtemp(join(tmpdir(),'jarvis-executor-cancel-'));t.after(()=>rm(root,{recursive:true,force:true}));
   let starts=0;
   const host=new ExecutorHost({folder:root,data:join(root,'data'),resources:resolve('apps/vscode/resources'),env:{JARVIS_TELEGRAM_BOT_TOKEN:'fake-only'},ownerDirectory:join(root,'owner'),
-    agents:()=>{const agent=(id:AgentId):Agent=>({id,label:id,async check(){},async list(){return[];},async history(){return[];},async complete(){return'';},async run(){},dispose(){}});return{claude:agent('claude'),codex:agent('codex'),gemini:agent('gemini')};},
+    agents:()=>{const agent=(id:AgentId):Agent=>({id,label:id,async check(){},async list(){return[];},async history(){return[];},async complete(){return'';},async run(){},dispose(){}});return{claude:agent('claude'),codex:agent('codex'),antigravity:agent('antigravity')};},
     adapter:()=>({channel:'telegram',capabilities:TELEGRAM_CAPABILITIES,async send(){},async start(){starts++;}})});
   const starting=host.start();await host.stop();await assert.rejects(starting,/canceled|stopping/);
   assert.equal(starts,0);assert.equal(host.connection.control.running,false);

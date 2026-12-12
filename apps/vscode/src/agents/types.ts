@@ -4,12 +4,21 @@ import { ActionFailure } from '@jarvis/audio/errors';
 export class UsageLimitReached extends ActionFailure {
   constructor(message: string, readonly resetsAt?: number) { super(message); }
 }
+/** The provider refused because this login is missing, expired or revoked. Another signed-in account can continue. */
+export class SignInRequired extends ActionFailure {}
 /** Provider wording for a used-up plan or quota, as opposed to an outage or a login problem. */
 export const LIMIT_TEXT = /rate.?limit|usage limit|limit reached|hit your (?:[\w-]+ )?limit|quota|resource.?exhausted|exhausted your|\b429\b/i;
 
-export const AGENT_IDS = ['claude', 'codex', 'gemini'] as const;
+export const AGENT_IDS = ['claude', 'codex', 'antigravity'] as const;
 export type AgentId = typeof AGENT_IDS[number];
-export const AGENT_NAMES: Record<AgentId, string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
+export const AGENT_NAMES: Record<AgentId, string> = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
+/** Antigravity replaced Gemini. Saved chats, routines, missions and Autopilots may still name 'gemini': read them as Antigravity. */
+export function currentAgent<T>(value: T): T | 'antigravity' { return value === 'gemini' ? 'antigravity' : value; }
+/** Gemini session IDs belong to a different CLI; retain the transcript and queued work, but start a new session. */
+export function currentAgentState(value: unknown): unknown {
+  return value && typeof value === 'object' && 'agent' in value && value.agent === 'gemini'
+    ? { ...value, agent: 'antigravity', conversation: undefined } : value;
+}
 export interface AccountAction { signal: AbortSignal; link(url: string): void }
 export type Effort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
 export interface SkillChoice { id: string; name: string; description: string; path?: string; scope?: string }

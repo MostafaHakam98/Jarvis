@@ -9,7 +9,8 @@ import { APP_VERSION } from '../apps/vscode/src/version.js';
 const execute = promisify(execFile);
 if (process.platform !== 'win32') throw new Error('Native CLI verification requires Windows.');
 const versions: Record<string, string> = {};
-for (const name of ['claude','codex','gemini']) {
+// Match the providers selected by the Windows installer verification step. Antigravity is installed separately.
+for (const name of ['claude','codex']) {
   const command = await launcher(await locate(name, 'Run the Jarvis optional tool setup.'));
   const { stdout } = await execute(command.file, [...command.args, '--version'], { timeout: 30_000, maxBuffer: 16_000, windowsHide: true });
   assert.match(stdout, /\d+\.\d+/);

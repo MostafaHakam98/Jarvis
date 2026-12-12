@@ -32,13 +32,13 @@ test('the refiner uses the chosen agent and model, and falls back to the executo
     async list() { return []; }, async history() { return []; }, async run() {}, dispose() {},
     async complete(request) { calls.push({ id, request }); return 'Better prompt.'; } });
   const input = { text: 'make it faster please', voice: false, executor: 'codex' as const, mode: 'ask' as const, cwd: '/w', workspace: 'w', attachments: [{ label: 'image.png', content: '', image: { mimeType: 'image/png' as const, base64: 'first' } }, { label: 'image.png', content: '', image: { mimeType: 'image/png' as const, base64: 'second' } }], recent: [] };
-  const refined = await new AgentRefiner({ claude: fake('claude', true), gemini: fake('gemini', true), codex: fake('codex', true) }, () => ({ mode: 'auto', agent: 'claude', model: '' })).refine(input, new AbortController().signal);
+  const refined = await new AgentRefiner({ claude: fake('claude', true), antigravity: fake('antigravity', true), codex: fake('codex', true) }, () => ({ mode: 'auto', agent: 'claude', model: '' })).refine(input, new AbortController().signal);
   assert.deepEqual(refined, { text: 'Better prompt.', by: 'Claude · sonnet' });
   assert.equal(calls[0]!.request.model, 'sonnet');
   assert.deepEqual(calls[0]!.request.images, input.attachments.map(item => item.image));
   assert.match(calls[0]!.request.prompt, /image.png/);
   assert.match(calls[0]!.request.instructions, /goes to Codex/);
-  const fallback = await new AgentRefiner({ claude: fake('claude', false), gemini: fake('gemini', true), codex: fake('codex', true) }, () => ({ mode: 'auto', agent: 'claude', model: 'opus' })).refine(input, new AbortController().signal);
+  const fallback = await new AgentRefiner({ claude: fake('claude', false), antigravity: fake('antigravity', true), codex: fake('codex', true) }, () => ({ mode: 'auto', agent: 'claude', model: 'opus' })).refine(input, new AbortController().signal);
   assert.equal(fallback.by, 'Codex');
   assert.equal(calls[1]!.request.model, undefined);
   assert.deepEqual(calls[1]!.request.images, input.attachments.map(item => item.image));
@@ -48,7 +48,7 @@ test('enhancement uses its own explicit provider/model and labels the route sepa
   let request: Completion | undefined;
   const fake = (id: AgentId): Agent => ({ id, label: id, async check() {}, async list() { return []; }, async history() { return []; }, async run() {}, dispose() {},
     async complete(value) { request = value; return 'Improved request.'; } });
-  const refiner = new AgentRefiner({ claude: fake('claude'), gemini: fake('gemini'), codex: fake('codex') }, () => ({ mode: 'auto', agent: 'codex', model: 'sonnet-on-gateway', provider: 'proxy' }));
+  const refiner = new AgentRefiner({ claude: fake('claude'), antigravity: fake('antigravity'), codex: fake('codex') }, () => ({ mode: 'auto', agent: 'codex', model: 'sonnet-on-gateway', provider: 'proxy' }));
   const result = await refiner.refine({ text: 'Improve this request please', voice: false, executor: 'claude', mode: 'ask', cwd: '/fixture', workspace: 'fixture', attachments: [], recent: [] }, new AbortController().signal);
   assert.equal(request?.provider, 'proxy'); assert.equal(request?.model, 'sonnet-on-gateway');
   assert.equal(result.by, 'codex · proxy · sonnet-on-gateway');

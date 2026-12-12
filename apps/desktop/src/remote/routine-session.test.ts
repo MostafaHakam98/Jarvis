@@ -30,7 +30,7 @@ test('a routine uses a real isolated panel, exact saved prompt, selected agent, 
   const task: Routine = { id: 'fixture', name: 'hourly', repository: 'repo', repositoryPath: root, prompt: 'Check this repository and summarize the changes without editing any files.',
     schedule: { kind: 'interval', everyMs: 3_600_000 }, catchUp: 'once', notify: 'always', destinations: ['telegram'], timeoutMinutes: 30,
     agent: 'codex', mode: 'auto', owner: { userId: '42', chatId: '42' }, enabled: true, nextAt: 0 };
-  const session = routineSession(task, platform, () => 'ask', () => {}, { claude: agent('claude'), codex: agent('codex'), gemini: agent('gemini') });
+  const session = routineSession(task, platform, () => 'ask', () => {}, { claude: agent('claude'), codex: agent('codex'), antigravity: agent('antigravity') });
   try {
     assert.equal(await session.run(new AbortController().signal), 'Two new commits, no edits made.');
     assert.deepEqual(inputs, [{ id: 'codex', text: task.prompt, mode: 'ask', cwd: root }]);

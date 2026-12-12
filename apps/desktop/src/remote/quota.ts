@@ -1,4 +1,6 @@
 import type { AgentId, Usage } from '../../../vscode/src/agents/types.js';
+import { backoff } from '../../../vscode/src/agents/failover.js';
+export { backoff };
 
 /**
  * The quota governor: what each provider last reported about its plan windows, and until when it is out. Pure, so
@@ -10,8 +12,6 @@ import type { AgentId, Usage } from '../../../vscode/src/agents/types.js';
 export interface QuotaRecord { at: number; windows?: { label: string; usedPercent: number; resetsAt?: number }[]; limitedUntil?: number; strikes?: number }
 export type QuotaBook = Partial<Record<AgentId, QuotaRecord>>;
 const MINUTE = 60_000;
-/** Unknown reset: wait 20 minutes, doubling per consecutive refusal, at most 4 hours. */
-export function backoff(strikes: number) { return Math.min(20 * MINUTE * 2 ** Math.max(0, strikes - 1), 240 * MINUTE); }
 
 export function observe(book: QuotaBook, agent: AgentId, usage: Usage | undefined, now: number) {
   if (!usage?.windows?.length) return;

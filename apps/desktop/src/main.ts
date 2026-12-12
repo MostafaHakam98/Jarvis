@@ -339,7 +339,7 @@ function start() {
   }
 
   open(folder);
-  if (process.env.JARVIS_SMOKE) void runSmokeTest(win, () => panel, { trayMenu: () => trayItems, keepingAwake: () => background.keepingAwake });
+  if (process.env.JARVIS_SMOKE) void runSmokeTest(win, () => panel, { trayMenu: () => trayItems, keepingAwake: () => background.keepingAwake }, { remote, state, folder });
   return { open };
 }
 

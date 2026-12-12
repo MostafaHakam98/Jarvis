@@ -8,15 +8,14 @@ The Windows x64 installer includes an optional-tools page to the desktop NSIS in
 | --- | --- | --- |
 | Claude Code | Selected | Runs the official native Windows installer if Claude is not already discoverable. |
 | Codex CLI | Selected | Installs `@openai/codex@0.170.0` in Jarvis's per-user npm prefix when absent. |
-| Gemini CLI | Off | Installs `@google/gemini-cli@0.68.0` in that prefix when absent. |
-| Private Node.js 22 | Off | Automatically included for a missing Codex/Gemini; can also be selected independently. |
+| Private Node.js 22 | Off | Automatically included for a missing Codex; can also be selected independently. |
 | Git for Windows / Bash | Off | Uses WinGet `Git.Git`; useful for repositories and Claude's Bash tool. |
 | Python 3.12 | Off | Uses WinGet `Python.Python.3.12`; needed for local speech unless compatible Python/uv already exists. |
 | Visual Studio Code | Off | Uses WinGet `Microsoft.VisualStudioCode`; installs the editor, not the Jarvis extension. Install the VSIX separately. |
 
 Use **Sources and licenses** on the installer page to review vendor links before accepting the optional package agreements. Uncheck everything for Jarvis only. Silent app installs and updater-triggered installs never implicitly bootstrap third-party tools. Git/Python/VS Code require the separate package/source agreement checkbox; WinGet or Windows may request approval/elevation. If WinGet is missing, setup explains that Microsoft App Installer or a manual installation is needed. It does not disable download integrity checks, change machine execution policy or automatically log in to any provider.
 
-The private runtime is **Node 22.23.5, Windows x64**. Its fixed official ZIP is verified against the SHA-256 in the packaged `tools.json` before execution. npm uses pinned Codex/Gemini versions. Claude uses its vendor-maintained native installer and release behavior. Existing discoverable CLIs are retained rather than upgraded or uninstalled; they may therefore differ from the catalog versions. Keep them updated using their original installation method.
+The private runtime is **Node 22.23.5, Windows x64**. Its fixed official ZIP is verified against the SHA-256 in the packaged `tools.json` before execution. npm uses a pinned Codex version. Claude uses its vendor-maintained native installer and release behavior. Existing discoverable CLIs are retained rather than upgraded or uninstalled; they may therefore differ from the catalog versions. Keep them updated using their original installation method.
 
 Private tools live in `%LOCALAPPDATA%\Jarvis\tools`, with Node in its `node` subfolder. Jarvis finds these without a terminal/PATH refresh and launches their npm shims with the private Node before trying a system runtime. Python discovery prefers real installed Python over Windows Store aliases. Existing global installs and account files are retained. Jarvis uninstallation does not remove independently installed tools, private tools or provider account data.
 
@@ -26,8 +25,8 @@ Use the actual installation directory if you chose a custom location:
 
 ```powershell
 $jarvisSetup = "$env:LOCALAPPDATA\Programs\Jarvis\resources\setup\Install-Tools.ps1"
-& $jarvisSetup -ComponentsCsv 'claude,codex,gemini' -PlanOnly
-& $jarvisSetup -ComponentsCsv 'claude,codex,gemini'
+& $jarvisSetup -ComponentsCsv 'claude,codex' -PlanOnly
+& $jarvisSetup -ComponentsCsv 'claude,codex'
 # Only after reviewing the optional package/source agreements:
 & $jarvisSetup -ComponentsCsv 'python,git' -AcceptPackageAgreements
 ```
@@ -64,7 +63,7 @@ For a real disposable Windows account/VM:
 
 ```powershell
 npm run test:windows-setup
-& ./apps/desktop/resources/windows/Install-Tools.ps1 -ComponentsCsv 'claude,codex,gemini'
+& ./apps/desktop/resources/windows/Install-Tools.ps1 -ComponentsCsv 'claude,codex'
 node --import tsx scripts/windows-cli-check.ts
 & ./scripts/windows-release-smoke.ps1 -DisposableMachine
 ```
@@ -75,4 +74,4 @@ Native acceptance still requires clicking the setup selections, completing provi
 
 ## Official installation references
 
-The setup methods follow [Claude Code setup](https://code.claude.com/docs/en/setup), [OpenAI's Codex CLI installation instructions](https://learn.chatgpt.com/docs/cli), [Gemini CLI installation](https://geminicli.com/docs/get-started/installation/), [Node's official releases](https://nodejs.org/dist/), and [Microsoft's WinGet installation reference](https://learn.microsoft.com/en-us/windows/package-manager/winget/install). These are external tools with their own licenses, availability and update policies.
+The setup methods follow [Claude Code setup](https://code.claude.com/docs/en/setup), [OpenAI's Codex CLI installation instructions](https://learn.chatgpt.com/docs/cli), [Node's official releases](https://nodejs.org/dist/), and [Microsoft's WinGet installation reference](https://learn.microsoft.com/en-us/windows/package-manager/winget/install). These are external tools with their own licenses, availability and update policies.

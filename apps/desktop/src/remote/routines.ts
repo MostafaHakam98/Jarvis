@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import type { AgentId } from '../../../vscode/src/agents/types.js';
+import { currentAgent, type AgentId } from '../../../vscode/src/agents/types.js';
 import type { UnattendedAllow } from '../../../vscode/src/unattended.js';
 import type { DesktopState } from '../platform.js';
 import type { JsonFile } from '../store.js';
@@ -85,8 +85,9 @@ export class Routines {
     const data = this.host.state.data.global.remoteRoutines;
     if (!Array.isArray(data)) { this.host.state.data.global.remoteRoutines = []; return []; }
     return data.filter((task): task is Routine => {
+      if (task && typeof task === 'object') task.agent = currentAgent(task.agent);
       if (!task || typeof task.id !== 'string' || typeof task.name !== 'string' || typeof task.repository !== 'string' || typeof task.repositoryPath !== 'string'
-        || typeof task.prompt !== 'string' || task.prompt.length > 6000 || !Number.isFinite(task.nextAt) || !['claude', 'codex', 'gemini'].includes(task.agent)
+        || typeof task.prompt !== 'string' || task.prompt.length > 6000 || !Number.isFinite(task.nextAt) || !['claude', 'codex', 'antigravity'].includes(task.agent)
         || !['ask', 'auto', 'plan'].includes(task.mode) || typeof task.owner?.userId !== 'string' || typeof task.owner?.chatId !== 'string') return false;
       // Migration from elapsed-interval routines (before 0.12).
       if (!task.schedule && Number.isFinite(task.intervalMs) && task.intervalMs >= 60_000) task.schedule = { kind: 'interval', everyMs: task.intervalMs };

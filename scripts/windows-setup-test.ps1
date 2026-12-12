@@ -19,8 +19,8 @@ try {
     Check ($empty.components.Count -eq 0 -and !$empty.privateNode) 'An empty selection must install nothing.'
     $claude = (& $setup -ComponentsCsv 'claude' -PlanOnly) | ConvertFrom-Json
     Check (!$claude.privateNode -and $claude.accountSignIn -eq 'manual') 'Native Claude needs no npm runtime or automatic sign-in.'
-    $npm = (& $setup -ComponentsCsv ' Gemini, codex, gemini, ' -PlanOnly) | ConvertFrom-Json
-    Check ($npm.privateNode -and ($npm.components -join ',') -eq 'codex,gemini') 'npm CLIs require private Node and selections must deduplicate.'
+    $npm = (& $setup -ComponentsCsv ' Codex, codex, ' -PlanOnly) | ConvertFrom-Json
+    Check ($npm.privateNode -and ($npm.components -join ',') -eq 'codex') 'npm CLIs require private Node and selections must deduplicate.'
     $extras = (& $setup -ComponentsCsv 'git,python,vscode' -PlanOnly) | ConvertFrom-Json
     Check ($extras.requiresPackageAgreements -and !$extras.privateNode) 'Optional WinGet packages require explicit agreement.'
     $untouched = Join-Path $work 'must-not-exist'
@@ -62,7 +62,7 @@ try {
     # this does not pretend to run Windows installers on Linux.
     $savedEnv = @{}
     foreach ($key in @('OS','LOCALAPPDATA','APPDATA','USERPROFILE','Path')) { $savedEnv[$key] = [Environment]::GetEnvironmentVariable($key, 'Process') }
-    $global:JarvisSetupFixtureExisting = @('claude','codex','gemini')
+    $global:JarvisSetupFixtureExisting = @('claude','codex')
     function Get-Command {
         [CmdletBinding()] param([string]$Name, [string]$CommandType)
         if ($Name -in $global:JarvisSetupFixtureExisting) { [pscustomobject]@{ Source = (Join-Path $work ($Name + '.exe')) } }
@@ -74,9 +74,9 @@ try {
     try {
         $env:OS = 'Windows_NT'; $env:LOCALAPPDATA = $work; $env:APPDATA = $work; $env:USERPROFILE = $work
         $tools = Join-Path $work 'existing tools'
-        & $setup -ComponentsCsv 'claude,codex,gemini' -ToolsRoot $tools | Out-Null
+        & $setup -ComponentsCsv 'claude,codex' -ToolsRoot $tools | Out-Null
         $report = Read-JsonArray (Join-Path $tools 'setup-report.json')
-        Check ($report.Count -eq 3 -and @($report | Where-Object status -ne 'existing').Count -eq 0) 'Existing CLIs must be retained without downloads or runtime replacement.'
+        Check ($report.Count -eq 2 -and @($report | Where-Object status -ne 'existing').Count -eq 0) 'Existing CLIs must be retained without downloads or runtime replacement.'
         Check (!(Test-Path -LiteralPath (Join-Path $tools 'node'))) 'Existing CLIs need no new private Node.'
         $blocked = Join-Path $work 'agreement blocked'
         $rejected = $false

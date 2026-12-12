@@ -13,7 +13,7 @@ export class McpView {
   constructor(private readonly post:(message:ClientMessage)=>void,initial:AgentId){
     this.body.className='checkpointBody mcpBody';
     this.body.append(node('p','Provider CLIs own these connections and credentials. User-scoped add/remove is supported; project/managed entries may require native configuration. Finish active work before changing connections.'));
-    for(const id of ['claude','codex','gemini']){const option=node('option',id);option.value=id;this.agent.append(option);}
+    for(const id of ['claude','codex','antigravity']){const option=node('option',id);option.value=id;this.agent.append(option);}
     this.agent.value=initial;this.agent.setAttribute('aria-label','MCP provider');
     this.agent.addEventListener('change',()=>{this.rows.replaceChildren();this.send({action:'list'});});
     this.body.append(this.agent,this.button('Refresh',()=>this.send({action:'list'})),this.button('Reload provider connections',()=>this.send({action:'reload'}),true),
@@ -46,8 +46,8 @@ export class McpView {
     this.rows.replaceChildren();this.mutationButtons=this.mutationButtons.filter(button=>this.body.contains(button));
     for(const server of servers){
       const row=node('div');row.className='mcpServer';row.append(node('strong',server.name),node('span',server.state));
-      if(agent!=='gemini')row.append(this.button('Authenticate '+server.name,()=>this.send({action:'login',name:server.name}),true));
-      if(agent==='gemini')row.append(this.button((server.state==='disabled'?'Enable ':'Disable ')+server.name,()=>this.send({action:server.state==='disabled'?'enable':'disable',name:server.name}),true));
+      if(agent!=='antigravity')row.append(this.button('Authenticate '+server.name,()=>this.send({action:'login',name:server.name}),true));
+      if(agent==='antigravity')row.append(this.button((server.state==='disabled'?'Enable ':'Disable ')+server.name,()=>this.send({action:server.state==='disabled'?'enable':'disable',name:server.name}),true));
       let confirmed=false;
       const remove=this.button('Remove '+server.name,()=>{
         if(!confirmed){confirmed=true;remove.textContent='Confirm remove '+server.name;return;}
@@ -55,7 +55,7 @@ export class McpView {
       },true);
       row.append(remove);this.rows.append(row);
     }
-    if(agent==='gemini')this.rows.append(node('p','Authenticate supported Gemini servers through /mcp auth in its native CLI.'));
+    if(agent==='antigravity')this.rows.append(node('p','Antigravity has no MCP sign-in command. Use headers when adding a server, or sign in from the agy CLI.'));
   }
   authentication(state:McpAuthState){
     if(state.agent!==this.current())return;

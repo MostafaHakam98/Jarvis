@@ -8,13 +8,13 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Chat, type ConversationRef, type Entry } from '../apps/vscode/src/chat.js';
 import { ClaudeAgent, type ClaudeSdk } from '../apps/vscode/src/agents/claude.js';
-import { GeminiAgent } from '../apps/vscode/src/agents/gemini.js';
+import { AntigravityAgent } from '../apps/vscode/src/agents/antigravity.js';
 import { CodexAgent } from '../apps/vscode/src/agents/codex.js';
 import type { AgentId } from '../apps/vscode/src/agents/types.js';
 
 const only = process.argv[2] as AgentId | undefined;
 const bundledSdk = () => import(pathToFileURL(resolve('apps/vscode/dist/claude-agent-sdk.mjs')).href) as Promise<ClaudeSdk>;
-const agents = { gemini: new GeminiAgent(() => 'gemini', () => ''), claude: new ClaudeAgent(() => 'claude', () => '', bundledSdk), codex: new CodexAgent(() => 'codex', () => '') };
+const agents = { antigravity: new AntigravityAgent(() => 'agy', () => ''), claude: new ClaudeAgent(() => 'claude', () => '', bundledSdk), codex: new CodexAgent(() => 'codex', () => '') };
 let failures = 0;
 const check = (ok: boolean, label: string, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${!ok && detail ? `\n      ${detail}` : ''}`); if (!ok) failures++; };
 const exists = (path: string) => access(path).then(() => true, () => false);

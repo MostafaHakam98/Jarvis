@@ -4,6 +4,8 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 const directory = '.tmp/tests';
 await mkdir(directory, { recursive: true });
+// Panels created by tests must never read or change the user's real account registry.
+process.env.JARVIS_ACCOUNTS_DIR = resolve(directory, 'accounts');
 async function find(folder) {
   const found = [];
   for (const entry of await readdir(folder, { withFileTypes: true })) {

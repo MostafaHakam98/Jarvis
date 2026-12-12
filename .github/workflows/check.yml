@@ -52,13 +52,13 @@ jobs:
         shell: powershell
         run: |
           try {
-            & ./apps/desktop/resources/windows/Install-Tools.ps1 -ComponentsCsv 'claude,codex,gemini'
+            & ./apps/desktop/resources/windows/Install-Tools.ps1 -ComponentsCsv 'claude,codex'
           } finally {
             New-Item -ItemType Directory -Path .tmp -Force | Out-Null
             $report = Join-Path $env:LOCALAPPDATA 'Jarvis\tools\setup-report.json'
             if (Test-Path -LiteralPath $report) { Copy-Item -LiteralPath $report -Destination .tmp/windows-setup-report.json }
           }
-      - name: Verify native CLI versions and Codex control protocol without signing in
+      - name: Verify installed Claude/Codex versions and Codex control protocol without signing in
         run: node --import tsx scripts/windows-cli-check.ts
       - name: Install Jarvis and smoke-test the installed Windows app
         shell: powershell

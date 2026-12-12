@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { ActionFailure } from '@jarvis/audio/errors';
 import type { Entry } from './chat.js';
 import { AnswerSchema } from './protocol.js';
+import { currentAgent, currentAgentState } from './agents/types.js';
 import { chatStoreDirectory } from './workspace-stores.js';
 
 const text = z.string().max(200_000);
@@ -28,12 +29,12 @@ const entry = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('done'), id, text }),
   z.object({ kind: z.literal('divider'), id, text }),
 ]);
-const snapshot = z.object({
+const snapshot = z.preprocess(currentAgentState, z.object({
   format: z.literal('jarvis-chat'), version: z.literal(1), id: z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/),
-  title: z.string().max(200), workspace: z.string().max(4000), agent: z.enum(['claude', 'codex', 'gemini']),
-  updatedAt: z.number().finite(), source: z.enum(['jarvis', 'claude', 'codex', 'gemini']),
+  title: z.string().max(200), workspace: z.string().max(4000), agent: z.enum(['claude', 'codex', 'antigravity']),
+  updatedAt: z.number().finite(), source: z.preprocess(currentAgent, z.enum(['jarvis', 'claude', 'codex', 'antigravity'])),
   conversation: z.object({ id: z.string(), title: z.string() }).optional(), entries: z.array(entry).max(100_000),
-});
+}));
 /** A saved chat archive, as HistoryStore reads it; moving a store validates each archive with it. */
 export const HistorySnapshotSchema = snapshot;
 export type HistorySnapshot = z.infer<typeof snapshot>;

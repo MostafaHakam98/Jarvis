@@ -771,10 +771,10 @@ function renderViewContent() {
   const { chat, voice } = view;
   renderAgentViews(); renderProjection();
   const subagents = view.composer?.execution[chat.agent].subagents ?? 'auto';
-  $<HTMLButtonElement>('subagentsButton').disabled = chat.agent === 'gemini';
+  $<HTMLButtonElement>('subagentsButton').disabled = chat.agent === 'antigravity';
   $('subagentsButton').setAttribute('aria-checked', String(subagents !== 'off'));
-  $('subagentsLabel').textContent = chat.agent === 'gemini' ? 'Subagents: Unavailable' : `Subagents: ${subagents === 'off' ? 'Off' : 'Automatic'}`;
-  $('subagentsHint').textContent = chat.agent === 'gemini' ? 'Gemini ACP does not expose subagent controls in Jarvis.'
+  $('subagentsLabel').textContent = chat.agent === 'antigravity' ? 'Subagents: Unavailable' : `Subagents: ${subagents === 'off' ? 'Off' : 'Automatic'}`;
+  $('subagentsHint').textContent = chat.agent === 'antigravity' ? 'Antigravity ACP does not expose subagent controls in Jarvis.'
     : 'Automatic lets the provider decide; it may work alone. Changes apply to the next request.';
   document.body.dataset.tint = chat.agent;
   document.body.classList.toggle('compact', display.compact);
@@ -784,7 +784,17 @@ function renderViewContent() {
   if (voice.phase === 'recording' && speaking) { voiceGeneration++; speech.stop(); speaking = false; talking = false; sayQueue.length = 0; }
   const connection = view.agents[chat.agent];
   const account = $('connection');
-  account.textContent = connection.problem ? `${label()} needs attention` : connection.connection ?? `${label()} login`;
+  // With several accounts, the header names the one new requests use.
+  const accounts = view.accounts?.[chat.agent];
+  const activeAccount = accounts && accounts.items.length > 1 ? accounts.items.find(item => item.active)?.label : undefined;
+  const signedIn = connection.problem ? `${label()} needs attention` : connection.connection ?? `${label()} login`;
+  const outUntil = accounts?.items.find(item => item.active)?.outUntil;
+  // The quota state comes before the email, which is the part an ellipsis may cut.
+  account.textContent = [activeAccount, outUntil ? `out until ${accountTime(outUntil)}` : '', signedIn].filter(Boolean).join(' · ');
+  account.classList.toggle('limited', !!outUntil && !connection.problem);
+  account.title = outUntil ? `This login is out of quota until ${accountTime(outUntil)}. Open Accounts to choose another one.` : 'Manage accounts and sign-in';
+  // Screen readers hear which login is in use, not only "Manage accounts".
+  account.setAttribute('aria-label', `Manage accounts. ${account.textContent}`);
   account.classList.toggle('problem', !!connection.problem);
   const usage = { ...connection.usage, ...chat.usage };
   const quotaGroup = element('div', 'usageGroup usageQuota');
@@ -848,11 +858,11 @@ function renderViewContent() {
 
   const empty = !entries.length;
   $('empty').hidden = !empty;
-  $('emptyTitle').textContent = hasFolder ? `${greeting()}. What are we working on?` : 'Open a folder to start';
-  $('emptyText').textContent = !hasFolder ? `Jarvis runs ${label()} inside a ${desktop ? 'project' : 'workspace'} folder.` : `Say it the way you would to a teammate, in any language. ${mode.empty}`;
+  $('emptyTitle').textContent = hasFolder ? `What will we build${view.workspace ? " in " + view.workspace : ""}?` : 'Open a folder to start';
+  $('emptyText').textContent = !hasFolder ? `Jarvis runs ${label()} inside a ${desktop ? 'project' : 'workspace'} folder.` : `Bring a task, a question, or an idea. ${mode.empty}`;
   const emptyRefine = $('emptyRefine');
   emptyRefine.hidden = !hasFolder || refine.mode === 'off';
-  emptyRefine.querySelector('span')!.textContent = `${refine.by} turns your words into an optimized prompt${refine.mode === 'review' ? ' for you to review' : ''}`;
+  emptyRefine.querySelector('span')!.textContent = `${refine.by} helps shape your request${refine.mode === 'review' ? ' for you to review' : ''}`;
   document.querySelector<HTMLElement>('.starters')!.hidden = !hasFolder;
   ($('bigMic') as HTMLButtonElement).hidden = !hasFolder;
 
@@ -1311,7 +1321,60 @@ let routinesView: RoutinesView | undefined;
 const postCatchup = (message: CatchupRequest) => vscode.postMessage(message);
 let checkpointView: ReturnType<typeof checkpointReview> | undefined;
 let accountState: AccountState | undefined;
-let accountRows: Map<AgentId, { status: HTMLElement; login: HTMLButtonElement; logout: HTMLButtonElement }> | undefined;
+let accountRows: Map<AgentId, { status: HTMLElement; login: HTMLButtonElement; logout: HTMLButtonElement; list: HTMLElement; painted: string }> | undefined;
+let failoverToggles: { accounts: HTMLInputElement; providers: HTMLInputElement; order: HTMLElement } | undefined;
+/** "agent:account" whose Remove waits for confirmation: removing deletes the sign-in Jarvis kept for it. */
+let confirmingRemoval: string | undefined;
+const accountTime = (at: number) => new Date(at).toDateString() === new Date().toDateString()
+  ? new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : new Date(at).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+function accountButton(text: string, action: string, label: string, run: () => void, disabled = false, why = '') {
+  const button = element('button', 'accountSignout') as HTMLButtonElement; button.textContent = text;
+  button.dataset.action = action; button.setAttribute('aria-label', label); button.disabled = disabled; button.title = disabled ? why : '';
+  button.addEventListener('click', run);
+  return button;
+}
+/** One line per stored login: choose it, sign it in, or remove it. Names are user text, so they are set as text only. */
+function paintAccountList(id: AgentId, list: HTMLElement, locked: boolean) {
+  const items = view!.accounts?.[id]?.items ?? [];
+  // Keep keyboard focus on the same action of the same account (or that account's line) across the rebuild.
+  const focused = list.contains(document.activeElement) ? document.activeElement as HTMLElement : undefined;
+  const focusAccount = focused?.closest<HTMLElement>('.accountLine')?.dataset.account; const focusAction = focused?.dataset.action;
+  const agent = AGENT_NAMES[id];
+  list.replaceChildren(...items.map(item => {
+    const line = element('div', 'accountLine'); line.dataset.account = item.id; line.setAttribute('role', 'listitem');
+    line.classList.toggle('active', item.active); if (item.active) line.setAttribute('aria-current', 'true');
+    const name = element('span', 'accountName'); name.textContent = item.label;
+    const state = element('span', 'accountState');
+    const waiting = accountState?.busy && accountState.agent === id && accountState.account === item.id;
+    state.textContent = waiting ? (accountState!.action === 'logout' ? 'Signing out…' : 'Waiting for sign-in in your browser…')
+      : item.outUntil ? `Out of quota until ${accountTime(item.outUntil)}${item.active ? '. Jarvis switches on the next request when another account is free.' : ''}`
+      : !item.signedIn ? 'Needs a sign-in' : item.active ? 'In use for new requests' : 'Signed in, ready';
+    state.classList.toggle('problem', !waiting && (!!item.outUntil || !item.signedIn));
+    const actions = element('span', 'accountLineActions');
+    const key = `${id}:${item.id}`;
+    if (confirmingRemoval === key) {
+      const question = element('span', 'accountConfirm'); question.textContent = 'Remove it and its sign-in?';
+      actions.append(question,
+        accountButton('Remove', 'confirm-remove', `Remove ${item.label} and its sign-in from Jarvis`, () => { confirmingRemoval = undefined; post({ type: 'account', agent: id, action: 'remove', account: item.id }); }),
+        accountButton('Keep', 'keep', `Keep ${item.label}`, () => { confirmingRemoval = undefined; repaintAccountLists(); list.querySelector<HTMLElement>(`[data-account="${item.id}"] [data-action="remove"]`)?.focus(); }));
+    } else {
+      if (!item.active) actions.append(accountButton('Use', 'use', `Use ${item.label} for new ${agent} requests`, () => post({ type: 'account', agent: id, action: 'use', account: item.id })));
+      if (!item.signedIn) actions.append(accountButton('Sign in', 'login', `Sign in to ${agent} as ${item.label}`, () => post({ type: 'account', agent: id, action: 'login', account: item.id }),
+        locked, 'Stop active work before signing in.'));
+      if (!item.main && !item.active) actions.append(accountButton('Remove', 'remove', `Remove ${item.label}`, () => {
+        confirmingRemoval = key; repaintAccountLists(); list.querySelector<HTMLElement>(`[data-account="${item.id}"] [data-action="keep"]`)?.focus();
+      }));
+    }
+    const who = element('span', 'accountWho'); who.append(name, state);
+    line.append(who, actions);
+    return line;
+  }));
+  if (focusAccount) {
+    const line = list.querySelector<HTMLElement>(`[data-account="${focusAccount}"]`);
+    (line?.querySelector<HTMLElement>(`[data-action="${focusAction}"]`) ?? line?.querySelector<HTMLElement>('button') ?? list.querySelector<HTMLElement>('.accountLine.active button'))?.focus();
+  }
+}
+function repaintAccountLists() { if (accountRows) for (const row of accountRows.values()) row.painted = ''; paintAccounts(); }
 let accountNotice: HTMLElement | undefined;
 let accountBrowser: HTMLButtonElement | undefined;
 let accountCancel: HTMLButtonElement | undefined;
@@ -1328,11 +1391,18 @@ function paintAccounts() {
       : accountState?.busy ? 'Finish or cancel the current account change first.' : '';
     row.logout.hidden = !state.ready;
     row.login.textContent = state.ready ? 'Sign in again' : 'Sign in';
+    // Rebuild the account lines only when they change, so focus survives the frequent view updates of a running chat.
+    const painted = JSON.stringify([view.accounts?.[id], workRunning || !!accountState?.busy, accountState?.busy && accountState.agent === id ? accountState.account : '', confirmingRemoval]);
+    if (painted !== row.painted) { row.painted = painted; paintAccountList(id, row.list, workRunning || !!accountState?.busy); }
+  }
+  if (failoverToggles && view.failover) {
+    failoverToggles.accounts.checked = view.failover.accounts; failoverToggles.providers.checked = view.failover.providers;
+    failoverToggles.order.textContent = view.failover.order.length ? `Order: ${view.failover.order.map(id => AGENT_NAMES[id]).join(' → ')}. Change it with the "Provider order on usage limit" setting.` : 'No agents are listed in the "Provider order on usage limit" setting.';
   }
   if (accountNotice) {
-    accountNotice.textContent = accountState?.error || (accountState?.busy ? 'Complete sign-in in your browser. You can close this sheet and return here.'
-      : accountState ? accountState.action === 'logout' ? `${AGENT_NAMES[accountState.agent]} signed out.` : `${AGENT_NAMES[accountState.agent]} sign-in completed.`
-      : 'Accounts are shared with your installed agents and all open chats. Sign out, then sign in to switch accounts.');
+    accountNotice.textContent = accountState?.error || accountState?.message || (accountState?.busy ? 'Complete sign-in in your browser. You can close this sheet and return here.'
+      : accountState?.action === 'logout' ? `${AGENT_NAMES[accountState.agent]} signed out.` : accountState?.action === 'login' ? `${AGENT_NAMES[accountState.agent]} sign-in completed.`
+      : 'Accounts are shared with your installed agents and all open chats. Add a second Claude or Codex account to switch between them without signing out. A running request keeps its account until it ends.');
     accountNotice.classList.toggle('problem', !!accountState?.error);
   }
   if (accountBrowser) accountBrowser.hidden = !accountState?.busy || !accountState.url;
@@ -1340,10 +1410,10 @@ function paintAccounts() {
 }
 function showAccounts() {
   const body = element('div', 'accounts');
-  accountRows = new Map();
+  accountRows = new Map(); confirmingRemoval = undefined;
   for (const id of AGENT_IDS) {
-    const row = element('section', 'accountRow'); row.dataset.provider = id;
-    const mark = element('span', 'accountMark', icon(id === 'gemini' ? 'sparkle' : id === 'codex' ? 'terminal' : 'bot'));
+    const row = element('section', 'accountRow'); row.dataset.provider = id; row.setAttribute('aria-label', AGENT_NAMES[id]);
+    const mark = element('span', 'accountMark', icon(id === 'antigravity' ? 'sparkle' : id === 'codex' ? 'terminal' : 'bot'));
     const info = element('div', 'accountInfo'); const status = element('p', 'accountStatus');
     info.append(element('strong', '', AGENT_NAMES[id]), status);
     const actions = element('div', 'accountActions');
@@ -1352,16 +1422,55 @@ function showAccounts() {
     login.dataset.login = id; logout.dataset.logout = id;
     login.addEventListener('click', () => post({ type: 'account', agent: id, action: 'login' }));
     logout.addEventListener('click', () => post({ type: 'account', agent: id, action: 'logout' }));
-    actions.append(login, logout); row.append(mark, info, actions); body.append(row); accountRows.set(id, { status, login, logout });
+    actions.append(login, logout); row.append(mark, info, actions);
+    const list = element('div', 'accountList'); list.setAttribute('role', 'list'); list.setAttribute('aria-label', `${AGENT_NAMES[id]} accounts`);
+    if (view?.accounts?.[id]?.multiple) {
+      const add = element('form', 'accountAdd') as HTMLFormElement; add.noValidate = true;
+      const input = document.createElement('input'); input.maxLength = 40; input.placeholder = 'Account name, for example Work';
+      input.setAttribute('aria-label', `Name for another ${AGENT_NAMES[id]} account`); input.autocomplete = 'off';
+      const problem = element('p', 'accountAddProblem'); problem.id = `accountAddProblem-${id}`; problem.setAttribute('aria-live', 'polite');
+      input.setAttribute('aria-describedby', problem.id);
+      const submit = element('button', 'secondary', 'Add account') as HTMLButtonElement; submit.type = 'submit';
+      const invalid = (text: string) => { problem.textContent = text; input.setAttribute('aria-invalid', String(!!text)); };
+      input.addEventListener('input', () => invalid(''));
+      add.addEventListener('submit', event => {
+        event.preventDefault();
+        const name = input.value.replace(/\s+/g, ' ').trim();
+        if (!name) { invalid('Enter a name for the account, for example Work.'); input.focus(); return; }
+        if (view?.accounts?.[id]?.items.some(item => item.label.toLowerCase() === name.toLowerCase())) { invalid(`An account named "${name}" already exists.`); input.focus(); return; }
+        invalid(''); post({ type: 'account', agent: id, action: 'add', label: name }); input.value = '';
+      });
+      add.append(input, submit, problem); row.append(list, add);
+    } else {
+      const note = element('p', 'accountNote'); note.textContent = 'One login: this CLI cannot keep several sign-ins apart, so Jarvis uses the one it has.';
+      row.append(note);
+    }
+    body.append(row); accountRows.set(id, { status, login, logout, list, painted: '' });
   }
+  const failover = element('section', 'accountFailover'); failover.setAttribute('aria-labelledby', 'accountFailoverTitle');
+  const heading = element('strong'); heading.id = 'accountFailoverTitle'; heading.textContent = 'When a usage limit is reached'; failover.append(heading);
+  const toggle = (text: string) => {
+    const label = element('label', 'toggle', '<input type="checkbox"><span class="switch" aria-hidden="true"></span>');
+    const caption = element('span'); caption.textContent = text; label.append(caption);
+    return { label, box: label.querySelector('input')! };
+  };
+  const switchAccounts = toggle('Continue on another signed-in account of the same agent');
+  const switchProviders = toggle('Then continue on the next agent, which takes over with a summary of the chat');
+  const order = element('p', 'accountNote');
+  const changed = () => post({ type: 'failover', accounts: switchAccounts.box.checked, providers: switchProviders.box.checked });
+  switchAccounts.box.addEventListener('change', changed); switchProviders.box.addEventListener('change', changed);
+  failover.append(switchAccounts.label, switchProviders.label, order); body.append(failover);
+  failoverToggles = { accounts: switchAccounts.box, providers: switchProviders.box, order };
   accountNotice = element('p', 'accountNotice'); accountNotice.setAttribute('role', 'status');
   accountBrowser = element('button', 'primary', 'Continue in browser') as HTMLButtonElement;
   accountBrowser.addEventListener('click', () => { if (accountState?.url) post({ type: 'openExternal', url: accountState.url }); });
   accountCancel = element('button', 'secondary', 'Cancel sign-in') as HTMLButtonElement;
   accountCancel.addEventListener('click', () => { if (accountState) post({ type: 'account', agent: accountState.agent, action: 'cancel' }); });
-  const actions = element('div', 'accountFooter'); actions.append(accountCancel, accountBrowser); body.append(accountNotice, actions);
+  const actions = element('div', 'accountFooter'); actions.append(accountCancel, accountBrowser);
+  // The status line sits above the accounts, where the result of a click is seen without scrolling.
+  body.prepend(accountNotice); body.append(actions);
   const trigger = $('connection');
-  openSheet('Accounts', [body], () => { accountRows = undefined; trigger.setAttribute('aria-expanded', 'false'); });
+  openSheet('Accounts', [body], () => { accountRows = undefined; failoverToggles = undefined; confirmingRemoval = undefined; trigger.setAttribute('aria-expanded', 'false'); });
   trigger.setAttribute('aria-expanded', 'true'); paintAccounts();
 }
 $('connection').addEventListener('click', showAccounts);
@@ -1460,7 +1569,7 @@ function showModelOptions(enhancer = false, focusEffort = false) {
     const option = document.createElement('option'); option.value = item.id; option.textContent = item.label; return option;
   }));
   const agent = select(enhancer ? 'Enhancement agent' : 'Execution agent', 'optionAgent');
-  fill(agent, [...(enhancer ? [{ id: 'same', label: 'Same as execution agent' }] : []), ...AGENT_IDS.filter(id => !enhancer || id !== 'gemini').map(id => ({ id, label: AGENT_NAMES[id] }))]);
+  fill(agent, [...(enhancer ? [{ id: 'same', label: 'Same as execution agent' }] : []), ...AGENT_IDS.filter(id => !enhancer || id !== 'antigravity').map(id => ({ id, label: AGENT_NAMES[id] }))]);
   agent.value = enhancer ? view.composer?.enhance.agent ?? 'claude' : view.chat.agent;
   agent.disabled = !enhancer && (view.chat.busy || !!view.chat.queue?.length);
   const provider = select('Provider', 'optionProvider');
@@ -1504,7 +1613,7 @@ function showModelOptions(enhancer = false, focusEffort = false) {
     model.value = restore ? config?.model ?? '' : '';
     updateModelChoices();
     note.textContent = enhancer ? 'Choose a model reported by the selected CLI. Previously saved model IDs remain selectable. Same as execution agent follows the agent while keeping these enhancement settings.'
-      : `${id === 'claude' ? 'Models from your installed Claude Code.' : id === 'gemini' ? 'Models from your installed Gemini CLI.' : 'Models from your Codex CLI’s startup provider.'} Applies to new requests in this chat; active and already queued requests keep their model.`;
+      : `${id === 'claude' ? 'Models from your installed Claude Code.' : id === 'antigravity' ? 'Models from your installed Antigravity CLI.' : 'Models from your Codex CLI’s startup provider.'} Applies to new requests in this chat; active and already queued requests keep their model.`;
     if (!enhancer && provider.value && provider.value !== catalog.defaultProvider) note.textContent += ' This provider’s model list is unavailable; choose a saved model or enter its configured ID.';
     if (view?.composer?.loading) note.textContent += ' Refreshing CLI catalogs…';
     if (catalog.problem) note.textContent += ` ${catalog.problem}`;

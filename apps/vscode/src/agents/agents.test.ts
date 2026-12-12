@@ -4,8 +4,8 @@ import { EventEmitter } from 'node:events';
 import { PassThrough, Writable } from 'node:stream';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
-import { ClaudeAgent, claudeFailure, claudeUsage, describeClaudeTool, friendlyClaudeError, type ClaudeSdk } from './claude.js';
-import { tidyCommand, UsageLimitReached } from './types.js';
+import { ClaudeAgent, claudeAuthStatus, claudeFailure, claudeUsage, describeClaudeTool, friendlyClaudeError, type ClaudeSdk } from './claude.js';
+import { SignInRequired, tidyCommand, UsageLimitReached } from './types.js';
 import { ActionFailure } from '@jarvis/audio/errors';
 import { CodexAgent, PLAN_PREFIX, codexFailure, codexPolicy, codexItemEvent, friendlyCodexError, unwrapCommand, codexUsage } from './codex.js';
 import type { AgentEvent, Answer, Ask, TurnHooks } from './types.js';
@@ -163,7 +163,9 @@ test('Claude questions and plans are answered from the view', async () => {
 });
 
 test('Claude errors explain how to recover', async () => {
-  assert.match(friendlyClaudeError('Not logged in · Please run /login'), /run "claude", and log in/);
+  assert.match(friendlyClaudeError('Not logged in · Please run /login'), /not logged in on this account\. Sign in from Accounts/);
+  assert.ok(claudeFailure('Not logged in · Please run /login') instanceof SignInRequired, 'a signed-out login is typed, so another account can take over');
+  assert.ok(!(claudeFailure('Not logged in', { resetsAt: 1 }) instanceof SignInRequired), 'a reported rate limit stays a usage limit');
   const sdk: ClaudeSdk = {
     async *query() { yield { type: 'result', subtype: 'success', is_error: true, result: 'Invalid API key · Please run /login', duration_ms: 1 } as unknown as SDKMessage; },
     async listSessions() { return []; }, async getSessionMessages() { return []; },
@@ -432,8 +434,9 @@ test('Codex resumes an existing thread once and reports failed turns clearly', a
     return {};
   });
   const agent = new CodexAgent(() => '/bin/sh', () => '', () => fake.child);
-  await assert.rejects(agent.run({ text: 'hi', mode: 'ask', cwd: '/w', conversationId: 'OLD' }, hooks().hooks, new AbortController().signal), /codex login/);
-  await assert.rejects(agent.run({ text: 'again', mode: 'ask', cwd: '/w', conversationId: 'OLD' }, hooks().hooks, new AbortController().signal), /codex login/);
+  const signedOut = (error: unknown) => error instanceof SignInRequired && /Sign in from Accounts/.test(error.message);
+  await assert.rejects(agent.run({ text: 'hi', mode: 'ask', cwd: '/w', conversationId: 'OLD' }, hooks().hooks, new AbortController().signal), signedOut);
+  await assert.rejects(agent.run({ text: 'again', mode: 'ask', cwd: '/w', conversationId: 'OLD' }, hooks().hooks, new AbortController().signal), signedOut);
   assert.equal(fake.received.filter(message => message.method === 'thread/resume').length, 1);
   const turn = fake.received.find(message => message.method === 'turn/start')!;
   assert.equal(turn.params.approvalPolicy, 'untrusted');
@@ -1046,4 +1049,57 @@ test('Codex in an unattended Autopilot turn works in a workspace sandbox without
   assert.deepEqual([unattended.sandbox, unattended.sandboxPolicy.type, unattended.sandboxPolicy.networkAccess], ['workspace-write', 'workspaceWrite', false], 'network commands ask Jarvis, so the refusal list sees gh, npm publish and docker push');
   assert.equal(codexPolicy({ mode: 'full' }).approvalPolicy, 'never', 'a local full-access turn is unchanged');
   assert.equal(codexPolicy({ mode: 'auto', unattended: true }).approvalPolicy, 'on-request', 'auto mode keeps its own policy');
+});
+
+test('Claude starts every CLI process under the active account, so a switch applies to the next request', async () => {
+  const seen: (string | undefined)[] = [];
+  const sdk: ClaudeSdk = {
+    async *query(input) {
+      seen.push(input.options.env?.CLAUDE_CONFIG_DIR);
+      yield { type: 'result', subtype: 'success', is_error: false, result: 'OK', duration_ms: 1, total_cost_usd: 0 } as unknown as SDKMessage;
+    },
+    async listSessions() { return []; }, async getSessionMessages() { return []; },
+  };
+  let account: Record<string, string> = {};
+  const agent = new ClaudeAgent(() => '/bin/sh', () => '', async () => sdk, () => account);
+  await agent.run({ text: 'one', mode: 'ask', cwd: '/w' }, hooks().hooks, new AbortController().signal);
+  account = { CLAUDE_CONFIG_DIR: '/accounts/claude/0badf00d' };
+  await agent.run({ text: 'two', mode: 'ask', cwd: '/w', conversationId: 'S1' }, hooks().hooks, new AbortController().signal);
+  assert.deepEqual(seen, [process.env.CLAUDE_CONFIG_DIR, '/accounts/claude/0badf00d'], 'the main login inherits the environment; an added account sets its home');
+});
+
+test('Codex keeps a running turn on its account and restarts the app-server for a newly chosen account afterwards', async () => {
+  const launches: Record<string, string>[] = []; const servers: ReturnType<typeof fakeCodex>[] = [];
+  let account: Record<string, string> = {};
+  const agent = new CodexAgent(() => '/bin/sh', () => '', (_path, chosen) => {
+    launches.push(chosen);
+    const fake = fakeCodex(method => {
+      if (method === 'account/read') return { account: { type: 'chatgpt', planType: 'plus' } };
+      if (method === 'model/list') return { data: [] };
+      if (method === 'thread/start') return { thread: { id: 'T1' }, model: 'm' };
+      if (method === 'turn/start') return { turn: { id: 'TURN' } };
+      return {};
+    });
+    servers.push(fake); return fake.child;
+  }, undefined, () => account);
+  const turn = agent.run({ text: 'go', mode: 'ask', cwd: '/w' }, hooks().hooks, new AbortController().signal);
+  for (let i = 0; i < 100 && !servers[0]?.acknowledged.has('turn/start'); i++) await new Promise(resolve => setTimeout(resolve, 1));
+  // The user (or failover in another chat) picks another account while this turn is still running.
+  account = { CODEX_HOME: '/accounts/codex/0badf00d' };
+  await agent.connection();
+  assert.equal(launches.length, 1, 'a running turn is never cut off by an account switch');
+  servers[0]!.server.send({ method: 'turn/completed', params: { threadId: 'T1', turn: { id: 'TURN', status: 'completed' } } });
+  await turn;
+  assert.equal((await agent.connection()).label, 'ChatGPT · plus');
+  assert.deepEqual(launches, [{}, { CODEX_HOME: '/accounts/codex/0badf00d' }], 'the next request starts a server under the new account');
+  agent.dispose();
+});
+
+test('a signed-out Claude login reads as signed out, not as a failed command', async () => {
+  // Claude Code 2.1.332 prints its status and exits 1 when no one is signed in to that home.
+  const signedOut = Object.assign(new Error('Command failed: claude auth status --json'), { stdout: '{\n  "loggedIn": false,\n  "authMethod": "none"\n}\n' });
+  assert.deepEqual(await claudeAuthStatus(async () => { throw signedOut; }), { loggedIn: false, authMethod: 'none' });
+  assert.deepEqual(await claudeAuthStatus(async () => ({ stdout: '{"loggedIn":true,"email":"me@example.com"}' })), { loggedIn: true, email: 'me@example.com' });
+  // A missing or broken CLI still fails.
+  await assert.rejects(claudeAuthStatus(async () => { throw Object.assign(new Error('spawn claude ENOENT'), { stdout: '' }); }), /ENOENT/);
 });

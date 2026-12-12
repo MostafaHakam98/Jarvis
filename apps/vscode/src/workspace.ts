@@ -5,7 +5,7 @@ import { CatchupRequestSchema, ClientMessageSchema, WorkspaceClientSchema, type 
 import { CatchupService } from './catchup/service.js';
 import type { AgentId } from './agents/types.js';
 import type { Disposable, Memento, Platform, Settings } from './platform.js';
-import type { RemoteRequest } from './chat.js';
+import type { RemoteRequest, TurnContext } from './chat.js';
 import { ActionFailure } from '@jarvis/audio/errors';
 import { PANE_ID } from './workspace-stores.js';
 
@@ -15,15 +15,15 @@ const RESUME = 'jarvis.catchup.resume';
 const RESUME_MS = 15 * 60_000;
 const MAX_CHATS = 8;
 const localSettings: Record<string, string> = {
-  claudeModel: '', codexModel: '', geminiModel: '', geminiEffort: '', claudeEffort: '', codexEffort: '', codexProvider: '',
+  claudeModel: '', codexModel: '', antigravityModel: '', antigravityEffort: '', claudeEffort: '', codexEffort: '', codexProvider: '',
   refinePrompts: 'auto', refineWith: 'claude', refineModel: '', refineProvider: '',
 };
 const settingChoices: Record<string, string[]> = {
-  refinePrompts: ['off', 'auto', 'review'], refineWith: ['claude', 'codex', 'gemini', 'same'],
+  refinePrompts: ['off', 'auto', 'review'], refineWith: ['claude', 'codex', 'antigravity', 'same'],
   claudeEffort: ['', 'low', 'medium', 'high', 'xhigh', 'max'], codexEffort: ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
 };
 
-type SavedLayout = { ids?: string[]; active?: string; split?: boolean };
+type SavedLayout = { ids?: string[]; active?: string; split?: boolean; contexts?: Record<string, string> };
 /** The pane ids a ChatWorkspace opens from a saved layout: valid, unique, at most MAX_CHATS, in order. */
 const layoutIds = (saved: SavedLayout | undefined) =>
   Array.isArray(saved?.ids) ? [...new Set(saved.ids.filter(id => typeof id === 'string' && PANE_ID.test(id)))].slice(0, MAX_CHATS) : [];
@@ -84,7 +84,7 @@ export type ChatPane = Pick<JarvisPanel, 'handle' | 'transcript' | 'busy' | 'que
 /** A chat as the desktop's remote control sees it. */
 export interface RemoteChat { id: string; title: string; busy: boolean; waiting: boolean; queued: number; agent?: AgentId; mode?: import('./agents/types.js').Mode }
 type RemoteCommand = Extract<ClientMessage, { type: 'answer' | 'stop' | 'newConversation' | 'agent' | 'mode' }>;
-type Pane = { id: string; panel?: ChatPane; receive(raw: unknown): void; view?: ViewState; title: string; attaching: boolean };
+type Pane = { id: string; panel?: ChatPane; receive(raw: unknown): void; view?: ViewState; title: string; attaching: boolean; context?: string };
 
 /** One independent panel/adapter pair per pane. Only workspace layout and the archive directory are shared. */
 export class ChatWorkspace {
@@ -101,22 +101,26 @@ export class ChatWorkspace {
   private catchupService: CatchupService | undefined;
   /** Set once Catch-up was opened in this window, so finished turns can mark an open review as stale. */
   private catchupSeen = false;
+  private readContext: ((name?: string) => Promise<TurnContext | undefined>) | undefined;
 
   constructor(private readonly base: Platform, private readonly send: (message: WorkspaceHostMessage) => void,
     private readonly changed: (busy: boolean, recording: boolean) => void = () => {},
     private readonly createPanel: (platform: Platform, changed: () => void, canOpen: (agent: AgentId, id: string) => boolean) => ChatPane = (platform, changed, canOpen) => new JarvisPanel(platform, changed, canOpen)) {
     const saved = base.workspaceState.get<SavedLayout>(STATE);
     const ids = layoutIds(saved);
-    for (const id of ids.length ? ids : ['main']) this.create(id);
+    for (const id of ids.length ? ids : ['main']) {
+      const name = saved?.contexts?.[id];
+      this.create(id, undefined, typeof name === 'string' && /^[a-z0-9-]{1,64}$/.test(name) ? name : undefined);
+    }
     this.active = saved?.active && this.panes.has(saved.active) ? saved.active : this.panes.keys().next().value!;
     this.split = saved?.split === true;
     this.subscription = base.onMessage(raw => { void this.receive(raw); });
   }
 
-  private create(id = crypto.randomUUID() as string, title?: string) {
+  private create(id = crypto.randomUUID() as string, title?: string, context?: string) {
     const listeners = new Set<(raw: unknown) => void>();
     const number = ++this.nextTitle;
-    const pane: Pane = { id, title: title ?? `Chat ${number}`, attaching: false, receive: raw => { for (const listener of listeners) listener(raw); } };
+    const pane: Pane = { id, title: title ?? `Chat ${number}`, attaching: false, ...(context ? { context } : {}), receive: raw => { for (const listener of listeners) listener(raw); } };
     this.panes.set(id, pane);
     const scope = { ...chatScope(this.base, id), post: (message: HostMessage) => this.publish(pane, message) };
     const platform = this.base.fork?.(scope) ?? { ...this.base, ...scope };
@@ -126,6 +130,7 @@ export class ChatWorkspace {
       pane.receive = raw => platform.receive!(raw);
     }
     const scoped: Platform = { ...platform, workRecovery: id, canRestoreCheckpoint: () => !this.busy && !this.queued,
+      turnContext: () => this.readContext ? this.readContext(pane.context) : this.base.turnContext?.() ?? Promise.resolve(undefined),
       onMessage: listener => { listeners.add(listener); return { dispose: () => listeners.delete(listener) }; } };
     pane.panel = this.createPanel(scoped, () => this.activity(), (agent, sessionId) => {
       const other = [...this.panes.values()].find(item => item !== pane && item.panel?.session?.id === sessionId && item.panel?.session?.agent === agent);
@@ -144,8 +149,19 @@ export class ChatWorkspace {
     this.watchers.add(listener);
     return { dispose: () => this.watchers.delete(listener) };
   }
-  /** Typed access for the desktop's remote control. It goes through the same pane paths the view uses, and never activates a pane. */
+  /** Typed access for the remote control. Background sends stay in their pane; compose explicitly focuses a chat. */
   readonly remote = {
+    setContext: (reader: (name?: string) => Promise<TurnContext | undefined>) => { this.readContext = reader; },
+    compose: (title: string, text: string, context: string): string | undefined => {
+      if (this.disposed) return undefined;
+      const existing = [...this.panes.values()].find(pane => pane.context === context);
+      if (existing) { this.activate(existing.id); this.publish(existing, { type: 'focus' }); return existing.id; }
+      if (this.panes.size >= MAX_CHATS) return undefined;
+      const id = this.create(undefined, title, context);
+      this.activate(id);
+      this.publish(this.panes.get(id)!, { type: 'transcript', text, send: false });
+      return id;
+    },
     providers: async (ids: AgentId[]) => Promise.all(ids.map(async id => {
       const panel = this.current.panel;
       return panel?.providerReadiness ? panel.providerReadiness(id)
@@ -227,7 +243,8 @@ export class ChatWorkspace {
     const serialized = JSON.stringify(layout);
     if (serialized !== this.lastLayout) { this.lastLayout = serialized; this.send(layout); }
   }
-  private save() { void this.base.workspaceState.update(STATE, { ids: [...this.panes.keys()], active: this.active, split: this.split }); }
+  private save() { void this.base.workspaceState.update(STATE, { ids: [...this.panes.keys()], active: this.active, split: this.split,
+    contexts: Object.fromEntries([...this.panes.values()].filter(pane => pane.context).map(pane => [pane.id, pane.context])) }); }
   private toast(text: string) { this.send({ type: 'workspaceToast', text }); }
   private activate(id: string) { if (!this.panes.has(id)) return; this.active = id; this.save(); this.emit(); }
   private get current() { return this.panes.get(this.active)!; }
@@ -324,6 +341,15 @@ export class ChatWorkspace {
   }
   private async changeAccount(pane: Pane, message: Extract<ClientMessage, { type: 'account' }>) {
     if (message.action === 'cancel') { await this.accountPane?.panel?.handle(message); return; }
+    // Choosing, adding or removing a stored account changes no running login: it applies to each chat's next request,
+    // and every chat refreshes itself when the account registry changes.
+    // Adding with nothing running signs the new account in at once, which is a guarded account change like any sign-in.
+    const idle = !this.accountPane && !this.busy && !this.queueRunning;
+    if (message.action === 'use' || message.action === 'remove' || message.action === 'add' && !idle) {
+      if (this.accountPane) { this.toast('Finish or cancel the current account change first.'); return; }
+      try { await pane.panel?.handle(message.action === 'add' ? { ...message, signIn: false } : message); } catch (error) { this.toast(error instanceof Error ? error.message : 'Could not change accounts.'); }
+      return;
+    }
     if (this.accountPane) { this.toast('Finish or cancel the current account change first.'); return; }
     // Paused queues may stay: switching accounts is how people get past a usage limit. They wait for Resume afterwards.
     if (this.busy || this.queueRunning) { this.toast('Stop active chats and finish or remove queued requests before changing accounts.'); return; }

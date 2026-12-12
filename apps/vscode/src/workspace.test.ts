@@ -43,18 +43,18 @@ class FakeAgent implements Agent {
 
 function fixture(base = platform(), directory?: string) {
   const emitted: WorkspaceHostMessage[] = [];
-  const records: { chat: Chat; agent: FakeAgent; platform: Platform; pane: ChatPane; messages: string[]; account?: (action: string) => Promise<void>; canOpen(agent: 'claude' | 'codex' | 'gemini', id: string): boolean }[] = [];
+  const records: { chat: Chat; agent: FakeAgent; platform: Platform; pane: ChatPane; messages: string[]; account?: (action: string) => Promise<void>; canOpen(agent: 'claude' | 'codex' | 'antigravity', id: string): boolean }[] = [];
   const workspace = new ChatWorkspace(base, message => emitted.push(message), () => {}, (scoped, changed, canOpen) => {
     const agent = new FakeAgent(); const index = records.length;
     const messages: string[] = [];
-    const agents = { claude: agent, codex: new FakeAgent(), gemini: new FakeAgent() };
+    const agents = { claude: agent, codex: new FakeAgent(), antigravity: new FakeAgent() };
     const refiner = new AgentRefiner(agents, () => ({ mode: scoped.settings.get('refinePrompts', 'auto'), agent: 'claude', model: scoped.settings.get('refineModel', '') }));
     const history = directory ? new HistoryStore(directory, '/work') : undefined;
     let ready = false;
     const observers = new Set<(message: HostMessage) => void>();
     const publish = () => {
       if (!ready) return;
-      const state: ViewState = { workspace: 'work', chat: chat.state, agents: { gemini: { ready: true }, claude: { ready: true }, codex: { ready: true } },
+      const state: ViewState = { workspace: 'work', chat: chat.state, agents: { antigravity: { ready: true }, claude: { ready: true }, codex: { ready: true } },
         autoSend: true, refine: { mode: refiner.mode, by: refiner.label('claude') }, voice: { phase: 'idle', hasKey: false, stopsOnSilence: true } };
       scoped.post({ type: 'view', state }); changed();
     };
@@ -93,6 +93,33 @@ function fixture(base = platform(), directory?: string) {
   const send = (id: string, message: unknown) => workspace.receive({ type: 'pane', id, message });
   return { workspace, records, emitted, send, base };
 }
+
+test('Autopilot chats open without sending or raising permissions, reuse their pane and keep the binding after reload', async () => {
+  const f = fixture();
+  await f.workspace.receive({ type: 'workspaceReady' });
+  const run = '534376b8-3c9c-4d91-91ed-1fc7b2ab0123';
+  const requested: (string | undefined)[] = [];
+  const reader = async (id?: string) => { requested.push(id); return { label: 'Autopilot context', text: id ? 'Linked run' : 'Active runs' }; };
+  f.workspace.remote.setContext(reader);
+  const id = f.workspace.remote.compose('Autopilot: forms', '', run)!;
+  assert.equal(f.workspace.activeChatId, id);
+  assert.equal(f.records.length, 2);
+  assert.equal(f.records[1]!.agent.runs.length, 0);
+  assert.equal(f.records[1]!.chat.state.mode, 'ask');
+  assert.deepEqual(await f.records[0]!.platform.turnContext?.(), { label: 'Autopilot context', text: 'Active runs' });
+  assert.deepEqual(await f.records[1]!.platform.turnContext?.(), { label: 'Autopilot context', text: 'Linked run' });
+  assert.equal(f.workspace.remote.compose('Autopilot: forms', 'Do not replace a draft', run), id);
+  assert.equal(f.records.length, 2);
+  const drafts = f.emitted.filter(message => message.type === 'pane' && message.message.type === 'transcript');
+  assert.equal(drafts.length, 1, 'reopening a linked chat preserves the existing composer');
+  f.workspace.dispose();
+  const reopened = fixture(f.base);
+  reopened.workspace.remote.setContext(reader);
+  assert.equal(reopened.workspace.activeChatId, id);
+  await reopened.records[1]!.platform.turnContext?.();
+  assert.deepEqual(requested, [undefined, run, run]);
+  reopened.workspace.dispose();
+});
 
 test('account changes are blocked by work in any pane, serialize sign-in and refresh every pane', async () => {
   const f = fixture();

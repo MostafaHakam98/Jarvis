@@ -4,6 +4,16 @@ Autopilot carries a repository through a roadmap to an endpoint you define, for 
 
 Autopilot runs in the desktop app, the VS Code extension and the [server executor](server.md). It needs a paired Telegram account, which is where it asks and reports, and an approved repository. Open it with **Autopilot** in the workspace bar. The pane docks beside your chats; closing it never affects running work.
 
+## Chat while it works
+
+Chats in the same repository automatically receive fresh context from its running or paused Autopilots before each message is delivered. Ask what is ready, why an item is waiting, or **“Run the forms locally so I can view them; give me the URL.”** The chat sees the endpoint, roadmap progress, working checkout, current mission steps and checks, recent results and notes. A notice in the conversation identifies the Autopilot context used. Queued messages and **Send now** refresh it when delivered. Native provider commands such as `/compact` pass through without added context.
+
+**Chat about this** on a card opens a separate chat linked to that run without sending a request. Reopening the card returns to the same chat, and the link survives reloads and follows the run after it finishes. Open the run's repository first. If the run is removed, ownership changes, or repository approval is revoked, a linked request waits rather than running without its context; open a regular chat to start unrelated work.
+
+Autopilot continues independently. This chat uses its existing permission mode: context grants no additional access. For local previews the agent is instructed to inspect the actual worktree, reuse an existing server when possible, bind to loopback, verify the response and return a URL. The preview can contain unfinished work. With a remote host, the URL belongs to that host and may need port forwarding.
+
+Chat messages do not change Autopilot's plan or answer its decisions. Use its controls for those actions. While it is running, the chat is instructed to avoid edits, commits and branch changes that could race with its work; pause Autopilot before requesting those changes.
+
 ## Define it with Jarvis
 
 **New Autopilot** asks one question: what do you want done? **Suggest everything** has an agent read the repository (read-only, with your own sign-in) and suggest every field of the form:
@@ -27,7 +37,7 @@ The editor has six short sections:
      - remote shells, and changes to your account files;
      - any path outside the repository (temporary folders aside).
 
-     The agent sees the refusal and works around it or reports it. Codex keeps its own workspace sandbox (commands run without asking, no network: a command that needs the network asks Jarvis, which applies the refusal list); Gemini stays in its edits-only mode. Only the pane can choose this level: the phone and `/autopilot draft` never grant it.
+     The agent sees the refusal and works around it or reports it. Codex keeps its own workspace sandbox (commands run without asking, no network: a command that needs the network asks Jarvis, which applies the refusal list); Antigravity stays in Auto (agy `accept-edits`: edits run, commands ask). Only the pane can choose this level: the phone and `/autopilot draft` never grant it.
    - **Edit without asking; ask before commands.** Claude steps wait for your phone at every shell command.
    - **Ask my phone before each edit and command.**
 5. **When Jarvis comes back to you.** A preset (**Hands-off**, **Balanced**, **Close watch**) or a choice per situation; what happens when you do not answer; digests; destinations.
@@ -117,6 +127,7 @@ The **Ready for a real run** strip at the top of the pane shows what is missing,
 Every background turn reports the provider's plan windows. Before each unit of work, Jarvis checks them:
 - **Reserve:** a provider at or above (100 minus your reserve) percent of any window is not used, so part of your plan stays yours.
 - **Refusals:** a usage limit that refuses a turn never counts as a failed attempt. The step returns to pending, and Jarvis continues at once on a fallback provider. If every provider is out, it waits for the earliest reset (unknown resets back off from 20 minutes up to 4 hours).
+- **Accounts:** a provider with [several accounts](../../apps/vscode/README.md#several-accounts-and-usage-limits) first moves the refused turn to its next signed-in account, inside the same step. Autopilot sees a refusal only when every account of that provider is out, and never has its provider or reviewer changed by the chat.
 - **Switching back:** it returns to your primary provider as soon as that provider has quota again. Each step is briefed from the durable mission record, so changing provider loses no context.
 
 Plain missions also stop failing on usage limits now: they wait for the reset.

@@ -32,7 +32,7 @@ If the old host has already closed, its token must have been saved in the new ho
 
 ## Work on a real repository
 
-Open the repository root, select Claude, Codex or Gemini, and start with **Ask first**. Use the repository root rather than an incidental subfolder. Select the chat you want to continue from the phone, then choose **Connect this chat** in **Connections**.
+Open the repository root, select Claude, Codex or Antigravity, and start with **Ask first**. Use the repository root rather than an incidental subfolder. Select the chat you want to continue from the phone, then choose **Connect this chat** in **Connections**.
 
 From Telegram, send `/status`, then a harmless request such as "Read the README and report the test command without modifying files." The request appears in the same chat. Try `/agent codex`, `/mode ask`, `/chats` and `/use <number>`. Full access is never available remotely; Auto requires **Phone requests may** / `jarvis.remoteModeCeiling` to allow it.
 

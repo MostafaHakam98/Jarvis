@@ -40,4 +40,4 @@ The indexed official [Business Solution Terms](https://www.whatsapp.com/legal/bu
 
 ## Current uncertainties
 
-Provider APIs and CLI capabilities evolve; authenticated Gemini requests, real MCP OAuth and inline quality/latency still need account evidence. Actual server reliability, phone acceptance and Windows behavior cannot be established by competitor documentation. The strongest local priority evidence remains the confirmed loss of ordinary queues on restart; the broader demand ranking is a product hypothesis to validate through usage.
+Provider APIs and CLI capabilities evolve; Jarvis-hosted Antigravity turns and sign-in, real MCP OAuth and inline quality/latency still need account evidence. Actual server reliability, phone acceptance and Windows behavior cannot be established by competitor documentation. The strongest local priority evidence remains the confirmed loss of ordinary queues on restart; the broader demand ranking is a product hypothesis to validate through usage.

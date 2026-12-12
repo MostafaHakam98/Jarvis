@@ -59,7 +59,7 @@ test('the quota governor keeps a reserve, switches to a fallback and waits for t
   assert.deepEqual(choose(book, 'claude', ['codex'], 10, now), { until: now + 40 * 60_000 }, 'everyone out: wait for the earliest');
   succeeded(book, 'codex');
   assert.deepEqual(choose(book, 'claude', ['codex'], 10, now), { agent: 'codex' });
-  assert.equal(refused(book, 'gemini', now + 5_000, now), now + 65_000, 'a known reset waits one extra minute');
+  assert.equal(refused(book, 'antigravity', now + 5_000, now), now + 65_000, 'a known reset waits one extra minute');
 });
 
 const DESIGN = `# Frontend roadmap

@@ -1,5 +1,7 @@
 import { nativePowerProbe, powerReadiness } from '../power-readiness.js';
 import * as vscode from 'vscode';
+import { Agent } from 'undici';
+import { createHash } from 'node:crypto';
 import { SleepInhibitor } from '../sleep-inhibitor.js';
 import { basename, join } from 'node:path';
 import { TelegramConnection } from './telegram.js';
@@ -43,7 +45,12 @@ export class ExtensionTelegram {
     // Away and running Autopilots hold this inhibitor, so the host does not idle to sleep during unattended work.
     const inhibitor = new SleepInhibitor();
     this.subscriptions.push(inhibitor);
+    // A 250 ms address-family race can abandon working IPv4 before an unreachable IPv6 address fails.
+    // Scope the longer fallback window to Telegram rather than changing the extension host's network defaults.
+    const transport = new Agent({ autoSelectFamily: true, autoSelectFamilyAttemptTimeout: 1000 });
+    this.subscriptions.push({ dispose: () => { void transport.destroy(); } });
     this.connection = new TelegramConnection({
+      fetch: (input, init) => fetch(input, { ...init, dispatcher: transport } as RequestInit),
       awayHost: { label: vscode.env.remoteName ? 'VS Code remote host' : 'VS Code',
         keepAwake: on => inhibitor.set(on), keepsAwake: () => inhibitor.active,
         inspect: async () => (await powerReadiness(nativePowerProbe({ remote: base.remote, desktop: false, inhibited: inhibitor.active }))).map(check => check.id === 'sleep' && inhibitor.available && !inhibitor.active

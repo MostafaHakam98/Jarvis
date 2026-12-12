@@ -9,7 +9,7 @@ import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ClaudeAgent, type ClaudeSdk } from '../apps/vscode/src/agents/claude.js';
 import { CodexAgent } from '../apps/vscode/src/agents/codex.js';
-import { GeminiAgent } from '../apps/vscode/src/agents/gemini.js';
+import { AntigravityAgent } from '../apps/vscode/src/agents/antigravity.js';
 import type { AgentId } from '../apps/vscode/src/agents/types.js';
 import type { Platform, Secrets } from '../apps/vscode/src/platform.js';
 import { DesktopSettings } from '../apps/desktop/src/settings.js';
@@ -51,7 +51,7 @@ git('config', 'user.name', 'Jarvis Live'); git('config', 'user.email', 'live@jar
 
 const bundledSdk = () => import(pathToFileURL(resolve('apps/vscode/dist/claude-agent-sdk.mjs')).href) as Promise<ClaudeSdk>;
 // Fresh agents per session, like the hosts: closing a session's chat closes its agents.
-const agents = () => ({ gemini: new GeminiAgent(() => 'gemini', () => ''), claude: new ClaudeAgent(() => 'claude', () => '', bundledSdk), codex: new CodexAgent(() => 'codex', () => '') });
+const agents = () => ({ antigravity: new AntigravityAgent(() => 'agy', () => ''), claude: new ClaudeAgent(() => 'claude', () => '', bundledSdk), codex: new CodexAgent(() => 'codex', () => '') });
 const state = new JsonFile<DesktopState>(join(data, 'state.json'), { global: {}, folders: {} });
 const settings = new DesktopSettings(new JsonFile<Record<string, unknown>>(join(data, 'settings.json'), {}));
 await settings.update('remoteModeCeiling', 'auto');
@@ -74,7 +74,7 @@ const run = async (spec: MissionSpec, signal: AbortSignal) => {
   // The same per-provider mapping as the hosts (controller.ts): Claude and Codex run unattended in full mode, so Jarvis
   // answers their requests within its refusal list (Codex in its sandbox without network); only Gemini, which cannot ask
   // Jarvis, drops to auto. In auto mode nobody here would answer Codex's requests, so its turn would wait until it times out.
-  const mode = spec.mode === 'full' && spec.agent === 'gemini' ? 'auto' : spec.mode;
+  const mode = spec.mode === 'full' && spec.agent === 'antigravity' ? 'auto' : spec.mode;
   // The session works where the mission works: its branch worktree when it has one, as the host's worktreeOf() resolves it.
   const session = routineSession({ id: spec.session, name: spec.name, agent: spec.agent, mode, prompt: spec.prompt, ...(spec.allow ? { allow: spec.allow } : {}) } as never,
     platform(spec.workdir ?? spec.repositoryPath, scope), () => 'auto', () => {}, agents());

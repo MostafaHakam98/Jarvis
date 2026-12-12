@@ -8,7 +8,6 @@
   "components": [
     { "id": "claude", "label": "Claude Code", "method": "native", "command": "claude", "url": "https://claude.ai/install.ps1", "recommended": true },
     { "id": "codex", "label": "Codex CLI", "method": "npm", "command": "codex", "package": "@openai/codex", "version": "0.170.0", "recommended": true },
-    { "id": "gemini", "label": "Gemini CLI", "method": "npm", "command": "gemini", "package": "@google/gemini-cli", "version": "0.68.0", "recommended": false },
     { "id": "node", "label": "Private Node.js 22 runtime", "method": "node", "recommended": false },
     { "id": "git", "label": "Git for Windows", "method": "winget", "command": "git", "package": "Git.Git", "recommended": false },
     { "id": "python", "label": "Python 3.12 for local voice", "method": "winget", "command": "python", "package": "Python.Python.3.12", "recommended": false },

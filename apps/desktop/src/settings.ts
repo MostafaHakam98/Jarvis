@@ -25,14 +25,15 @@ const titles: Record<string, string> = {
   checkpointsEnabled: 'Code checkpoints', browserPath: 'Preview browser',
   remoteNotifyLocal: 'Telegram updates for local chats', remoteAskReminderMinutes: 'Approval reminder (minutes)',
   startAtLogin: 'Start Jarvis at login', runInBackground: 'Keep running when closed', notifications: 'Notify when done', remoteEnabled: 'Phone remote (Telegram)', remoteModeCeiling: 'Phone requests may', remoteVoiceConfirm: 'Confirm phone voice notes', remoteVoiceReplies: 'Phone voice replies',
-  geminiPath: 'Gemini CLI', geminiModel: 'Gemini model', kokoroVoice: 'Natural English voice', claudePath: 'Claude Code CLI', claudeModel: 'Claude model', codexPath: 'Codex CLI', codexModel: 'Codex model',
+  antigravityPath: 'Antigravity CLI', antigravityModel: 'Antigravity model', kokoroVoice: 'Natural English voice', claudePath: 'Claude Code CLI', claudeModel: 'Claude model', codexPath: 'Codex CLI', codexModel: 'Codex model',
   microphone: 'Microphone', stopOnSilence: 'Stop when you pause', silenceMs: 'Pause length (ms)', transcriptionModel: 'OpenAI transcription model',
   speechProvider: 'Speech recognition', localSpeechModel: 'Local speech model', replyVoice: 'Reply voice', refinePrompts: 'Enhance prompts',
   claudeEffort: 'Claude effort', codexEffort: 'Codex effort', codexProvider: 'Codex provider', refineProvider: 'Enhancer provider',
   refineWith: 'Enhance with', refineModel: 'Enhancer model', speechLanguage: 'Speech language',
+  accountFailover: 'Switch account on usage limit', providerFailover: 'Switch provider on usage limit', providerFailoverOrder: 'Provider order on usage limit',
 };
 /** Section order in the settings sheet: the app, agents, prompts, then voice. */
-const order = ['runInBackground', 'startAtLogin', 'notifications', 'checkpointsEnabled', 'browserPath', 'remoteEnabled', 'remoteModeCeiling', 'remoteNotifyLocal', 'remoteAskReminderMinutes', 'remoteVoiceConfirm', 'remoteVoiceReplies', 'geminiPath', 'geminiModel', 'kokoroVoice', 'claudePath', 'claudeModel', 'codexPath', 'codexModel', 'codexProvider', 'claudeEffort', 'codexEffort', 'refineProvider', 'refinePrompts', 'refineWith', 'refineModel', 'speechProvider', 'localSpeechModel',
+const order = ['runInBackground', 'startAtLogin', 'notifications', 'checkpointsEnabled', 'browserPath', 'remoteEnabled', 'remoteModeCeiling', 'remoteNotifyLocal', 'remoteAskReminderMinutes', 'remoteVoiceConfirm', 'remoteVoiceReplies', 'antigravityPath', 'antigravityModel', 'kokoroVoice', 'claudePath', 'claudeModel', 'codexPath', 'codexModel', 'codexProvider', 'claudeEffort', 'codexEffort', 'accountFailover', 'providerFailover', 'providerFailoverOrder', 'refineProvider', 'refinePrompts', 'refineWith', 'refineModel', 'speechProvider', 'localSpeechModel',
   'speechLanguage', 'microphone', 'stopOnSilence', 'silenceMs', 'replyVoice', 'transcriptionModel'];
 const forDesktop = (text: string) => text.replace(/Restart VS Code/g, 'Restart Jarvis').replace(/VS Code/g, 'Jarvis');
 const capitalized = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
