@@ -17,6 +17,10 @@ export interface ViewState {
   autoSend: boolean;
   /** How requests are enhanced before sending, and which model does it ("Claude · sonnet"). */
   refine: { mode: RefineMode; by: string };
+  /** Each provider's logins. multiple: the CLI can keep several apart. outUntil: epoch ms this login is known to be out of quota. */
+  accounts?: Record<AgentId, { multiple: boolean; items: { id: string; label: string; main: boolean; active: boolean; signedIn: boolean; outUntil?: number }[] }>;
+  /** What happens on a usage limit: switch account, then switch provider in this order. */
+  failover?: { accounts: boolean; providers: boolean; order: AgentId[] };
 }
 export type HostMessage =
   | { type: 'mcpList'; agent: import('./agents/types.js').AgentId; servers: import('./mcp-manager.js').McpServer[]; error?: string }
@@ -235,7 +239,10 @@ export const ClientMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('browserPreview'), action: z.enum(['open', 'close']), url: z.string().max(4000).optional() }),
   z.object({ type: z.literal('checkpoints'), id: z.string().uuid().optional() }),
   z.object({ type: z.literal('restoreCheckpoint'), id: z.string().uuid(), paths: z.array(z.string().min(1).max(4000)).min(1).max(2000), confirmed: z.literal(true) }),
-  z.object({ type: z.literal('account'), agent: z.enum(['claude', 'codex', 'gemini']), action: z.enum(['login', 'logout', 'cancel']) }),
+  /** account: which stored login (default: the active one). label: the name of an added account. */
+  z.object({ type: z.literal('account'), agent: z.enum(['claude', 'codex', 'gemini']), action: z.enum(['login', 'logout', 'cancel', 'use', 'add', 'remove']),
+    account: z.string().regex(/^(?:main|[a-f0-9]{8})$/).optional(), label: z.string().max(40).optional() }),
+  z.object({ type: z.literal('failover'), accounts: z.boolean(), providers: z.boolean() }),
   z.object({ type: z.literal('ready') }),
   z.object({ type: z.literal('send'), text: z.string().max(100_000), voice: z.boolean().optional(), skill: z.string().max(4000).optional() }),
   z.object({ type: z.literal('stop') }),

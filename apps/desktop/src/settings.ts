@@ -30,9 +30,10 @@ const titles: Record<string, string> = {
   speechProvider: 'Speech recognition', localSpeechModel: 'Local speech model', replyVoice: 'Reply voice', refinePrompts: 'Enhance prompts',
   claudeEffort: 'Claude effort', codexEffort: 'Codex effort', codexProvider: 'Codex provider', refineProvider: 'Enhancer provider',
   refineWith: 'Enhance with', refineModel: 'Enhancer model', speechLanguage: 'Speech language',
+  accountFailover: 'Switch account on usage limit', providerFailover: 'Switch provider on usage limit', providerFailoverOrder: 'Provider order on usage limit',
 };
 /** Section order in the settings sheet: the app, agents, prompts, then voice. */
-const order = ['runInBackground', 'startAtLogin', 'notifications', 'checkpointsEnabled', 'browserPath', 'remoteEnabled', 'remoteModeCeiling', 'remoteNotifyLocal', 'remoteAskReminderMinutes', 'remoteVoiceConfirm', 'remoteVoiceReplies', 'geminiPath', 'geminiModel', 'kokoroVoice', 'claudePath', 'claudeModel', 'codexPath', 'codexModel', 'codexProvider', 'claudeEffort', 'codexEffort', 'refineProvider', 'refinePrompts', 'refineWith', 'refineModel', 'speechProvider', 'localSpeechModel',
+const order = ['runInBackground', 'startAtLogin', 'notifications', 'checkpointsEnabled', 'browserPath', 'remoteEnabled', 'remoteModeCeiling', 'remoteNotifyLocal', 'remoteAskReminderMinutes', 'remoteVoiceConfirm', 'remoteVoiceReplies', 'geminiPath', 'geminiModel', 'kokoroVoice', 'claudePath', 'claudeModel', 'codexPath', 'codexModel', 'codexProvider', 'claudeEffort', 'codexEffort', 'accountFailover', 'providerFailover', 'providerFailoverOrder', 'refineProvider', 'refinePrompts', 'refineWith', 'refineModel', 'speechProvider', 'localSpeechModel',
   'speechLanguage', 'microphone', 'stopOnSilence', 'silenceMs', 'replyVoice', 'transcriptionModel'];
 const forDesktop = (text: string) => text.replace(/Restart VS Code/g, 'Restart Jarvis').replace(/VS Code/g, 'Jarvis');
 const capitalized = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);

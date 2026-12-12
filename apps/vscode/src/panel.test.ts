@@ -138,3 +138,56 @@ test('real panel automatically checkpoints an agent edit and routes review/resto
     assert.equal(await readFile(join(cwd,'a.ts'),'utf8'),'my starting edit');
   } finally {panel.dispose();}
 });
+
+test('a real panel moves a refused request to the next account, then to the next provider, as its settings allow', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'jarvis-panel-failover-')); t.after(() => rm(root, { recursive: true, force: true }));
+  const { AccountRegistry } = await import('./agents/accounts.js');
+  const { LimitBook } = await import('./agents/failover.js');
+  const { UsageLimitReached } = await import('./agents/types.js');
+  // Temporary main homes: the test never links into the real ~/.claude or ~/.codex.
+  const registry = new AccountRegistry(join(root, 'accounts'), { CLAUDE_CONFIG_DIR: join(root, 'claude'), CODEX_HOME: join(root, 'codex') });
+  const work = registry.add('claude', 'Work'); registry.signedIn('claude', work.id, true);
+  const settings = memory(); await settings.update('refinePrompts', 'off'); await settings.update('checkpointsEnabled', false);
+  const platform: Platform = {
+    settings: { ...settings, onDidChange: () => ({ dispose() {} }) }, workspaceState: memory(), globalState: memory(),
+    folder: { path: root, name: 'scratch' }, storage: root, resource: name => join(root, name), remote: true,
+    secrets: { async get() { return undefined; }, async store() {}, async delete() {}, onDidChange: () => ({ dispose() {} }) },
+    post() {}, onMessage: () => ({ dispose() {} }), onHidden: () => ({ dispose() {} }),
+    async copy() {}, async pick() { return undefined; }, async chooseFiles() { return []; },
+    async saveFile() {}, async openSettings() {}, async voiceKey() {}, progress: (_, task) => task(),
+  };
+  const out = new Set<string>(); const runs: { agent: AgentId; env: Record<string, string>; conversation?: string }[] = [];
+  const agent = (id: AgentId): Agent => ({ id, label: id === 'claude' ? 'Claude' : id === 'codex' ? 'Codex' : 'Gemini', async check() {}, async list() { return []; }, async history() { return []; }, async complete() { return ''; }, dispose() {},
+    async run(input, hooks) {
+      // The adapter under test would start its CLI with exactly this environment.
+      const account = registry.active(id).id;
+      runs.push({ agent: id, env: registry.env(id), ...(input.conversationId ? { conversation: input.conversationId } : {}) });
+      if (out.has(`${id}:${account}`)) throw new UsageLimitReached(`${id} usage limit reached.`);
+      hooks.emit({ type: 'session', id: `${id}-session` }); hooks.emit({ type: 'textDone', id: `r${runs.length}`, text: 'Done' }); hooks.emit({ type: 'done' });
+    },
+  });
+  const panel = new JarvisPanel(platform, undefined, undefined, { claude: agent('claude'), codex: agent('codex'), gemini: agent('gemini') }, { registry, limits: new LimitBook() });
+  t.after(() => panel.dispose());
+  await new Promise(resolve => setTimeout(resolve, 20)); // Provider readiness checks.
+
+  await panel.sendRemote('Start', { via: 'telegram', modeCeiling: 'ask' });
+  out.add('claude:main');
+  await panel.sendRemote('Keep going', { via: 'telegram', modeCeiling: 'ask' });
+  assert.equal(registry.active('claude').id, work.id, 'failover chose the Work account for every chat');
+  assert.deepEqual(runs.slice(1).map(run => [run.agent, run.env.CLAUDE_CONFIG_DIR ?? 'main', run.conversation]),
+    [['claude', 'main', 'claude-session'], ['claude', registry.home('claude', work.id), 'claude-session']], 'same session, other account');
+  assert.equal(panel.queued, 0);
+
+  out.add(`claude:${work.id}`);
+  await panel.sendRemote('And finish', { via: 'telegram', modeCeiling: 'ask' });
+  assert.deepEqual(runs.slice(3).map(run => run.agent), ['claude', 'codex'], 'no Claude account left: Codex takes over');
+  assert.equal(panel.remoteState?.agent, 'codex');
+  assert.equal(platform.workspaceState.get('saycraft.agent'), 'codex', 'the chat reopens on the provider it moved to');
+
+  // Provider switching off: a limit on Codex's only account waits for the reset.
+  await panel.handle({ type: 'failover', accounts: true, providers: false });
+  out.add('codex:main');
+  await panel.sendRemote('One more', { via: 'telegram', modeCeiling: 'ask' });
+  assert.equal(runs.at(-1)!.agent, 'codex');
+  assert.equal(panel.queued, 1); assert.equal(panel.remoteState?.queuePaused, true);
+});

@@ -1271,3 +1271,89 @@ test('an unattended turn tells the agent so, and the Autopilot\'s push allowance
   await chat.send('Phone work', false, undefined, { via: 'telegram', modeCeiling: 'full', allow: { branches: true } });
   assert.equal(agents.claude.runs[2]!.unattended, undefined, 'the phone can never make a turn unattended');
 });
+
+/** A host failover that answers from a script and records what the chat told it. */
+function failoverFixture(choices: (import('./chat.js').FailoverChoice | undefined)[]) {
+  const calls: { limited: [AgentId, number | undefined][]; succeeded: AgentId[]; observed: AgentId[] } = { limited: [], succeeded: [], observed: [] };
+  const failover: import('./chat.js').ChatFailover = {
+    limited: (agent, resetsAt) => { calls.limited.push([agent, resetsAt]); return choices.shift(); },
+    succeeded: agent => { calls.succeeded.push(agent); },
+    observe: agent => { calls.observed.push(agent); },
+  };
+  const agents = { claude: new FakeAgent('claude'), gemini: new FakeAgent('gemini'), codex: new FakeAgent('codex') };
+  const remembered = new Map<AgentId, ConversationRef | undefined>();
+  // Like the panel, the host chooses options for the chat's current provider.
+  const chat: Chat = new Chat(agents, '/work', { conversation: agent => remembered.get(agent), remember: (agent, value) => remembered.set(agent, value) }, () => {}, 'claude', 'ask', undefined, 'shop',
+    () => ({ model: `${chat.state.agent}-model` }), undefined, undefined, undefined, failover);
+  return { chat, agents, calls };
+}
+const notices = (chat: Chat) => chat.transcript.filter((entry): entry is Extract<Entry, { kind: 'notice' }> => entry.kind === 'notice').map(entry => entry.text);
+
+test('a limit on one Claude account continues the same conversation on the next account at once', async () => {
+  const { chat, agents, calls } = failoverFixture([{ agent: 'claude', label: 'Claude (Work)', sameSession: true }]);
+  await chat.send('Start the refactor');
+  let limited = true;
+  agents.claude.script = async hooks => {
+    if (limited) { limited = false; hooks.emit({ type: 'textDone', id: 'p1', text: 'Halfway there' }); throw new UsageLimitReached('Claude usage limit reached.', 5_000_000); }
+    hooks.emit({ type: 'textDone', id: 'm2', text: 'Finished' }); hooks.emit({ type: 'done' });
+  };
+  await chat.send('Continue with the tests');
+  assert.equal(agents.claude.runs.length, 3, 'the refused request ran again without waiting');
+  assert.equal(agents.claude.runs[2]!.conversationId, 'S1', 'the shared session continues');
+  assert.match(agents.claude.runs[2]!.text, /^Continue the in-progress task/, 'work already done in the session is picked up, not restarted');
+  assert.deepEqual(calls.limited, [['claude', 5_000_000]]);
+  assert.deepEqual(calls.succeeded, ['claude', 'claude']);
+  assert.equal(chat.state.queue?.length, 0); assert.equal(chat.state.queuePaused, false); assert.equal(chat.state.agent, 'claude');
+  assert.ok(chat.transcript.some(entry => entry.kind === 'divider' && entry.text === 'Claude (Work) continues from here'));
+  assert.ok(notices(chat).some(text => /Claude usage limit reached\. Switched to Claude \(Work\) and continuing\./.test(text)));
+});
+
+test('a Codex account without shared sessions takes over with a summary of the conversation', async () => {
+  const { chat, agents } = failoverFixture([{ agent: 'codex', label: 'Codex (Personal)', sameSession: false }]);
+  await chat.setAgent('codex');
+  await chat.send('First question');
+  // The main account refuses; the retry on the other account goes through.
+  let refused = false;
+  agents.codex.script = async hooks => {
+    if (!refused) { refused = true; throw new UsageLimitReached('Codex usage limit reached.'); }
+    hooks.emit({ type: 'session', id: 'T2' }); hooks.emit({ type: 'textDone', id: 'r', text: 'ok' });
+  };
+  await chat.send('Second question');
+  const retry = agents.codex.runs.at(-1)!;
+  assert.equal(retry.conversationId, undefined, 'a new thread on the other account');
+  assert.match(retry.text, /You are taking over a conversation the user had with codex/);
+  assert.match(retry.text, /User: First question/);
+  assert.equal(retry.text.match(/Second question/g)?.length, 1, 'the refused request is sent once, not also inside the summary');
+  assert.equal(chat.state.conversation?.id, 'T2');
+});
+
+test('with every account out, the next provider continues the work with the conversation handed over', async () => {
+  const { chat, agents } = failoverFixture([{ agent: 'codex', label: 'Codex', sameSession: false }]);
+  await chat.send('Explain the build');
+  agents.claude.script = async () => { throw new UsageLimitReached('Claude usage limit reached.'); };
+  await chat.send('Now fix it');
+  assert.equal(chat.state.agent, 'codex');
+  assert.equal(agents.codex.runs.length, 1);
+  const run = agents.codex.runs[0]!;
+  assert.equal(run.conversationId, undefined);
+  assert.equal(run.model, 'codex-model', 'model and effort are chosen again for the new provider');
+  assert.match(run.text, /taking over a conversation the user had with claude[\s\S]*User: Explain the build[\s\S]*claude: Hi[\s\S]*Now fix it$/);
+  assert.ok(chat.transcript.some(entry => entry.kind === 'divider' && entry.text === 'Codex continues from here'));
+});
+
+test('when nothing is free the chat keeps the request and waits for the reset as before', async () => {
+  const { chat, agents, calls } = failoverFixture([undefined]);
+  agents.claude.script = async () => { throw new UsageLimitReached('Claude usage limit reached.'); };
+  await chat.send('Do it');
+  assert.deepEqual(calls.limited, [['claude', undefined]]);
+  assert.equal(chat.state.queue?.length, 1); assert.equal(chat.state.queuePaused, true);
+  assert.match(notices(chat).at(-1)!, /Choose Resume once the limit resets/);
+  assert.equal(agents.claude.runs.length, 1);
+});
+
+test('reported plan usage reaches the host so a full window is skipped before any refusal', async () => {
+  const { chat, agents, calls } = failoverFixture([]);
+  agents.claude.script = async hooks => { hooks.emit({ type: 'usage', usage: { windows: [{ label: '5h', usedPercent: 100, resetsAt: 1 }] } }); hooks.emit({ type: 'done' }); };
+  await chat.send('Hello');
+  assert.deepEqual(calls.observed, ['claude']);
+});

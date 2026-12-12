@@ -300,6 +300,13 @@ export class ChatWorkspace {
   }
   private async changeAccount(pane: Pane, message: Extract<ClientMessage, { type: 'account' }>) {
     if (message.action === 'cancel') { await this.accountPane?.panel?.handle(message); return; }
+    // Choosing, adding or removing a stored account changes no running login: it applies to each chat's next request,
+    // and every chat refreshes itself when the account registry changes.
+    if (message.action === 'use' || message.action === 'add' || message.action === 'remove') {
+      if (this.accountPane) { this.toast('Finish or cancel the current account change first.'); return; }
+      try { await pane.panel?.handle(message); } catch (error) { this.toast(error instanceof Error ? error.message : 'Could not change accounts.'); }
+      return;
+    }
     if (this.accountPane) { this.toast('Finish or cancel the current account change first.'); return; }
     // Paused queues may stay: switching accounts is how people get past a usage limit. They wait for Resume afterwards.
     if (this.busy || this.queueRunning) { this.toast('Stop active chats and finish or remove queued requests before changing accounts.'); return; }

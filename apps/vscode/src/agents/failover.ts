@@ -66,3 +66,7 @@ export function providerOrder(setting: string): AgentId[] {
   const ids = setting.split(/[\s,]+/).map(item => item.trim().toLowerCase()).filter((item): item is AgentId => (AGENT_IDS as readonly string[]).includes(item));
   return [...new Set(ids)];
 }
+
+let limits: LimitBook | undefined;
+/** One book per process: a login that ran out in one chat is out for every chat in this host. */
+export function sharedLimits(): LimitBook { return limits ??= new LimitBook(); }

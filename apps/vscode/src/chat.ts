@@ -44,6 +44,23 @@ export type ChatPatch =
   | { type: 'entries'; entries: Entry[] }
   | { type: 'entry'; entry: Entry }
   | { type: 'append'; id: string; delta: string };
+/**
+ * Where a chat goes when a usage limit refuses its turn. The host owns accounts, settings and which providers are ready;
+ * the chat only asks and follows.
+ */
+export interface ChatFailover {
+  /**
+   * A limit refused a turn on this provider's active login. Records that, makes the next free login active and returns
+   * it; undefined when nothing is free, so the chat waits for the reset. resetsAt: epoch ms, when known.
+   */
+  limited(agent: AgentId, resetsAt: number | undefined): FailoverChoice | undefined;
+  /** A turn went through: this provider's active login has quota. */
+  succeeded(agent: AgentId): void;
+  /** Plan windows the provider reported for its active login. */
+  observe(agent: AgentId, usage: Usage): void;
+}
+/** label: how the notice names it ("Claude (Work)"). sameSession: the conversation id stays valid (another account, shared sessions). */
+export interface FailoverChoice { agent: AgentId; label: string; sameSession: boolean }
 export interface ChatMemory {
   conversation(agent: AgentId): ConversationRef | undefined;
   remember(agent: AgentId, conversation: ConversationRef | undefined): void;
@@ -157,7 +174,7 @@ export class Chat {
     private readonly publish: (patch: ChatPatch) => void, private agent: AgentId = 'claude', private mode: Mode = 'ask',
     private readonly refiner?: Refiner, private readonly workspace = '', private readonly execution?: () => RunOptions,
     private readonly beforeTurn?: (text: string) => Promise<{ finish(): Promise<void>; notice?: string } | undefined>,
-    private readonly journal?: WorkJournal, private readonly remoteCeiling?: () => 'ask' | 'auto') {}
+    private readonly journal?: WorkJournal, private readonly remoteCeiling?: () => 'ask' | 'auto', private readonly failover?: ChatFailover) {}
 
   get state(): ChatState {
     return { earlierMessages: this.earlier.length, agent: this.agent, mode: this.mode, busy: this.busy, ...(this.recoveryBlocked ? { recoveryError: this.recoveryBlocked } : {}), ...(this.status ? { status: this.status } : {}), ...(this.enhancing ? { enhancing: true } : {}),
@@ -564,6 +581,7 @@ export class Chat {
       void executionWork.then(() => { executionSettled = true; }, () => { executionSettled = true; });
       await untilAborted(executionWork, abort.signal);
       outcome = 'completed';
+      this.failover?.succeeded(this.agent);
     } catch (error) {
       this.queuePaused = true;
       if (abort.signal.aborted) this.notice('Stopped. Anything already changed stays as it is.', 'info');
@@ -573,7 +591,8 @@ export class Chat {
         // Work the agent already did stays in the session; the retry picks it up rather than starting over.
         if (progressed) item.continuation = true;
         // Publish the failure while this turn is still busy, so observers and notifications see its real outcome.
-        this.queue.unshift(item); this.waitForLimit(error);
+        this.queue.unshift(item);
+        if (!this.continueElsewhere(error, item)) this.waitForLimit(error);
       } else {
         if (!executionWork && !this.queue.includes(item) && !item.forced) this.queue.unshift(item);
         this.notice(error instanceof ActionFailure ? error.message : `Something went wrong: ${error instanceof Error ? error.message : String(error)}`, 'error');
@@ -599,6 +618,37 @@ export class Chat {
     return outcome;
   }
 
+  /**
+   * A usage limit refused the turn: continue at once on another account or provider when the host has one free. The
+   * refused request stays first in the queue and runs again there. Another account with shared sessions keeps the
+   * conversation; otherwise the next login takes over with what was said so far, like a provider handoff.
+   */
+  private continueElsewhere(error: UsageLimitReached, item: Queued): boolean {
+    const from = this.agent; const fromLabel = this.agents[from].label;
+    let choice: FailoverChoice | undefined;
+    try { choice = this.failover?.limited(from, error.resetsAt ?? limitResetsAt(this.usage[from])); }
+    catch (failure) { this.notice(`Could not switch accounts: ${failure instanceof Error ? failure.message : String(failure)}`, 'error'); return false; }
+    if (!choice) return false;
+    // The old login's plan windows no longer describe this chat.
+    delete this.usage[from];
+    if (choice.agent !== from || !choice.sameSession) {
+      // The refused request is sent again on its own, so the summary covers what came before it.
+      const said = this.entries.filter((entry): entry is Extract<Entry, { kind: 'user' | 'assistant' }> => (entry.kind === 'user' || entry.kind === 'assistant' && !entry.workerId) && entry.id !== this.turnUser);
+      this.clearPromptCache();
+      this.handoff = said.length ? { text: handoffText(fromLabel, said), title: this.conversation?.title ?? title(said[0]!.text) } : undefined;
+      this.conversation = undefined;
+    }
+    if (choice.agent !== from) {
+      this.agent = choice.agent;
+      // Model, effort and skills were chosen for the previous provider.
+      item.options = structuredClone({ ...this.execution?.() });
+    }
+    this.add({ kind: 'divider', id: this.id(), text: `${choice.label} continues from here` });
+    this.notice(`${error.message} Switched to ${choice.label} and continuing.`, 'info');
+    this.queuePaused = false;
+    this.changed();
+    return true;
+  }
   /** Pauses the queue until the limit resets. With a known reset time the queue resumes by itself shortly after it. */
   private waitForLimit(error: UsageLimitReached) {
     this.cancelLimitWait();
@@ -732,6 +782,7 @@ export class Chat {
         break;
       case 'usage':
         this.usage[this.agent] = mergeUsage(this.usage[this.agent], event.usage); this.changed();
+        this.failover?.observe(this.agent, this.usage[this.agent]!);
         break;
       case 'done':
         this.add({ kind: 'done', id: this.id(), text: event.summary ? `Done in ${event.summary}` : 'Done' });
