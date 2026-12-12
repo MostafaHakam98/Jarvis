@@ -19,7 +19,7 @@ On Windows, setup offers Claude/Codex CLI checkboxes plus Gemini, private Node, 
 
 The .deb also installs the AppArmor profile Ubuntu 24.04 and later need for Electron's sandbox. The Windows files are not code-signed, so SmartScreen may warn: **More info → Run anyway**. The installer and `Jarvis.exe` include the Jarvis icon and package version, including when built on Linux with Wine. The Windows build targets x64; installation, microphone access and agent execution still need testing on a Windows machine.
 
-Install the agent CLI before the first start. Click the account name below the provider tabs to sign in, sign out or switch accounts from the shared **Accounts** sheet. See [Gemini setup and capabilities](../../README.md#accounts-gemini-and-spoken-replies).
+Install the agent CLI before the first start. Click the account name below the provider tabs to sign in, sign out or switch accounts from the shared **Accounts** sheet, including [several Claude or Codex accounts and automatic switching on usage limits](../vscode/README.md#several-accounts-and-usage-limits). See [Gemini setup and capabilities](../../README.md#accounts-gemini-and-spoken-replies).
 
 ## Use
 

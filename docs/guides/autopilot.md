@@ -116,6 +116,7 @@ The **Ready for a real run** strip at the top of the pane shows what is missing,
 Every background turn reports the provider's plan windows. Before each unit of work, Jarvis checks them:
 - **Reserve:** a provider at or above (100 minus your reserve) percent of any window is not used, so part of your plan stays yours.
 - **Refusals:** a usage limit that refuses a turn never counts as a failed attempt. The step returns to pending, and Jarvis continues at once on a fallback provider. If every provider is out, it waits for the earliest reset (unknown resets back off from 20 minutes up to 4 hours).
+- **Accounts:** a provider with [several accounts](../../apps/vscode/README.md#several-accounts-and-usage-limits) first moves the refused turn to its next signed-in account, inside the same step. Autopilot sees a refusal only when every account of that provider is out, and never has its provider or reviewer changed by the chat.
 - **Switching back:** it returns to your primary provider as soon as that provider has quota again. Each step is briefed from the durable mission record, so changing provider loses no context.
 
 Plain missions also stop failing on usage limits now: they wait for the reset.

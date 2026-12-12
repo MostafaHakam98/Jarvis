@@ -4,7 +4,7 @@
 
 Desktop (`apps/desktop/src/main.ts`), VS Code (`apps/vscode/src/extension.ts`) and the Node executor (`apps/executor/src/host.ts`) host the shared `ChatWorkspace → JarvisPanel → Chat` engine. The `Platform` interface supplies settings, workspace state, secrets and host interactions. Desktop/VS Code use the shared webview; the executor has no GUI or public listener.
 
-`Chat` owns one provider at a time, transcript, queue, enhancement and approval lifecycle. Claude uses the Agent SDK, Codex its app-server protocol, and Gemini ACP. Each provider retains its own login, sessions and capabilities. Current agent handoff uses a bounded transcript summary, not live session migration.
+`Chat` owns one provider at a time, transcript, queue, enhancement and approval lifecycle. Claude uses the Agent SDK, Codex its app-server protocol, and Gemini ACP. Each provider retains its own login, sessions and capabilities; Claude and Codex may hold several logins, each in its own CLI home selected with the CLI's variable, and Jarvis stores only labels and the active choice. Current agent handoff uses a bounded transcript summary, not live session migration.
 
 | Responsibility | Source boundary |
 | --- | --- |
@@ -13,6 +13,7 @@ Desktop (`apps/desktop/src/main.ts`), VS Code (`apps/vscode/src/extension.ts`) a
 | Host-local queued/active work journal | `apps/vscode/src/recovery.ts` |
 | Pane isolation, native/remote routing and account guards | `apps/vscode/src/workspace.ts`, `panel.ts` |
 | Agent adapters, capabilities, usage and authentication | `apps/vscode/src/agents/` |
+| Several logins per provider (a CLI home each) and usage-limit failover | `agents/accounts.ts`, `agents/failover.ts`; host wiring in `panel.ts`, switch in `Chat` |
 | Context enhancement and composer options | `apps/vscode/src/refine.ts`, `composer-options.ts` |
 | Workspace file recovery | `apps/vscode/src/checkpoints.ts` and checkpoint views |
 | Browser context, MCP management, editor suggestions | `browser-preview.ts`, `mcp-manager.ts`, `inline-completion.ts` |
