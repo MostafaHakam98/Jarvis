@@ -35,6 +35,7 @@ Automated tests do not imply a real Telegram bot, SMTP account, server deploymen
 | Recovery | Physical host kill/restart, native installed desktop/extension and real paired Telegram `/queue` checks. Follow [recovery acceptance](recovery.md). |
 | Accessibility | Actual assistive technology, keyboard use and reduced-motion/device checks beyond automated browser assertions. |
 | Remote CI/publication | The hosted Linux and Windows workflows passed on [PR #4](https://github.com/MostafaHakam98/Jarvis/pull/4). Still required: a passing run on `devel` after merge and retained release artifacts. Push requires the user's confirmation; protected branches and no-merge rules remain in force. |
+| Yonder ACP bridge | [Verification record](yonder.md): 502 unit tests, build, live Codex/Gemini replies, a Claude file approval, hub restart/native Codex continuation and Dispatch inspection passed. Claude final completion hit its account limit. HTTPS is now active with local certificate-trust, pairing and authenticated-API checks passing. Actual phone browser pairing, connectivity and microphone/voice remain unverified; [setup and renewal instructions](../guides/yonder.md#enable-https-for-phone-dispatch). |
 
 Basic Telegram text, voice input and repaired connectivity were previously user-confirmed. Do not infer the remaining scenarios passed from that confirmation. Automated tests exercise controlled providers/transport; hardware and account quality remain separate.
 

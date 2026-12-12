@@ -1,0 +1,176 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { PassThrough } from 'node:stream';
+import { createInterface } from 'node:readline';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Agent, AgentId, TurnHooks, TurnInput } from '../../vscode/src/agents/types.js';
+import type { Refiner } from '../../vscode/src/refine.js';
+import { JarvisAcp, promptInput } from './acp.js';
+
+type Json = any; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+function fakeAgent(id: AgentId, runs: TurnInput[], behaviour?: (input: TurnInput, hooks: TurnHooks, signal: AbortSignal) => Promise<void>): Agent {
+  let running = false;
+  return {
+    id, label: id, async check() {}, async list() { return []; },
+    async history(_cwd, conversation) { return [{ role: 'user', text: `asked in ${conversation}` }, { role: 'assistant', text: 'earlier answer' }]; },
+    async run(input, hooks, signal) {
+      if (running) throw new Error('This provider adapter already has a live conversation.');
+      running = true;
+      try {
+        runs.push(input);
+        if (behaviour) return await behaviour(input, hooks, signal);
+        hooks.emit({ type: 'session', id: `${id}-conversation` });
+        hooks.emit({ type: 'tool', id: 't1', title: 'Edit a.ts', detail: 'a.ts', status: 'running' });
+        const answer = await hooks.ask({ kind: 'permission', title: 'Edit a.ts', canAlways: true }, signal);
+        hooks.emit({ type: 'tool', id: 't1', status: answer.kind === 'permission' && answer.decision === 'allow' ? 'done' : 'error', output: 'ok' });
+        hooks.emit({ type: 'text', id: 'm1', delta: 'Hel' }); hooks.emit({ type: 'text', id: 'm1', delta: 'lo' });
+        hooks.emit({ type: 'textDone', id: 'm1', text: 'Hello' });
+      } finally { running = false; }
+    },
+    async complete() { return 'unused'; }, dispose() {},
+  };
+}
+
+function harness(store: string, runs: TurnInput[], options: { refiner?: Refiner; behaviour?: Parameters<typeof fakeAgent>[2] } = {}) {
+  const input = new PassThrough(); const output = new PassThrough();
+  const server = new JarvisAcp({ input, output, store, agents: () => ({ claude: fakeAgent('claude', runs, options.behaviour), codex: fakeAgent('codex', runs, options.behaviour), gemini: fakeAgent('gemini', runs, options.behaviour) }), ...(options.refiner ? { refiner: () => options.refiner } : {}) });
+  const received: Json[] = []; const waiters: { test(message: Json): boolean; resolve(message: Json): void }[] = [];
+  createInterface({ input: output }).on('line', line => {
+    const message = JSON.parse(line); received.push(message);
+    // The client answers permission requests: allow, unless a test says otherwise.
+    if (message.method === 'session/request_permission') {
+      const allow = message.params.options.find((option: Json) => option.kind === 'allow_once');
+      input.write(`${JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { outcome: { outcome: 'selected', optionId: allow.optionId } } })}\n`);
+    }
+    for (const waiter of [...waiters]) if (waiter.test(message)) { waiters.splice(waiters.indexOf(waiter), 1); waiter.resolve(message); }
+  });
+  let id = 100;
+  const request = (method: string, params: Json) => {
+    const requestId = ++id;
+    const reply = new Promise<Json>(resolve => waiters.push({ test: message => message.id === requestId && message.method === undefined, resolve }));
+    input.write(`${JSON.stringify({ jsonrpc: '2.0', id: requestId, method, params })}\n`);
+    return reply;
+  };
+  const notify = (method: string, params: Json) => input.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`);
+  const updates = (sessionId: string) => received.filter(message => message.method === 'session/update' && message.params.sessionId === sessionId).map(message => message.params.update);
+  const close = async () => { input.end(); await server.done; };
+  return { request, notify, updates, received, close };
+}
+
+test('ACP prompt blocks become Jarvis text and images', () => {
+  const input = promptInput([{ type: 'text', text: 'Fix it' }, { type: 'resource', resource: { uri: 'file:///a.ts', text: 'x' } }, { type: 'image', mimeType: 'image/png', data: 'AAA' }, { type: 'image', mimeType: 'image/tiff', data: 'B' }]);
+  assert.equal(input.text, 'Fix it\n\nFile file:///a.ts:\nx');
+  assert.deepEqual(input.images, [{ mimeType: 'image/png', base64: 'AAA' }]);
+});
+
+test('Jarvis runs an ACP thread: streams, asks without Always allow, enhances, and reopens after a restart', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'jarvis-acp-')); const store = join(directory, 'sessions.json');
+  try {
+    const runs: TurnInput[] = [];
+    const refiner: Refiner = { mode: 'auto', async refine(input) { return { text: `Sharper: ${input.text}`, by: 'Claude · sonnet' }; } };
+    const client = harness(store, runs, { refiner });
+    const hello = await client.request('initialize', { protocolVersion: 1, clientCapabilities: {} });
+    assert.equal(hello.result.protocolVersion, 1); assert.equal(hello.result.agentCapabilities.loadSession, true);
+    const created = await client.request('session/new', { cwd: '/work/repo', mcpServers: [] });
+    const sessionId = created.result.sessionId;
+    assert.deepEqual(created.result.modes.availableModes.map((mode: Json) => mode.id), ['ask', 'auto', 'plan']);
+    assert.ok((await client.request('session/set_mode', { sessionId, modeId: 'full' })).error, 'Full access is not offered over ACP');
+    await client.request('session/set_mode', { sessionId, modeId: 'auto' });
+
+    const reply = await client.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'Please refactor the parser module so errors are clearer' }] });
+    assert.equal(reply.result.stopReason, 'end_turn');
+    assert.equal(runs[0]!.mode, 'auto'); assert.equal(runs[0]!.cwd, '/work/repo');
+    assert.match(runs[0]!.text, /^Sharper: Please refactor[\s\S]*Original request, verbatim, for reference: Please refactor/);
+    const updates = client.updates(sessionId);
+    assert.ok(updates.some(update => update.sessionUpdate === 'agent_thought_chunk' && /enhanced the request \(Claude · sonnet\)/.test(update.content.text)));
+    assert.equal(updates.filter(update => update.sessionUpdate === 'agent_message_chunk').map(update => update.content.text).join(''), 'Hello', 'deltas are not repeated by textDone');
+    assert.ok(updates.some(update => update.sessionUpdate === 'tool_call' && update.toolCallId === 't1' && update.status === 'in_progress'));
+    assert.ok(updates.some(update => update.sessionUpdate === 'tool_call_update' && update.toolCallId === 't1' && update.status === 'completed'));
+    const permission = client.received.find(message => message.method === 'session/request_permission');
+    assert.deepEqual(permission.params.options.map((option: Json) => option.kind), ['allow_once', 'reject_once']);
+
+    // The second turn continues the provider conversation, and short replies are not enhanced.
+    await client.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'yes' }] });
+    assert.equal(runs[1]!.conversationId, 'claude-conversation'); assert.equal(runs[1]!.text, 'yes');
+    await client.close();
+
+    const restarted = harness(store, runs);
+    await restarted.request('initialize', { protocolVersion: 1 });
+    const listed = await restarted.request('session/list', { cwd: '/work/repo' });
+    assert.equal(listed.result.sessions[0].sessionId, sessionId);
+    const loaded = await restarted.request('session/load', { sessionId, cwd: '/work/repo', mcpServers: [] });
+    assert.equal(loaded.result.modes.currentModeId, 'auto');
+    assert.deepEqual(restarted.updates(sessionId).filter(update => /message_chunk$/.test(update.sessionUpdate)).map(update => update.content.text), ['asked in claude-conversation', 'earlier answer']);
+
+    await restarted.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/agent codex' }] });
+    await restarted.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'hi' }] });
+    assert.equal(runs.at(-1)!.conversationId, undefined, 'a new provider starts its own conversation');
+    assert.ok(restarted.updates(sessionId).some(update => update.sessionUpdate === 'agent_message_chunk' && /Switched to Codex/.test(update.content.text)));
+    await restarted.close();
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('session/cancel stops the running turn', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'jarvis-acp-'));
+  try {
+    const runs: TurnInput[] = [];
+    let started!: () => void; const running = new Promise<void>(resolve => { started = resolve; });
+    const client = harness(join(directory, 'sessions.json'), runs, { behaviour: (_input, _hooks, signal) => new Promise((_, reject) => { started(); signal.addEventListener('abort', () => reject(new Error('stopped'))); }) });
+    await client.request('initialize', { protocolVersion: 2 });
+    const { result: { sessionId } } = await client.request('session/new', { cwd: '/work/repo' });
+    const reply = client.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'ok' }] });
+    await running; client.notify('session/cancel', { sessionId });
+    assert.equal((await reply).result.stopReason, 'cancelled');
+    assert.equal(client.updates(sessionId).filter(update => update.sessionUpdate === 'state_update').at(-1).state, 'idle');
+    assert.ok((await client.request('session/prompt', { sessionId: 'missing', prompt: [{ type: 'text', text: 'x' }] })).error);
+    await client.close();
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('concurrent threads in the same folder keep independent provider conversations', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'jarvis-acp-'));
+  let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
+  let started!: () => void; const firstStarted = new Promise<void>(resolve => { started = resolve; });
+  const runs: TurnInput[] = [];
+  const client = harness(join(directory, 'sessions.json'), runs, { behaviour: async (input, hooks) => {
+    started(); await gate;
+    hooks.emit({ type: 'session', id: input.conversationId ?? `conversation-${input.text}` });
+    hooks.emit({ type: 'textDone', id: 'reply', text: input.text });
+  } });
+  try {
+    const one = (await client.request('session/new', { cwd: '/work/repo' })).result.sessionId;
+    const two = (await client.request('session/new', { cwd: '/work/repo' })).result.sessionId;
+    const first = client.request('session/prompt', { sessionId: one, prompt: [{ type: 'text', text: 'one' }] });
+    await firstStarted;
+    const second = client.request('session/prompt', { sessionId: two, prompt: [{ type: 'text', text: 'two' }] });
+    await new Promise<void>(resolve => setImmediate(resolve)); release();
+    for (const reply of await Promise.all([first, second])) assert.equal(reply.result?.stopReason, 'end_turn', JSON.stringify(reply.error));
+    assert.equal(client.updates(one).find(update => update.sessionUpdate === 'agent_message_chunk').content.text, 'one');
+    assert.equal(client.updates(two).find(update => update.sessionUpdate === 'agent_message_chunk').content.text, 'two');
+    await client.request('session/prompt', { sessionId: one, prompt: [{ type: 'text', text: 'again' }] });
+    assert.equal(runs.at(-1)!.conversationId, 'conversation-one');
+  } finally { release(); await client.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('Yonder receives turn boundaries, approval states, titles and distinct reply ids', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'jarvis-acp-'));
+  const client = harness(join(directory, 'sessions.json'), []);
+  try {
+    const initialized = await client.request('initialize', { protocolVersion: 2 });
+    assert.equal(initialized.result.protocolVersion, 1, 'standard ACP v1 remains the negotiated protocol');
+    const sessionId = (await client.request('session/new', { cwd: '/work/repo' })).result.sessionId;
+    await client.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'hi' }] });
+    const first = client.updates(sessionId);
+    assert.deepEqual(first.filter(update => update.sessionUpdate === 'state_update').map(update => update.state), ['running', 'requires_action', 'running', 'idle']);
+    assert.ok(first.some(update => update.sessionUpdate === 'session_info_update' && update.title === 'hi'));
+    const firstReplyId = first.find(update => update.sessionUpdate === 'agent_message_chunk').messageId;
+    assert.equal(typeof firstReplyId, 'string');
+    await client.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/jarvis' }] });
+    const second = client.updates(sessionId).slice(first.length);
+    assert.deepEqual(second.filter(update => update.sessionUpdate === 'state_update').map(update => update.state), ['running', 'idle']);
+    assert.notEqual(second.find(update => update.sessionUpdate === 'agent_message_chunk').messageId, firstReplyId);
+  } finally { await client.close(); rmSync(directory, { recursive: true, force: true }); }
+});

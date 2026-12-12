@@ -14,6 +14,7 @@ Desktop (`apps/desktop/src/main.ts`), VS Code (`apps/vscode/src/extension.ts`) a
 | Pane isolation, native/remote routing and account guards | `apps/vscode/src/workspace.ts`, `panel.ts` |
 | Agent adapters, capabilities, usage and authentication | `apps/vscode/src/agents/` |
 | Several logins per provider (a CLI home each); routing around used-up and signed-out logins | `agents/accounts.ts` (registry and shared quota records), `agents/failover.ts` (policy); host wiring in `panel.ts`; `Chat` asks `ChatFailover` before each turn and when one fails; phone `/account` in `remote/bridge.ts` |
+| Jarvis as a stdio ACP agent, per-thread providers and Yonder state updates | `apps/executor/src/acp.ts`, `acp-main.ts`; separate from the workspace/Telegram host |
 | Context enhancement and composer options | `apps/vscode/src/refine.ts`, `composer-options.ts` |
 | Workspace file recovery | `apps/vscode/src/checkpoints.ts` and checkpoint views |
 | Browser context, MCP management, editor suggestions | `browser-preview.ts`, `mcp-manager.ts`, `inline-completion.ts` |
