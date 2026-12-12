@@ -608,3 +608,34 @@ test('a moved approved repository: the phone stays refused and cannot re-approve
   assert.match(run?.summary ?? '', /approval changed/);
   assert.deepEqual(sessions, [], 'no agent session ran');
 });
+
+test('approval changes are serialized: a later revocation wins over a pending Allow, and a later Allow wins over a revocation', async context => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'jarvis-revoke-order-'))); context.after(() => rm(root, { recursive: true, force: true }));
+  const folder = join(root, 'shop');
+  const git = (...args: string[]) => execFileSync('git', ['-C', folder, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=.no-hooks', ...args], { stdio: 'pipe' });
+  execFileSync('git', ['init', '-q', '-b', 'main', folder], { stdio: 'pipe' });
+  await writeFile(join(folder, 'README.md'), 'shop\n'); git('add', '-A'); git('commit', '-q', '-m', 'first'); git('remote', 'add', 'origin', 'https://example.invalid/team/shop.git');
+  const f = await fixture({}, { openRepository: () => {} });
+  context.after(() => f.control.stop());
+  const approvedHere = () => f.control.repositories.list().filter(repo => repo.path === folder);
+
+  f.control.attach(undefined, folder); await f.control.allowCurrentFolder();
+  const name = approvedHere()[0]?.name;
+  assert.ok(name && approvedHere()[0]!.identity, 'the folder is approved with its Git identity');
+
+  // Allow is still awaiting Git when Revoke arrives: the later revocation must not be undone.
+  const allowing = f.control.allowCurrentFolder();
+  const revoking = f.control.revokeRepository(name);
+  await Promise.all([allowing, revoking]); await f.control.repositoriesSettled();
+  assert.deepEqual(approvedHere(), [], 'the later revocation wins');
+  assert.equal(f.control.repositories.list().some(repo => repo.name === name), false);
+
+  // The converse: a revocation followed by an Allow leaves the folder approved.
+  await f.control.allowCurrentFolder();
+  const again = approvedHere()[0]!.name;
+  const revokingFirst = f.control.revokeRepository(again);
+  const allowingLater = f.control.allowCurrentFolder();
+  await Promise.all([revokingFirst, allowingLater]); await f.control.repositoriesSettled();
+  assert.equal(approvedHere().length, 1, 'the later Allow wins');
+  assert.ok(approvedHere()[0]!.identity);
+});

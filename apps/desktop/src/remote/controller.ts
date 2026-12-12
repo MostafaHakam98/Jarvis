@@ -252,7 +252,7 @@ export class RemoteControl {
     // Approvals made before identities existed learn theirs while their folder is still in place.
     if (folder) void this.repositoryChange(() => this.repositories.recordIdentities()).catch(() => {});
   }
-  /** Changes to the approved repositories, one at a time, so their saves never interleave. */
+  /** Changes to the approved repositories (allow, re-approve, revoke, identity backfill), one at a time, so their saves never interleave. */
   private repositoryWork: Promise<unknown> = Promise.resolve();
   private repositoryChange<T>(work: () => Promise<T>): Promise<T> {
     const run = this.repositoryWork.then(work, work);
@@ -396,7 +396,9 @@ export class RemoteControl {
     for (const task of this.routines.list().filter(task => task.repository === name)) await this.routines.change(task.name, 'stop');
     for (const autopilot of this.autopilots.list().filter(item => item.repository === name && (item.state === 'running' || item.state === 'paused'))) await this.autopilots.stop(autopilot.name);
     for (const mission of this.missions.list().filter(item => item.repository === name && !['done', 'failed', 'aborted'].includes(item.state))) await this.missions.abort(mission.name);
-    await this.repositories.remove(name); this.options.changed(false);
+    // Queued like Allow and re-approve, so an Allow still awaiting Git cannot recreate the approval afterwards.
+    // The stops above stay outside the queue: a long abort never blocks other approval changes.
+    await this.repositoryChange(() => this.repositories.remove(name)); this.options.changed(false);
   }
   private async inbound(event: import('./types.js').Inbound) {
     const paired = this.bridge.pairing;
