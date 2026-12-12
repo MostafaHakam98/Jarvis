@@ -68,7 +68,7 @@ export interface DesktopContext {
     missions?(request: Omit<import('../../vscode/src/protocol.js').MissionRequest, 'type'>): Promise<import('../../vscode/src/protocol.js').RoutinesSnapshot>;
     /** Autopilot view requests; the answer goes to the workspace page, which owns the Autopilot pane. */
     autopilot?(request: Omit<import('../../vscode/src/protocol.js').AutopilotRequest, 'type'>): void;
-    sheet(): Promise<RemoteSheet>; saveToken(token: string): Promise<void>; pair(): Promise<void>; unpair(): Promise<void>; connect?(paneId?: string): Promise<void>; disconnect?(): Promise<void>; allowFolder?(): Promise<void>; revokeFolder?(name: string): Promise<void> };
+    sheet(): Promise<RemoteSheet>; saveToken(token: string): Promise<void>; pair(): Promise<void>; unpair(): Promise<void>; connect?(paneId?: string): Promise<void>; disconnect?(): Promise<void>; allowFolder?(): Promise<void>; reapproveFolder?(name: string): Promise<void>; revokeFolder?(name: string): Promise<void> };
 }
 
 /** Jarvis in a desktop window. Messages the desktop handles itself (folder, picker, settings) never reach the panel. */
@@ -146,6 +146,7 @@ export function desktopPlatform(context: DesktopContext): Platform & { receive(r
         case 'remoteDisconnect': if (context.remote?.disconnect) void context.remote.disconnect().then(showSettings, failed); return;
         case 'remoteUnpair': if (context.remote) void context.remote.unpair().then(showSettings, failed); return;
         case 'remoteAllowFolder': if (context.remote?.allowFolder) void context.remote.allowFolder().then(showSettings, failed); return;
+        case 'remoteReapproveFolder': if (context.remote?.reapproveFolder) void context.remote.reapproveFolder(message.name).then(showSettings, failed); return;
         case 'remoteRevokeFolder': if (context.remote?.revokeFolder) void context.remote.revokeFolder(message.name).then(showSettings, failed); return;
       }
     },

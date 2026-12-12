@@ -1,5 +1,7 @@
 # Development, verification and profile recovery
 
+See [compatibility identifiers](identifiers.md) for the remaining Saycraft identifiers, what renaming each would detach and the costed migration options.
+
 ## Build and verify the current source
 
 Use Node 22 or newer. The lockfile is part of the release.

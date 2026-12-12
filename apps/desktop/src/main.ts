@@ -268,7 +268,7 @@ function start() {
         autopilot: request => { void remote.autopilotAction(request).then(message => { if (!win.isDestroyed()) win.webContents.send('jarvis', message); },
           error => { if (!win.isDestroyed()) win.webContents.send('jarvis', { type: 'autopilot', snapshot: remote.autopilotSnapshot(), done: request.action, problem: error instanceof Error ? error.message : String(error) }); }); },
         routinesSnapshot: () => remote.routinesSnapshot(), sheet: () => remote.sheet(), saveToken: async token => { await remote.saveToken(token); if (token && panel) await connection.connect(panel.activeChatId); }, pair: () => remote.pair(), unpair: () => connection.unpair(), connect: async paneId => { if (!panel) throw new Error('Open a chat first.'); await connection.connect(paneId ?? panel.activeChatId); if (!remote.bridge.pairing) win.webContents.send('jarvis', { type: 'connectionsForm', remote: await remote.sheet() }); }, disconnect: () => connection.disconnect(),
-        allowFolder: () => remote.allowCurrentFolder(), revokeFolder: name => remote.revokeRepository(name) } });
+        allowFolder: () => remote.allowCurrentFolder(), reapproveFolder: name => remote.reapproveCurrentFolder(name), revokeFolder: name => remote.revokeRepository(name) } });
     const workspace = new ChatWorkspace(platform, message => {
       if (win.isDestroyed()) return;
       win.webContents.send('jarvis', message);
