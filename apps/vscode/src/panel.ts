@@ -1,5 +1,8 @@
 import { homedir } from 'node:os';
-import { emptyCatalog, selectedSkills, checkOptions } from './composer-options.js';
+import { emptyCatalog, selectedSkills, checkOptions, canonicalModel } from './composer-options.js';
+import { handoffInstalled, mergeSkills, readSharedSkills, sharedInstructions, skillFolders } from './shared-layer.js';
+import { UsageBoardReader } from './usage-board.js';
+import { SessionNameStore, cleanSessionTitle } from './session-names.js';
 import type { AgentCatalog, RunOptions, Effort } from './agents/types.js';
 import { HistoryStore, importHistory } from './history.js';
 import { RecoveryStore } from './recovery.js';
@@ -50,6 +53,7 @@ export class JarvisPanel {
   private hostAudio = false;
   private readonly refiner: AgentRefiner;
   private readonly history: HistoryStore;
+  private readonly sessionNames: SessionNameStore;
   private catalogs: Record<AgentId, AgentCatalog> = { claude: emptyCatalog(), codex: emptyCatalog(), antigravity: emptyCatalog() };
   private catalogLoading = false;
   private catalogWork: Promise<void> | undefined;
@@ -62,6 +66,13 @@ export class JarvisPanel {
   private readonly mcp: McpManager;
   private readonly accounts: AccountRegistry;
   private readonly limits: LimitBook;
+  private readonly usageBoard: UsageBoardReader;
+  /** The shared layer's instructions per agent, read once per catalog refresh. */
+  private instructions: Partial<Record<AgentId, string>> = {};
+  /** The ids the conversation menu last listed: the only ones the view may open. */
+  private listed = new Map<string, string>();
+  private listedAgent: AgentId | undefined;
+  private listGeneration = 0;
 
   constructor(private readonly platform: Platform, private readonly busyChanged: (busy: boolean, recording: boolean) => void = () => {},
     private readonly canOpen: (agent: AgentId, id: string) => boolean = () => true, agents?: Record<AgentId, Agent>,
@@ -88,11 +99,17 @@ export class JarvisPanel {
       },
     });
     this.history = new HistoryStore(platform.storage, this.cwd, text => this.post({ type: 'toast', text }));
+    this.sessionNames = new SessionNameStore(platform.storage, this.cwd);
     this.agents = agents ?? {
       claude: new ClaudeAgent(() => config.get('claudePath', '') || 'claude', () => config.get('claudeModel', ''), undefined, () => this.accounts.env('claude')),
       antigravity: new AntigravityAgent(() => config.get('antigravityPath', '') || 'agy', () => config.get('antigravityModel', '')),
       codex: new CodexAgent(() => config.get('codexPath', '') || 'codex', () => config.get('codexModel', ''), undefined, this.cwd || undefined, () => this.accounts.env('codex')),
     };
+    // Other logins are read with a short-lived adapter signed in as that login; test panels bring their own agents.
+    this.usageBoard = new UsageBoardReader(this.accounts, this.limits, (id, account) => agents ? undefined
+      : id === 'claude' ? new ClaudeAgent(() => config.get('claudePath', '') || 'claude', () => '', undefined, () => this.accounts.env('claude', account))
+      : id === 'codex' ? new CodexAgent(() => config.get('codexPath', '') || 'codex', () => '', undefined, this.cwd || undefined, () => this.accounts.env('codex', account))
+      : new AntigravityAgent(() => config.get('antigravityPath', '') || 'agy', () => ''), id => this.health[id]);
     this.refiner = new AgentRefiner(this.agents, (): RefineSettings => ({
       mode: config.get<RefineMode>('refinePrompts', 'auto'), agent: config.get<RefineSettings['agent']>('refineWith', 'claude'), model: config.get('refineModel', ''), provider: config.get('refineProvider', '') }));
     const memoryKey = (agent: AgentId) => `saycraft.conversation.${agent}`;
@@ -111,7 +128,12 @@ export class JarvisPanel {
             await run.finish(); await platform.workspaceState.update('jarvis.lastCheckpoint', run.id);
             this.post({ type: 'checkpointReady', id: run.id });
           } };
-        }, journal, () => config.get<string>('remoteModeCeiling', 'ask') === 'auto' ? 'auto' : 'ask', this.failover(), platform.turnContext);
+        }, journal, () => config.get<string>('remoteModeCeiling', 'ask') === 'auto' ? 'auto' : 'ask', this.failover(), platform.turnContext,
+        (skills, target) => skills.flatMap(skill => {
+          const match = this.catalogs[target].skills.find(item => item.name === skill.name);
+          if (match) return [match];
+          return skill.path ? [{ ...skill, shared: true }] : [];
+        }));
     }
     this.voice = new Voice(platform.secrets, config, new LocalSpeech(platform.storage, resource('speech-worker.py'), () => config.get('localSpeechModel', 'small')), {
       changed: () => this.update(),
@@ -128,6 +150,7 @@ export class JarvisPanel {
       platform.onHidden(() => { this.voice.cancel(); this.speaker.stop(); }),
       config.onDidChange(affects => {
         if (['claudePath', 'codexPath', 'antigravityPath'].some(affects)) { void this.checkAgents(); void this.refreshCatalog(); }
+        else if (affects('sharedLayer')) void this.refreshCatalog();
         else this.update();
       }),
       platform.secrets.onDidChange(() => void this.voice.refreshKey()),
@@ -276,6 +299,11 @@ export class JarvisPanel {
         await this.platform.settings.update('refineProvider', message.provider);
         this.update(); return;
       }
+      case 'usageBoard': {
+        this.post({ type: 'usageBoard', board: this.usageBoard.snapshot(true) });
+        this.post({ type: 'usageBoard', board: await this.usageBoard.read(!!message.refresh) });
+        this.update(); return;
+      }
       case 'settings': return this.platform.openSettings();
       case 'copy': await this.platform.copy(message.text); this.post({ type: 'toast', text: 'Copied.' }); return;
       case 'openExternal': return this.platform.openExternal?.(message.url);
@@ -310,9 +338,19 @@ export class JarvisPanel {
       case 'resumeQueue': return chat.resumeQueue();
       case 'allowRetry': return chat.allowRetry(message.id, message.reviewKey);
       case 'answer': return chat.answer(message.id, message.answer);
-      case 'agent': await chat.setAgent(message.agent); return this.platform.workspaceState.update('saycraft.agent', message.agent);
+      case 'agent': await chat.setAgent(message.agent, { resume: message.resume, stopFirst: message.stopFirst }); return this.platform.workspaceState.update('saycraft.agent', message.agent);
+      case 'switchTarget': return this.switchTarget(message);
+      case 'renameConversation': return this.renameConversation(message.title, message.id);
       case 'mode': await this.platform.globalState.update('saycraft.mode', message.mode); return chat.setMode(message.mode);
       case 'pickConversation': return this.pick();
+      case 'openConversation': {
+        if (this.listedAgent !== chat.state.agent) throw new ActionFailure('Open the conversation menu again for this agent.');
+        const title = this.listed.get(message.id);
+        if (title === undefined) throw new ActionFailure('That conversation is no longer listed. Open the menu again.');
+        if (chat.state.busy || chat.state.queue?.length) throw new ActionFailure('Finish or remove queued requests before switching conversations.');
+        if (this.canOpen(chat.state.agent, message.id)) await chat.select({ id: message.id, title });
+        return;
+      }
       case 'newConversation': return chat.select(undefined);
       case 'attach': return this.attachFrom(message.kind, message.queued);
       case 'file': {
@@ -340,7 +378,8 @@ export class JarvisPanel {
         const value = this.history.get(message.id);
         if (!value) throw new ActionFailure('This chat archive could not be read.');
         if (value.conversation && !this.canOpen(value.agent, value.conversation.id)) return;
-        chat.restore(value);
+        const stored = this.sessionNames.getArchive(value.id);
+        chat.restore(stored ? { ...value, title: stored.title } : value);
         await this.platform.workspaceState.update('saycraft.agent', value.agent); return;
       }
       case 'exportHistory': {
@@ -353,26 +392,30 @@ export class JarvisPanel {
     }
   }
 
+  /** Lists the active agent's conversations in this folder for the menu under the conversation title. */
   private async pick() {
     const chat = this.chat;
     if (!chat) throw new ActionFailure('Open a folder first.');
-    const agent = this.agents[chat.state.agent];
-    await agent.check();
-    const chosen = await this.platform.pick<ConversationRef | undefined>({
-      title: `${agent.label} conversations in ${this.folder?.name}`,
-      placeholder: 'Continue a conversation, or start a new one',
-      first: { label: 'New conversation', value: undefined },
-      load: async () => {
-        try {
-          const conversations = await agent.list(this.cwd);
-          return { items: conversations.map(item => ({ label: item.title, description: ago(item.updatedAt), value: { id: item.id, title: item.title } })),
-            ...(conversations.length ? {} : { placeholder: `No ${agent.label} conversations in this folder yet. Start a new one.` }) };
-        } catch (error) {
-          return { items: [], placeholder: error instanceof Error ? error.message : 'Could not list conversations.' };
-        }
-      },
-    });
-    if (chosen && (!chosen.value || this.canOpen(chat.state.agent, chosen.value.id))) await chat.select(chosen.value);
+    const id = chat.state.agent; const agent = this.agents[id];
+    const generation = ++this.listGeneration;
+    this.listed.clear(); this.listedAgent = undefined;
+    const current = chat.state.conversation?.id;
+    this.post({ type: 'conversations', agent: id, loading: true, items: [] });
+    try {
+      await agent.check();
+      const conversations = await agent.list(this.cwd);
+      if (generation !== this.listGeneration || chat.state.agent !== id) return;
+      const mapped = conversations.map(item => {
+        const display = this.sessionNames.displayFor(id, item.id, item.title);
+        return { id: item.id, title: display.title, ...(display.title !== item.title ? { rawTitle: item.title } : {}), ...(display.manual ? { manual: true } : {}), updatedAt: item.updatedAt, ...(item.id === current ? { current: true } : {}) };
+      });
+      this.listed = new Map(mapped.map(item => [item.id, item.title]));
+      this.listedAgent = id;
+      this.post({ type: 'conversations', agent: id, loading: false, items: mapped });
+    } catch (error) {
+      if (generation !== this.listGeneration || chat.state.agent !== id) return;
+      this.post({ type: 'conversations', agent: id, loading: false, items: [], problem: error instanceof Error ? error.message : 'Could not list conversations.' });
+    }
   }
 
   private async account(message: Extract<ClientMessage, { type: 'account' }>) {
@@ -384,8 +427,15 @@ export class JarvisPanel {
     // Choosing, adding and removing stored accounts touch no running login: a running turn keeps its account until it ends.
     try {
       if (message.action === 'use') {
-        this.accounts.use(id, message.account ?? MAIN_ACCOUNT);
-        report({ action: 'use', message: `${name} now uses "${this.accounts.active(id).label}" for new requests.` });
+        const nextAccount = message.account ?? MAIN_ACCOUNT;
+        const previousAccount = this.accounts.active(id).id;
+        this.accounts.use(id, nextAccount);
+        const active = this.accounts.active(id);
+        const label = this.accounts.list(id).length > 1 ? `${name} (${active.label})` : name;
+        report({ action: 'use', message: `${name} now uses "${active.label}" for new requests.` });
+        if (this.chat && this.chat.state.agent === id && (nextAccount !== previousAccount || message.resume)) {
+          await this.chat.switchAccount(id, label, this.accounts.sharesSessions(id), { resume: message.resume });
+        }
       } else if (message.action === 'remove') {
         const removed = this.accounts.list(id).find(account => account.id === message.account);
         if (!removed) return;
@@ -464,15 +514,71 @@ export class JarvisPanel {
       content: `Selected code from ${path} (lines ${lines}):\n\`\`\`${editor.languageId}\n${selection.text}\n\`\`\`` });
   }
 
+  private async switchTarget(message: Extract<ClientMessage, { type: 'switchTarget' }>) {
+    const chat = this.chat!;
+    if (chat.state.busy && !message.stopFirst) throw new ActionFailure('Stop the current request first.');
+    const id = message.agent;
+    const targetAccount = message.account;
+    const previousAccount = this.accounts.active(id).id;
+    let accountChanged = false;
+    if (targetAccount && targetAccount !== previousAccount) {
+      this.accounts.use(id, targetAccount);
+      accountChanged = true;
+    }
+    const active = this.accounts.active(id);
+    const label = this.accounts.list(id).length > 1 ? `${this.agents[id].label} (${active.label})` : this.agents[id].label;
+    if (id !== chat.state.agent) {
+      await chat.setAgent(id, { resume: message.resume, stopFirst: message.stopFirst });
+      await this.platform.workspaceState.update('saycraft.agent', id);
+    } else if (accountChanged) {
+      await chat.switchAccount(id, label, this.accounts.sharesSessions(id), { resume: message.resume, stopFirst: message.stopFirst });
+    } else if (message.resume && chat.state.queue?.length) {
+      await chat.resumeQueue();
+    }
+    this.update();
+  }
+
+  private async renameConversation(rawTitle: string, id?: string) {
+    const chat = this.chat!;
+    const next = cleanSessionTitle(rawTitle);
+    if (!id || id === chat.state.conversation?.id) {
+      const renamed = chat.rename(next);
+      const keys = [`archive:${renamed.archiveId}`, ...renamed.sessions.map(session => `${session.agent}:${session.id}`)];
+      this.sessionNames.remember(keys, renamed.title, true);
+      this.saveHistory();
+      this.history.flush();
+      if (this.listedAgent === chat.state.agent && id && this.listed.has(id)) this.listed.set(id, renamed.title);
+      this.post({ type: 'toast', text: `Session renamed to "${renamed.title}".` });
+      return;
+    }
+    if (this.listedAgent !== chat.state.agent || !this.listed.has(id)) {
+      throw new ActionFailure('Open the conversation menu again to rename that session.');
+    }
+    this.sessionNames.remember([`${chat.state.agent}:${id}`], next, true);
+    this.listed.set(id, next);
+    this.post({ type: 'toast', text: `Session renamed to "${next}".` });
+    await this.pick();
+  }
+
   private saveHistory() {
     if (!this.chat) return;
+    const identity = this.chat.sessionIdentity;
+    if (identity.title) {
+      const keys = [`archive:${identity.archiveId}`, ...identity.sessions.map(session => `${session.agent}:${session.id}`)];
+      this.sessionNames.remember(keys, identity.title, identity.manual);
+    }
     const value = this.chat.snapshot;
     const activeId = value.entries.length ? value.id : undefined;
     if (activeId !== this.lastArchive) { this.lastArchive = activeId; void this.platform.workspaceState.update('saycraft.archive', activeId); }
     if (!value.entries.length) return;
     this.history.save(value);
   }
-  private showHistory() { this.post({ type: 'history', items: this.history.list() }); }
+  private showHistory() {
+    this.post({ type: 'history', items: this.history.list().map(item => {
+      const stored = this.sessionNames.getArchive(item.id);
+      return stored ? { ...item, title: stored.title } : item;
+    }) });
+  }
   private async importNative(agentId: AgentId) {
     const chat = this.chat!;
     if (chat.state.busy || chat.state.queue?.length) throw new ActionFailure('Finish or remove queued requests before importing history.');
@@ -559,7 +665,7 @@ export class JarvisPanel {
         await this.agents[id].check();
         const connection = await this.agents[id].connection?.();
         if (generation === this.healthGeneration) this.health[id] = { ready: true, ...(connection ? { connection: connection.label, ...(connection.usage ? { usage: connection.usage } : {}) } : {}) };
-        if (connection) { this.accounts.signedIn(id, account, true); if (connection.usage) this.limits.observe({ agent: id, account }, connection.usage, Date.now()); }
+        if (connection) { this.accounts.signedIn(id, account, true); this.usageBoard.remember(id, account, connection); if (connection.usage) this.limits.observe({ agent: id, account }, connection.usage, Date.now()); }
       } catch (error) {
         const problem = error instanceof Error ? error.message : 'Not available';
         if (generation === this.healthGeneration) this.health[id] = { ready: false, problem };
@@ -570,10 +676,13 @@ export class JarvisPanel {
     this.update();
   }
 
-  private execution(agent: AgentId): RunOptions {
+  private get sharedLayer() { return this.platform.settings.get('sharedLayer', true); }
+  private execution(agent: AgentId, forView = false): RunOptions {
     const config = this.platform.settings;
-    const effort = config.get<string>(`${agent}Effort`, '');
-    return { model: config.get(`${agent}Model`, ''), provider: agent === 'codex' ? config.get('codexProvider', '') : '', ...(effort ? { effort: effort as Effort } : {}),
+    // A model saved as one of Antigravity's per-level ids reads as that model plus its level.
+    const { model, effort } = canonicalModel(this.catalogs[agent], config.get(`${agent}Model`, ''), config.get<Effort | ''>(`${agent}Effort`, ''));
+    const instructions = !forView && this.sharedLayer ? this.instructions[agent] ??= sharedInstructions(agent, !handoffInstalled(agent), this.catalogs[agent].skills) : undefined;
+    return { model, provider: agent === 'codex' ? config.get('codexProvider', '') : '', ...(effort ? { effort } : {}), ...(instructions ? { instructions } : {}),
       ...(agent !== 'antigravity' ? { subagents: this.platform.workspaceState.get<import('./agents/types.js').SubagentMode>('saycraft.subagents', 'auto') } : {}) };
   }
   private refreshCatalog(): Promise<void> {
@@ -584,24 +693,31 @@ export class JarvisPanel {
   private async loadCatalog() {
     this.catalogLoading = true; this.update();
     try {
+      const native = { ...this.catalogs };
       await Promise.all(AGENT_IDS.map(async id => {
-        try { this.catalogs[id] = await this.agents[id].catalog!(this.cwd); }
-        catch (error) { this.catalogs[id] = { ...emptyCatalog(), problem: error instanceof Error ? error.message : 'CLI discovery failed.' }; }
+        try { native[id] = await this.agents[id].catalog!(this.cwd); }
+        catch (error) { native[id] = { ...emptyCatalog(), problem: error instanceof Error ? error.message : 'CLI discovery failed.' }; }
       }));
+      // Every skill works with every agent: the ones a CLI does not load come from the shared skill folders.
+      let shared: ReturnType<typeof readSharedSkills> = [];
+      if (this.sharedLayer) try { shared = readSharedSkills(skillFolders(this.cwd)); } catch { /* An unreadable folder only hides its skills. */ }
+      const skills = this.sharedLayer ? mergeSkills(native, shared) : Object.fromEntries(AGENT_IDS.map(id => [id, native[id].skills])) as Record<AgentId, import('./agents/types.js').SkillChoice[]>;
+      this.catalogs = Object.fromEntries(AGENT_IDS.map(id => [id, { ...native[id], skills: skills[id] }])) as Record<AgentId, AgentCatalog>;
+      this.instructions = {};
     } finally { this.catalogLoading = false; this.update(); }
   }
 
   private state(): ViewState {
     const chat = this.chat?.state ?? { agent: 'claude' as const, mode: 'ask' as const, busy: false, attachments: [] };
     return {
-      ...(this.folder ? { workspace: this.folder.name } : {}), composer: { catalogs: this.catalogs, loading: this.catalogLoading, execution: { claude: this.execution('claude'), codex: this.execution('codex'), antigravity: this.execution('antigravity') },
+      ...(this.folder ? { workspace: this.folder.name } : {}), composer: { catalogs: this.catalogs, loading: this.catalogLoading, execution: { claude: this.execution('claude', true), codex: this.execution('codex', true), antigravity: this.execution('antigravity', true) },
         enhance: { agent: this.platform.settings.get<AgentId | 'same'>('refineWith', 'claude'), model: this.platform.settings.get('refineModel', ''), provider: this.platform.settings.get('refineProvider', '') } }, chat, agents: this.health, autoSend: this.autoSend,
       refine: { mode: this.refiner.mode, by: this.refiner.label(chat.agent) },
       accounts: Object.fromEntries(AGENT_IDS.map(id => [id, { multiple: this.accounts.supports(id), items: this.accounts.list(id).map(account => {
         const until = this.limits.outUntil({ agent: id, account: account.id }, Date.now());
         return { ...account, ...(until ? { outUntil: until } : {}) };
       }) }])) as NonNullable<ViewState['accounts']>,
-      failover: this.failoverPolicy(),
+      failover: this.failoverPolicy(), sharedLayer: this.sharedLayer,
       voice: { phase: this.voice.phase, ...(this.voice.startedAt ? { startedAt: this.voice.startedAt } : {}), hasKey: this.voice.hasKey, stopsOnSilence: this.voice.stopsOnSilence, language: this.voice.language, hostAudio: this.hostAudio },
     };
   }

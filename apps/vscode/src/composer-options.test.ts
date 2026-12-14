@@ -30,3 +30,10 @@ test('effort options follow native model aliases and provider discovery without 
   assert.throws(() => checkOptions(catalog, '', 'sonnet', 'ultra'), /does not report support/);
   assert.throws(() => checkOptions(catalog, 'proxy', 'sonnet', 'high'), /Default effort/);
 });
+
+test('old Antigravity model IDs migrate to independent model and effort settings', async () => {
+  const { canonicalModel } = await import('./composer-options.js');
+  const catalog: AgentCatalog = { skills: [], providers: [], models: [{ id: 'gemini-demo', label: 'Gemini Demo', efforts: ['low', 'high'], aliases: ['gemini-demo-low', 'gemini-demo-high'], variants: { low: 'gemini-demo-low', high: 'gemini-demo-high' } }] };
+  assert.deepEqual(canonicalModel(catalog, 'gemini-demo-high'), { model: 'gemini-demo', effort: 'high' });
+  assert.deepEqual(canonicalModel(catalog, 'gemini-demo-high', 'low'), { model: 'gemini-demo', effort: 'low' });
+});

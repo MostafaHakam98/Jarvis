@@ -28,12 +28,12 @@ const titles: Record<string, string> = {
   antigravityPath: 'Antigravity CLI', antigravityModel: 'Antigravity model', kokoroVoice: 'Natural English voice', claudePath: 'Claude Code CLI', claudeModel: 'Claude model', codexPath: 'Codex CLI', codexModel: 'Codex model',
   microphone: 'Microphone', stopOnSilence: 'Stop when you pause', silenceMs: 'Pause length (ms)', transcriptionModel: 'OpenAI transcription model',
   speechProvider: 'Speech recognition', localSpeechModel: 'Local speech model', replyVoice: 'Reply voice', refinePrompts: 'Enhance prompts',
-  claudeEffort: 'Claude effort', codexEffort: 'Codex effort', codexProvider: 'Codex provider', refineProvider: 'Enhancer provider',
+  claudeEffort: 'Claude effort', codexEffort: 'Codex effort', antigravityEffort: 'Antigravity effort', sharedLayer: 'Shared skills and handoff', codexProvider: 'Codex provider', refineProvider: 'Enhancer provider',
   refineWith: 'Enhance with', refineModel: 'Enhancer model', speechLanguage: 'Speech language',
   accountFailover: 'Switch account on usage limit', providerFailover: 'Switch provider on usage limit', providerFailoverOrder: 'Provider order on usage limit',
 };
 /** Section order in the settings sheet: the app, agents, prompts, then voice. */
-const order = ['runInBackground', 'startAtLogin', 'notifications', 'checkpointsEnabled', 'browserPath', 'remoteEnabled', 'remoteModeCeiling', 'remoteNotifyLocal', 'remoteAskReminderMinutes', 'remoteVoiceConfirm', 'remoteVoiceReplies', 'antigravityPath', 'antigravityModel', 'kokoroVoice', 'claudePath', 'claudeModel', 'codexPath', 'codexModel', 'codexProvider', 'claudeEffort', 'codexEffort', 'accountFailover', 'providerFailover', 'providerFailoverOrder', 'refineProvider', 'refinePrompts', 'refineWith', 'refineModel', 'speechProvider', 'localSpeechModel',
+const order = ['runInBackground', 'startAtLogin', 'notifications', 'checkpointsEnabled', 'browserPath', 'remoteEnabled', 'remoteModeCeiling', 'remoteNotifyLocal', 'remoteAskReminderMinutes', 'remoteVoiceConfirm', 'remoteVoiceReplies', 'sharedLayer', 'antigravityPath', 'antigravityModel', 'antigravityEffort', 'kokoroVoice', 'claudePath', 'claudeModel', 'codexPath', 'codexModel', 'codexProvider', 'claudeEffort', 'codexEffort', 'accountFailover', 'providerFailover', 'providerFailoverOrder', 'refineProvider', 'refinePrompts', 'refineWith', 'refineModel', 'speechProvider', 'localSpeechModel',
   'speechLanguage', 'microphone', 'stopOnSilence', 'silenceMs', 'replyVoice', 'transcriptionModel'];
 const forDesktop = (text: string) => text.replace(/Restart VS Code/g, 'Restart Jarvis').replace(/VS Code/g, 'Jarvis');
 const capitalized = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);

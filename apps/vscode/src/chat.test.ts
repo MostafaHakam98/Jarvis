@@ -1380,7 +1380,7 @@ test('a Codex account without shared sessions takes over with a summary of the c
   await chat.send('Second question');
   const retry = agents.codex.runs.at(-1)!;
   assert.equal(retry.conversationId, undefined, 'a new thread on the other account');
-  assert.match(retry.text, /You are taking over a conversation the user had with codex/);
+  assert.match(retry.text, /Jarvis handoff: you are taking over a conversation the user had with codex/);
   assert.match(retry.text, /User: First question/);
   assert.equal(retry.text.match(/Second question/g)?.length, 1, 'the refused request is sent once, not also inside the summary');
   assert.equal(chat.state.conversation?.id, 'T2');
@@ -1451,4 +1451,118 @@ test('a signed-out login hands an untouched request to another signed-in account
   assert.equal(agents.claude.runs.length, 3);
   assert.equal(calls.limited.length, 1, 'no failover after progress');
   assert.match((chat.transcript.at(-1) as { text: string }).text, /not logged in on this account/);
+});
+
+test('returning to an agent resumes its native session with only intervening messages, once', async () => {
+  const { chat, agents } = fixture();
+  await chat.send('Original task unique');
+  await chat.setAgent('codex');
+  await chat.send('Codex update unique');
+  await chat.setAgent('claude');
+  await chat.send('Resume Claude');
+  const resumed = agents.claude.runs[1]!;
+  assert.equal(resumed.conversationId, 'S1');
+  assert.match(resumed.text, /you are back/);
+  assert.match(resumed.text, /Codex update unique/);
+  assert.doesNotMatch(resumed.text, /Original task unique/);
+  await chat.send('Next turn');
+  assert.equal(agents.claude.runs[2]!.text, 'Next turn');
+  chat.dispose();
+});
+
+test('a session event followed by failed delivery keeps the transfer brief for the next request', async () => {
+  const { chat, agents } = fixture();
+  await chat.send('Original context must survive');
+  await chat.setAgent('codex');
+  agents.codex.script = async hooks => { hooks.emit({ type: 'session', id: 'NEW' }); throw new Error('Transport failed before prompt delivery'); };
+  await chat.send('First attempt');
+  agents.codex.script = async hooks => hooks.emit({ type: 'textDone', id: 'reply', text: 'Delivered' });
+  await chat.send('Retry the transfer'); await chat.resumeQueue();
+  assert.match(agents.codex.runs[1]!.text, /Original context must survive/);
+  await chat.send('Next'); await chat.resumeQueue();
+  assert.equal(agents.codex.runs[2]!.text, 'Next');
+  chat.dispose();
+});
+
+test('provider failover retargets every queued request and carries file-backed skills', async t => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
+  const root = mkdtempSync(join(tmpdir(), 'jarvis-failover-skill-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, 'SKILL.md'); writeFileSync(path, 'Read the logs and diagnose the failure.');
+  const { chat, agents } = failoverFixture([{ agent: 'codex', label: 'Codex', sameSession: false }]);
+  let release!: () => void;
+  agents.claude.script = async () => { await new Promise<void>(resolve => { release = resolve; }); throw new UsageLimitReached('Out of quota'); };
+  const options = { model: 'claude-only', instructions: 'Shared layer', skills: [{ id: 'fixture', name: 'fixture', description: '', path }] };
+  const running = chat.send('/fixture Start', false, options);
+  await new Promise(resolve => setImmediate(resolve));
+  await chat.send('/fixture Follow up', false, options);
+  release(); await running;
+  assert.equal(agents.codex.runs.length, 2);
+  for (const run of agents.codex.runs) {
+    assert.equal(run.model, 'codex-model');
+    assert.match(run.text, /<skill name="fixture">\nRead the logs/);
+    assert.equal(run.skills?.length, 0, 'the file is expanded instead of sent as a native skill');
+    assert.notEqual(run.instructions, 'Shared layer', 'the previous backend instructions are replaced');
+  }
+  chat.dispose();
+});
+
+test('switching provider when paused on a usage limit moves queued requests without duplicating the failed prompt', async () => {
+  const { chat, agents } = fixture();
+  await chat.send('Earlier completed work');
+  agents.claude.script = async () => { throw new UsageLimitReached('Claude 5h limit reached'); };
+  await chat.send('Queued after limit');
+  assert.equal(chat.state.queuePaused, true);
+  assert.equal(chat.state.queueLimit, true);
+  assert.equal(chat.state.queue?.length, 1);
+  await chat.setAgent('codex', { resume: true });
+  assert.equal(chat.state.agent, 'codex');
+  assert.equal(chat.state.queue?.length, 0);
+  assert.equal(chat.state.queueLimit, undefined);
+  assert.equal(agents.codex.runs.length, 1);
+  assert.match(agents.codex.runs[0]!.text, /Earlier completed work/);
+  assert.match(agents.codex.runs[0]!.text, /Queued after limit/);
+  // The un-delivered prompt appears once as the new message, not duplicated inside the handoff summary.
+  assert.equal(agents.codex.runs[0]!.text.split('Queued after limit').length - 1, 1);
+  chat.dispose();
+});
+
+test('switching provider on a brand-new chat whose first prompt hit a limit keeps the fresh chat and sends once', async () => {
+  const { chat, agents } = fixture();
+  agents.claude.script = async () => { throw new UsageLimitReached('Claude limit'); };
+  await chat.send('Brand new task');
+  assert.equal(chat.state.queue?.length, 1);
+  await chat.setAgent('codex', { resume: true });
+  assert.equal(agents.codex.runs.length, 1);
+  assert.equal(agents.codex.runs[0]!.text, 'Brand new task');
+  chat.dispose();
+});
+
+test('stopFirst stops an active run and moves queued items to the chosen provider', async () => {
+  const { chat, agents } = fixture();
+  agents.claude.script = (_hooks, signal) => new Promise<void>((_resolve, reject) => signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }));
+  const running = chat.send('Slow request');
+  await new Promise(resolve => setImmediate(resolve));
+  await chat.send('Waiting in queue');
+  await chat.setAgent('codex', { stopFirst: true, resume: true });
+  await running;
+  assert.equal(chat.state.agent, 'codex');
+  assert.equal(agents.codex.runs.length, 1);
+  assert.match(agents.codex.runs[0]!.text, /Waiting in queue/);
+  chat.dispose();
+});
+
+test('renaming a session keeps the Jarvis title across agent switches and snapshots', async () => {
+  const { chat } = fixture();
+  await chat.send('Hey Jarvis, can you please fix the auth token expiry check?');
+  assert.equal(chat.state.conversation?.title, 'Fix the auth token expiry check');
+  chat.rename('Auth token expiry');
+  assert.equal(chat.state.conversation?.title, 'Auth token expiry');
+  assert.equal(chat.snapshot.title, 'Auth token expiry');
+  await chat.setAgent('codex');
+  assert.equal(chat.state.conversation?.title, 'Auth token expiry');
+  await chat.send('Continue with tests');
+  assert.equal(chat.state.conversation?.title, 'Auth token expiry');
+  chat.dispose();
 });

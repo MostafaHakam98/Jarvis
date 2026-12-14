@@ -1356,6 +1356,87 @@ async function pinnedMessageChecks(page: Page, app: string, theme: string) {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
 }
 
+async function unifiedAgentChecks(page: Page, app: string, theme: string) {
+  const unified = structuredClone(composer);
+  unified.catalogs.antigravity.models = [{ id: 'gemini-4-neon', label: 'Gemini 4 Neon', efforts: ['low', 'high'], group: 'Gemini', defaultEffort: 'high' }];
+  unified.catalogs.antigravity.defaultModel = 'gemini-4-neon';
+  const usageAgents = { claude: { ready: true, usage: { windows: [{ label: 'Weekly', usedPercent: 80 }] } }, codex: { ready: true }, antigravity: { ready: true } };
+  await send(page, { type: 'view', state: state({ composer: unified, agents: usageAgents }, { agent: 'antigravity' }) });
+  assert.equal(await page.locator('[data-agent="claude"] .ring').count(), 1);
+  await page.click('#conversation');
+  assert.equal((await posted(page)).at(-1)?.type, 'pickConversation');
+  await send(page, { type: 'conversations', agent: 'antigravity', loading: false, items: [{ id: 'A1', title: 'Build checkout', updatedAt: Date.now(), current: true }, { id: 'A2', title: 'Fix rounding', updatedAt: Date.now() - 100000 }] });
+  await page.fill('#conversationFilter', 'rounding');
+  assert.equal(await page.locator('#conversationItems .conversationItem').count(), 1);
+  for (const width of [260, 650]) {
+    await page.setViewportSize({ width, height: 760 });
+    await page.waitForFunction(() => { const box = document.getElementById('conversationMenu')!.getBoundingClientRect(); return box.left >= 0 && box.right <= innerWidth; });
+  }
+  await page.screenshot({ path: `.tmp/ui/${app}-${theme}-conversation-menu.png` });
+  await page.press('#conversationFilter', 'Enter');
+  assert.deepEqual((await posted(page)).at(-1), { type: 'openConversation', id: 'A2' });
+  await page.click('#conversation');
+  await page.click('#conversationRename');
+  await page.fill('#conversationRenameInput', 'Unified Layer Polish');
+  await page.click('#conversationRenameSave');
+  assert.deepEqual((await posted(page)).at(-1), { type: 'renameConversation', title: 'Unified Layer Polish' });
+  await page.press('#conversationFilter', 'Escape');
+  assert.equal(await page.locator('#conversation').getAttribute('aria-expanded'), 'false');
+  await page.click('#runModelButton');
+  assert.deepEqual(await page.locator('#optionEffort option').allTextContents(), ['Default (High)', 'Low', 'High']);
+  assert.ok((await page.locator('#optionModel option').evaluateAll(nodes => nodes.map(node => (node as HTMLOptionElement).value))).includes('codex:codex-test'), await page.locator('#optionModel').innerHTML());
+  await page.selectOption('#optionModel', 'codex:codex-test');
+  assert.match(await page.locator('.modelHint').innerText(), /Saving switches this chat to Codex/);
+  await page.selectOption('#optionEffort', 'medium');
+  await page.screenshot({ path: `.tmp/ui/${app}-${theme}-antigravity-gpt.png` });
+  await page.click('#saveModelOptions');
+  assert.deepEqual((await posted(page)).at(-1), { type: 'executionOptions', agent: 'codex', model: 'codex-test', provider: '', effort: 'medium', activate: true });
+  await page.click('#runModelButton');
+  await page.click('.customModelToggle'); await page.fill('#optionCustomModel', 'codex:configured');
+  await page.click('#saveModelOptions');
+  assert.deepEqual((await posted(page)).at(-1), { type: 'executionOptions', agent: 'antigravity', model: 'codex:configured', provider: '', effort: '' }, 'custom model IDs never trigger backend routing');
+  await page.click('#usageBoardButton');
+  await send(page, { type: 'usageBoard', board: { at: Date.now(), loading: false, agents: [
+    { agent: 'claude', ready: true, multiple: true, accounts: [{ id: 'main', label: 'Personal', main: true, active: true, signedIn: true, windows: [{ label: '5 hours', usedPercent: 80 }] }, { id: 'work', label: 'Second account', main: false, active: false, signedIn: true, windows: [{ label: '5 hours', usedPercent: 25 }] }] },
+    { agent: 'codex', ready: true, multiple: true, accounts: [] }, { agent: 'antigravity', ready: true, multiple: false, accounts: [] },
+  ] } });
+  assert.equal(await page.locator('.usageCard').count(), 3);
+  assert.match(await page.locator('.usageCard[data-provider="claude"]').innerText(), /Second account/);
+  assert.match(await page.locator('.usageCard[data-provider="claude"]').innerText(), /Most headroom/);
+  assert.equal(await page.locator('.usageSpotlight').isVisible(), true);
+  await page.screenshot({ path: `.tmp/ui/${app}-${theme}-usage-board.png` });
+  await page.click('.usageSpotlightAction');
+  assert.deepEqual((await posted(page)).at(-1), { type: 'switchTarget', agent: 'claude', account: 'work' });
+
+  // Quota-limited paused queue: other agent tabs stay enabled and quick-switch targets route immediately.
+  const accountsState = {
+    claude: { multiple: true, items: [
+      { id: 'main', label: 'Personal', main: true, active: true, signedIn: true, outUntil: Date.now() + 3_600_000 },
+      { id: 'work', label: 'Second account', main: false, active: false, signedIn: true },
+    ] },
+    codex: { multiple: true, items: [{ id: 'main', label: 'Main login', main: true, active: true, signedIn: true }] },
+    antigravity: { multiple: false, items: [{ id: 'main', label: 'Main login', main: true, active: true, signedIn: true }] },
+  };
+  await send(page, { type: 'view', state: state({ composer: unified, agents: usageAgents, accounts: accountsState }, {
+    agent: 'claude', busy: false, queuePaused: true, queueLimit: true,
+    queue: [{ id: 'q1', text: 'Finish the release checklist', attachments: [], mode: 'ask' }],
+  }) });
+  assert.equal(await page.isDisabled('[data-agent="codex"]'), false, 'agent tabs remain clickable to move paused queued work');
+  assert.equal(await page.locator('#queueSwitch').isVisible(), true);
+  await page.screenshot({ path: `.tmp/ui/${app}-${theme}-queue-switch.png` });
+  await page.click('#queueSwitch .queueTarget[data-provider="claude"][data-account="work"]');
+  assert.deepEqual((await posted(page)).at(-1), { type: 'switchTarget', agent: 'claude', account: 'work', resume: true });
+
+  // Proactive quota banner when idle and active account is out of quota.
+  await send(page, { type: 'view', state: state({ composer: unified, agents: usageAgents, accounts: accountsState }, { agent: 'claude', busy: false, queue: [] }) });
+  assert.equal(await page.locator('#quotaBanner').isVisible(), true);
+  await page.click('#quotaBanner .queueTarget[data-provider="codex"]');
+  assert.deepEqual((await posted(page)).at(-1), { type: 'switchTarget', agent: 'codex' });
+
+  await page.setViewportSize({ width: 380, height: 760 });
+  await send(page, { type: 'view', state: state() });
+}
+
 const browser = await chromium.launch({ executablePath: (process.env.JARVIS_CHROME_PATH ?? process.env.SAYCRAFT_CHROME_PATH) ?? '/usr/bin/google-chrome', headless: true });
 await mkdir('.tmp/ui', { recursive: true });
 try {
@@ -1366,6 +1447,8 @@ try {
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await open(page, theme, app);
+    await unifiedAgentChecks(page, app, theme);
+    if (process.argv.includes('--unified')) { assert.deepEqual(errors, []); console.log(`PASS unified agents ${app}, ${theme}`); await page.close(); continue; }
     assert.deepEqual((await posted(page))[0], { type: 'ready' });
     if (process.argv.includes('--routines')) {
       await routinesChecks(page, app, theme); assert.deepEqual(errors, []);
@@ -1491,7 +1574,7 @@ try {
     selectedComposer.execution.claude = { model: 'opus', provider: '', effort: 'high' };
     selectedComposer.execution.codex = { model: 'saved-codex-id', provider: '' };
     await send(page, { type: 'view', state: state({ composer: selectedComposer }, { busy: true, mode: 'full', queue: [{ id: 'model-queue', text: 'Queued with previous settings', mode: 'full', attachments: [] }] }) });
-    assert.equal(await page.locator('#runModelLabel').innerText(), 'Model: Opus', 'the footer shows the CLI display name');
+    assert.equal(await page.locator('#runModelLabel').innerText(), 'Model: Opus · High', 'the footer shows the model and effort');
     await page.click('#runModelButton');
     assert.equal(await page.inputValue('#optionModel'), 'opus');
     assert.equal(await page.isDisabled('#optionAgent'), true, 'a working chat cannot switch execution agents');

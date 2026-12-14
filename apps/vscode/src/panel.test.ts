@@ -276,3 +276,72 @@ test('adding an account signs it in at once without changing the account in use,
   await panel.handle({ type: 'account', agent: 'claude', action: 'remove', account: spare.id });
   assert.equal(sheet().at(-1)?.message, 'Removed "Spare" and the sign-in Jarvis kept for it.');
 });
+
+test('panel switches target agent and account while queued on quota limit and persists Jarvis session renames', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'jarvis-panel-switch-name-')); t.after(() => rm(root, { recursive: true, force: true }));
+  const { AccountRegistry } = await import('./agents/accounts.js');
+  const { LimitBook } = await import('./agents/failover.js');
+  const { UsageLimitReached } = await import('./agents/types.js');
+  const registry = new AccountRegistry(join(root, 'accounts'), { CLAUDE_CONFIG_DIR: join(root, 'claude'), CODEX_HOME: join(root, 'codex') });
+  const claude2 = registry.add('claude', 'Second'); registry.signedIn('claude', claude2.id, true);
+  const codex2 = registry.add('codex', 'Work'); registry.signedIn('codex', codex2.id, true);
+  const settings = memory(); await settings.update('refinePrompts', 'off'); await settings.update('checkpointsEnabled', false);
+  await settings.update('accountFailover', false); await settings.update('providerFailover', false);
+  const posted: HostMessage[] = [];
+  const platform: Platform = {
+    settings: { ...settings, onDidChange: () => ({ dispose() {} }) }, workspaceState: memory(), globalState: memory(),
+    folder: { path: root, name: 'scratch' }, storage: root, resource: name => join(root, name), remote: true,
+    secrets: { async get() { return undefined; }, async store() {}, async delete() {}, onDidChange: () => ({ dispose() {} }) },
+    post: message => posted.push(message), onMessage: () => ({ dispose() {} }), onHidden: () => ({ dispose() {} }),
+    async copy() {}, async pick() { return undefined; }, async chooseFiles() { return []; },
+    async saveFile() {}, async openSettings() {}, async voiceKey() {}, progress: (_, task) => task(),
+  };
+  let limitCodexMain = true;
+  const runs: { agent: AgentId; account: string; conversationId?: string; text: string }[] = [];
+  const agent = (id: AgentId): Agent => ({
+    id, label: id === 'claude' ? 'Claude' : id === 'codex' ? 'Codex' : 'Antigravity',
+    async check() {},
+    async list() { return id === 'claude' ? [{ id: 'c-1', title: 'Hey Jarvis please do a very long raw prompt from provider', updatedAt: Date.now() }] : []; },
+    async history() { return []; }, async complete() { return ''; }, dispose() {},
+    async run(input, hooks) {
+      const account = registry.active(id).id;
+      runs.push({ agent: id, account, ...(input.conversationId ? { conversationId: input.conversationId } : {}), text: input.text });
+      if (id === 'codex' && account === 'main' && limitCodexMain) throw new UsageLimitReached('Codex quota reached');
+      hooks.emit({ type: 'session', id: id === 'claude' ? 'c-1' : `${id}-${account}` });
+      hooks.emit({ type: 'textDone', id: `r${runs.length}`, text: 'Done' });
+      hooks.emit({ type: 'done' });
+    },
+  });
+  const panel = new JarvisPanel(platform, undefined, undefined, { claude: agent('claude'), codex: agent('codex'), antigravity: agent('antigravity') }, { registry, limits: new LimitBook() });
+  t.after(() => panel.dispose());
+  await panel.handle({ type: 'ready' });
+  await panel.handle({ type: 'send', text: 'Hey Jarvis, can you please audit the login pipeline?' });
+  assert.equal(panel.remoteState?.conversation?.title, 'Audit the login pipeline');
+  await panel.handle({ type: 'renameConversation', title: 'Login Pipeline Audit' });
+  assert.equal(panel.remoteState?.conversation?.title, 'Login Pipeline Audit');
+  // Conversation menu overlays the Jarvis name over the provider's raw title.
+  await panel.handle({ type: 'pickConversation' });
+  const menu = posted.filter((m): m is Extract<HostMessage, { type: 'conversations' }> => m.type === 'conversations' && !m.loading).at(-1)!;
+  assert.equal(menu.items[0]!.title, 'Login Pipeline Audit');
+  assert.equal(menu.items[0]!.manual, true);
+
+  // Switch to Codex main -> hit quota -> queued request pauses.
+  await panel.handle({ type: 'agent', agent: 'codex' });
+  await panel.handle({ type: 'send', text: 'Run the remaining checks' });
+  assert.equal(panel.queued, 1);
+  assert.equal(panel.remoteState?.queueLimit, true);
+
+  // Switch directly to Codex Work (non-shared sessions) and resume the queue.
+  await panel.handle({ type: 'switchTarget', agent: 'codex', account: codex2.id, resume: true });
+  assert.equal(panel.queued, 0);
+  assert.equal(runs.at(-1)!.agent, 'codex');
+  assert.equal(runs.at(-1)!.account, codex2.id);
+  assert.equal(runs.at(-1)!.conversationId, undefined, 'switching non-shared Codex accounts never reuses the old session ID');
+  assert.match(runs.at(-1)!.text, /Run the remaining checks/);
+
+  // Switch directly to Claude Second account in one call.
+  limitCodexMain = false;
+  await panel.handle({ type: 'switchTarget', agent: 'claude', account: claude2.id });
+  assert.equal(panel.remoteState?.agent, 'claude');
+  assert.equal(registry.active('claude').id, claude2.id);
+});

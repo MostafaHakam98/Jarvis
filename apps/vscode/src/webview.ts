@@ -8,11 +8,12 @@ import { applyTheme, themeId, type ThemeId } from './themes.js';
 import { enhanceTables } from './table-columns.js';
 import { agentTree, visibleEntries } from './transcript-view.js';
 import { AGENT_IDS, AGENT_NAMES } from './agents/types.js';
-import { modelChoices, modelEfforts } from './composer-options.js';
+import { effortLabel, findModel, modelChoices, modelEfforts } from './composer-options.js';
 import { MicrophoneRecorder, captureErrorReason } from '@jarvis/audio';
 import type { AccountState, CatchupRequest, ClientMessage, DesktopClientMessage, DesktopHostMessage, HostMessage, RemoteSheet, SettingField, ViewState } from './protocol.js';
 import type { Entry } from './chat.js';
-import type { Answer, Ask, Mode, AgentId, SkillChoice, AgentCatalog, Effort } from './agents/types.js';
+import type { Answer, Ask, Mode, AgentId, SkillChoice, AgentCatalog, Effort, ModelChoice, UsageWindow } from './agents/types.js';
+import type { UsageBoard } from './usage-board.js';
 import type { RefineMode } from './refine.js';
 import { escapeHtml, renderMarkdown } from './markdown.js';
 import { icon, type icons } from './view.js';
@@ -763,13 +764,274 @@ function meter(name: string, percent: number, value: string, title?: string): HT
   return part;
 }
 
+/** A small ring for a percentage, drawn with a conic gradient (CSSOM custom property: inline styles are blocked). */
+function ring(percent: number, size: 'small' | 'large' = 'small'): HTMLElement {
+  const node = element('span', `ring ${size}${percent >= 80 ? ' high' : percent >= 50 ? ' warn' : ''}`);
+  node.style.setProperty('--p', `${Math.max(0, Math.min(100, percent))}`);
+  return node;
+}
+const resetTime = (seconds?: number) => {
+  if (!seconds) return '';
+  const at = new Date(seconds * 1000);
+  return at.toDateString() === new Date().toDateString() ? at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : at.toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+};
+/** Each agent tab carries its tightest plan window as a ring, so every agent's headroom shows whichever one is active. */
+function renderAgentQuota() {
+  if (!view) return;
+  for (const button of document.querySelectorAll<HTMLButtonElement>('.agents [data-agent]')) {
+    const id = button.dataset.agent as AgentId; const health = view.agents[id];
+    const windows = [...(id === view.chat.agent ? view.chat.usage?.windows ?? [] : []), ...(health.usage?.windows ?? [])]
+      .filter((window, index, all) => all.findIndex(other => other.label === window.label) === index);
+    const slot = button.querySelector<HTMLElement>('.agentQuota')!;
+    const tightest = windows.reduce<UsageWindow | undefined>((worst, window) => !worst || window.usedPercent > worst.usedPercent ? window : worst, undefined);
+    slot.replaceChildren(...(tightest ? [ring(tightest.usedPercent)] : []));
+    slot.hidden = !tightest;
+    const active = view.accounts?.[id]?.items.find(item => item.active);
+    const who = (view.accounts?.[id]?.items.length ?? 0) > 1 && active ? ` (${active.label})` : '';
+    button.title = !health.ready ? `${AGENT_NAMES[id]}: ${health.problem ?? 'not ready'}`
+      : `${AGENT_NAMES[id]}${who}${health.connection ? ` · ${health.connection}` : ''}${windows.length ? '\n' + windows.map(window => `${window.label}: ${Math.round(window.usedPercent)}% used${window.resetsAt ? `, resets ${resetTime(window.resetsAt)}` : ''}`).join('\n') : ''}`;
+    button.classList.toggle('quotaHigh', !!tightest && tightest.usedPercent >= 80);
+  }
+}
+
+// ---- Usage across agents and accounts ----------------------------------------------------
+let usageBoard: UsageBoard | undefined;
+let usageBoardBody: HTMLElement | undefined;
+interface SwitchCandidate { agent: AgentId; account?: string; label: string; worst?: number }
+/** Tightest reported quota window percentage for an agent's active login (using view or cached usage board). */
+function activeWorstPercent(id: AgentId): number | undefined {
+  if (!view) return undefined;
+  const activeAccount = view.accounts?.[id]?.items.find(item => item.active);
+  const fromBoard = usageBoard?.agents.find(item => item.agent === id)?.accounts.find(item => item.id === activeAccount?.id || item.active);
+  const windows = [...(id === view.chat.agent ? view.chat.usage?.windows ?? [] : []), ...(view.agents[id].usage?.windows ?? []), ...(fromBoard?.windows ?? [])];
+  return windows.length ? Math.max(...windows.map(window => window.usedPercent)) : undefined;
+}
+/** Ready alternative accounts (on the current agent) and other ready providers that are not known to be out of quota. */
+function switchCandidates(): SwitchCandidate[] {
+  if (!view) return [];
+  const current = view.chat.agent;
+  const list: SwitchCandidate[] = [];
+  const own = view.accounts?.[current];
+  const boardOwn = usageBoard?.agents.find(item => item.agent === current);
+  if (own?.multiple) {
+    for (const account of own.items) {
+      if (account.active || !account.signedIn || account.outUntil) continue;
+      const boardAccount = boardOwn?.accounts.find(item => item.id === account.id);
+      const worst = boardAccount?.windows.length ? Math.max(...boardAccount.windows.map(window => window.usedPercent)) : undefined;
+      if (worst !== undefined && worst >= 100) continue;
+      list.push({ agent: current, account: account.id, label: `${AGENT_NAMES[current]} · ${account.label}`, ...(worst !== undefined ? { worst } : {}) });
+    }
+  }
+  for (const id of AGENT_IDS) {
+    if (id === current || !view.agents[id].ready) continue;
+    const accounts = view.accounts?.[id];
+    const active = accounts?.items.find(item => item.active);
+    const activeOut = !!active?.outUntil || (activeWorstPercent(id) ?? 0) >= 100;
+    const alternate = activeOut && accounts?.multiple ? accounts.items.find(item => !item.active && item.signedIn && !item.outUntil) : undefined;
+    if (activeOut && !alternate) continue;
+    const chosen = alternate ?? active;
+    const boardAgent = usageBoard?.agents.find(item => item.agent === id);
+    const boardAccount = boardAgent?.accounts.find(item => item.id === chosen?.id);
+    const worst = boardAccount?.windows.length ? Math.max(...boardAccount.windows.map(window => window.usedPercent)) : !alternate ? activeWorstPercent(id) : undefined;
+    const multi = (accounts?.items.length ?? 0) > 1 && chosen;
+    list.push({ agent: id, ...(alternate ? { account: alternate.id } : {}), label: multi ? `${AGENT_NAMES[id]} · ${chosen.label}` : AGENT_NAMES[id], ...(worst !== undefined ? { worst } : {}) });
+  }
+  return list.sort((a, b) => (a.worst ?? 50) - (b.worst ?? 50));
+}
+let queueSwitchKey = '';
+let quotaBannerKey = '';
+/** Quick-switch pill for moving a chat or queued work to another account or provider. */
+function targetPill(candidate: SwitchCandidate, onClick: () => void, title: string): HTMLButtonElement {
+  const pill = element('button', 'queueTarget') as HTMLButtonElement;
+  pill.type = 'button'; pill.dataset.provider = candidate.agent;
+  if (candidate.account) pill.dataset.account = candidate.account;
+  pill.title = title;
+  pill.append(element('span', 'agentDot'), span('queueTargetLabel', candidate.label));
+  if (candidate.worst !== undefined) pill.append(ring(candidate.worst), span('queueTargetPct', `${Math.round(candidate.worst)}%`));
+  pill.addEventListener('click', onClick);
+  return pill;
+}
+function renderQueueSwitch(queued: NonNullable<ViewState['chat']['queue']>, interrupted: boolean) {
+  const container = $('queueSwitch');
+  if (!view || !queued.length) {
+    if (queueSwitchKey !== '') { queueSwitchKey = ''; container.hidden = true; container.replaceChildren(); }
+    return;
+  }
+  const candidates = switchCandidates();
+  const limit = !!view.chat.queueLimit || !!view.chat.queueResumesAt;
+  const busy = view.chat.busy;
+  const key = JSON.stringify([view.chat.agent, busy, limit, interrupted, candidates]);
+  if (key === queueSwitchKey) return;
+  queueSwitchKey = key;
+  container.hidden = !candidates.length && !limit;
+  if (container.hidden) { container.replaceChildren(); return; }
+  container.classList.toggle('isLimit', limit);
+  const caption = span('queueSwitchLabel', limit ? 'Quota full · continue on:' : busy ? 'Stop & switch to:' : 'Run queue on:');
+  const targets = element('div', 'queueTargets');
+  for (const candidate of candidates) {
+    const action = busy ? `Stop current request, switch to ${candidate.label}, and run queued work` : interrupted ? `Switch to ${candidate.label} and move queued work (review interrupted item first)` : `Switch to ${candidate.label} and run queued work now`;
+    targets.append(targetPill(candidate, () => post({
+      type: 'switchTarget', agent: candidate.agent, ...(candidate.account ? { account: candidate.account } : {}),
+      resume: !interrupted, ...(busy ? { stopFirst: true } : {}),
+    }), action));
+  }
+  const compare = element('button', 'queueUsageLink', `${icon('gauge')}<span>Compare usage</span>`) as HTMLButtonElement;
+  compare.type = 'button'; compare.title = 'Compare quota across all agents and accounts';
+  compare.addEventListener('click', showUsageBoard);
+  targets.append(compare);
+  container.replaceChildren(caption, targets);
+}
+function renderQuotaBanner() {
+  const banner = $('quotaBanner');
+  if (!view || view.chat.busy || view.chat.queue?.length || !view.workspace) {
+    if (quotaBannerKey !== '') { quotaBannerKey = ''; banner.hidden = true; banner.replaceChildren(); }
+    return;
+  }
+  const current = view.chat.agent;
+  const active = view.accounts?.[current]?.items.find(item => item.active);
+  const fullWindow = [...(view.chat.usage?.windows ?? []), ...(view.agents[current].usage?.windows ?? [])].find(window => window.usedPercent >= 100);
+  const limited = !!active?.outUntil || !!fullWindow;
+  const candidates = limited ? switchCandidates() : [];
+  const reset = active?.outUntil ? accountTime(active.outUntil) : fullWindow?.resetsAt ? resetTime(fullWindow.resetsAt) : '';
+  const key = JSON.stringify([current, limited, reset, candidates]);
+  if (key === quotaBannerKey) return;
+  quotaBannerKey = key;
+  banner.hidden = !limited || !candidates.length;
+  if (banner.hidden) { banner.replaceChildren(); return; }
+  const text = span('quotaBannerText', `${AGENT_NAMES[current]} quota is full${reset ? ` until ${reset}` : ''} · switch to:`);
+  const targets = element('div', 'queueTargets');
+  for (const candidate of candidates) {
+    targets.append(targetPill(candidate, () => post({ type: 'switchTarget', agent: candidate.agent, ...(candidate.account ? { account: candidate.account } : {}) }), `Switch this chat to ${candidate.label}`));
+  }
+  const compare = element('button', 'queueUsageLink', `${icon('gauge')}<span>Usage</span>`) as HTMLButtonElement;
+  compare.type = 'button'; compare.addEventListener('click', showUsageBoard);
+  targets.append(compare);
+  banner.replaceChildren(text, targets);
+}
+/** The login with the most room left: lowest tightest window among those that reported windows. */
+function headroom(board: UsageBoard): { key: string; agent: AgentId; account: string; label: string; worst: number } | undefined {
+  const scored = board.agents.flatMap(agent => agent.accounts.filter(account => account.signedIn && !account.problem && account.windows.length && !account.outUntil && agent.ready)
+    .map(account => ({ key: `${agent.agent}:${account.id}`, agent: agent.agent, account: account.id,
+      label: agent.accounts.length > 1 || !account.main ? `${AGENT_NAMES[agent.agent]} (${account.label})` : AGENT_NAMES[agent.agent],
+      worst: Math.max(...account.windows.map(window => window.usedPercent)) })));
+  if (scored.length < 2) return undefined;
+  return scored.sort((a, b) => a.worst - b.worst)[0];
+}
+function renderUsageBoard() {
+  if (!usageBoardBody || !view) return;
+  const board = usageBoard;
+  const best = board ? headroom(board) : undefined;
+  const chatBusy = view.chat.busy;
+  const queued = view.chat.queue ?? [];
+  const interrupted = queued.some(item => item.interrupted);
+  const activeAccountId = view.accounts?.[view.chat.agent]?.items.find(item => item.active)?.id;
+  const spotlight = best && `${view.chat.agent}:${activeAccountId ?? ''}` !== best.key ? (() => {
+    const bar = element('div', 'usageSpotlight'); bar.dataset.provider = best.agent;
+    const copy = element('div', 'usageSpotlightText');
+    copy.append(span('usageSpotlightTitle', `Most headroom: ${best.label}`), span('usageSpotlightSub', `${Math.round(best.worst)}% peak window used · switches chat${queued.length ? ` & carries ${queued.length} queued` : ''}`));
+    const go = element('button', 'primary usageSpotlightAction', queued.length ? (chatBusy ? 'Stop & continue here' : 'Continue queue here') : 'Switch chat here') as HTMLButtonElement;
+    go.addEventListener('click', () => {
+      closeSheet?.();
+      post({ type: 'switchTarget', agent: best.agent, account: best.account, ...(queued.length && !interrupted ? { resume: true } : {}), ...(chatBusy ? { stopFirst: true } : {}) });
+    });
+    bar.append(ring(best.worst, 'small'), copy, go);
+    return bar;
+  })() : undefined;
+  const cards = (board?.agents ?? []).map(entry => {
+    const card = element('section', `usageCard${entry.agent === view!.chat.agent ? ' current' : ''}`); card.dataset.provider = entry.agent;
+    const head = element('header', 'usageCardHead');
+    const title = element('div', 'usageCardTitle'); title.append(element('span', 'agentDot'), span('', AGENT_NAMES[entry.agent]));
+    head.append(title);
+    if (entry.agent === view!.chat.agent) head.append(span('usageBadge here', 'This chat'));
+    else {
+      const actionLabel = chatBusy ? `Stop & switch to ${AGENT_NAMES[entry.agent]}` : queued.length ? `Continue on ${AGENT_NAMES[entry.agent]}` : `Switch chat to ${AGENT_NAMES[entry.agent]}`;
+      const go = element('button', 'secondary usageSwitch', actionLabel) as HTMLButtonElement;
+      go.disabled = !entry.ready; go.title = !entry.ready ? entry.problem ?? 'Not ready' : chatBusy ? `Stop the active run and move this chat to ${AGENT_NAMES[entry.agent]}` : queued.length ? `Move this chat and queued work to ${AGENT_NAMES[entry.agent]}` : `Continue this chat with ${AGENT_NAMES[entry.agent]}`;
+      go.addEventListener('click', () => {
+        closeSheet?.();
+        post({ type: 'switchTarget', agent: entry.agent, ...(queued.length && !interrupted ? { resume: true } : {}), ...(chatBusy ? { stopFirst: true } : {}) });
+      });
+      head.append(go);
+    }
+    card.append(head);
+    if (!entry.ready) card.append(element('p', 'usageProblem', escapeHtml(entry.problem ?? 'Not ready.')));
+    for (const account of entry.accounts) {
+      const liveAccount = view!.accounts?.[entry.agent]?.items.find(item => item.id === account.id);
+      const isActive = liveAccount ? liveAccount.active : account.active;
+      const isSignedIn = liveAccount ? liveAccount.signedIn : account.signedIn;
+      const outUntil = liveAccount?.outUntil ?? account.outUntil;
+      const isHere = entry.agent === view!.chat.agent && isActive;
+      const row = element('div', `usageAccount${isActive ? ' active' : ''}`);
+      const who = element('div', 'usageWho');
+      const name = span('usageName', entry.accounts.length > 1 || !account.main ? account.label : account.connection ?? account.label);
+      who.append(name);
+      const detail = [entry.accounts.length > 1 || !account.main ? account.connection : '', outUntil ? `out of quota until ${accountTime(outUntil)}` : '',
+        !isSignedIn && !isActive ? 'needs a sign-in' : '', account.problem ?? '', account.checkedAt ? `checked ${since(account.checkedAt)}` : ''].filter(Boolean).join(' · ');
+      if (detail) who.append(span(`usageDetail${outUntil || account.problem ? ' problem' : ''}`, detail));
+      const badges = element('div', 'usageBadges');
+      if (isActive) badges.append(span('usageBadge', 'In use'));
+      if (best?.key === `${entry.agent}:${account.id}`) badges.append(span('usageBadge best', 'Most headroom'));
+      who.append(badges);
+      const gauges = element('div', 'usageGauges');
+      for (const window of account.windows) {
+        const gauge = element('div', 'usageGauge'); gauge.title = window.resetsAt ? `Resets ${new Date(window.resetsAt * 1000).toLocaleString()}` : '';
+        const text = element('div', 'usageGaugeText');
+        text.append(span('usageGaugeLabel', window.label.replace(/^(Gemini|Claude and GPT) models? · /i, (_, group) => `${group} · `)), span('usageGaugeValue', `${Math.round(window.usedPercent)}%`),
+          span('usageGaugeReset', window.resetsAt ? `resets ${resetTime(window.resetsAt)}` : ''));
+        gauge.append(ring(window.usedPercent, 'large'), text); gauges.append(gauge);
+      }
+      if (!account.windows.length) gauges.append(span('usageNone', board?.loading && isSignedIn ? 'Reading…' : account.checkedAt ? 'No plan windows reported' : 'Not read yet'));
+      const actions = element('div', 'usageActions');
+      if (view!.accounts?.[entry.agent]?.multiple && !isActive && isSignedIn) {
+        const use = element('button', 'secondary', queued.length && entry.agent === view!.chat.agent ? 'Use & continue' : 'Use') as HTMLButtonElement;
+        use.title = `Use ${account.label} for new ${AGENT_NAMES[entry.agent]} requests`; use.setAttribute('aria-label', use.title);
+        use.addEventListener('click', () => {
+          if (entry.agent === view!.chat.agent && queued.length) {
+            closeSheet?.();
+            post({ type: 'switchTarget', agent: entry.agent, account: account.id, resume: !interrupted, ...(chatBusy ? { stopFirst: true } : {}) });
+          } else post({ type: 'account', agent: entry.agent, action: 'use', account: account.id });
+        });
+        actions.append(use);
+      }
+      if (!isHere && entry.ready && isSignedIn && entry.agent !== view!.chat.agent && (!isActive || entry.accounts.length > 1)) {
+        const jump = element('button', 'secondary usageJump', queued.length ? 'Continue here' : 'Switch chat') as HTMLButtonElement;
+        jump.title = `Activate ${account.label} and move this chat to ${AGENT_NAMES[entry.agent]}`;
+        jump.setAttribute('aria-label', jump.title);
+        jump.addEventListener('click', () => {
+          closeSheet?.();
+          post({ type: 'switchTarget', agent: entry.agent, account: account.id, ...(queued.length && !interrupted ? { resume: true } : {}), ...(chatBusy ? { stopFirst: true } : {}) });
+        });
+        actions.append(jump);
+      }
+      row.append(who, gauges, actions); card.append(row);
+    }
+    return card;
+  });
+  const status = element('p', 'usageStatus');
+  status.textContent = !board ? 'Reading usage…' : board.loading ? 'Reading every signed-in account. Nothing is sent to a model.' : 'Readings are reused for three minutes. Refresh all checks every signed-in account again.';
+  const grid = element('div', 'usageGrid'); grid.append(...cards);
+  usageBoardBody.replaceChildren(status, ...(spotlight ? [spotlight] : []), grid, usageBoardBody.querySelector('.settingButtons') ?? element('div'));
+}
+function showUsageBoard() {
+  const body = element('div', 'usageBoard');
+  const refresh = element('button', 'secondary', 'Refresh all') as HTMLButtonElement;
+  refresh.addEventListener('click', () => post({ type: 'usageBoard', refresh: true }));
+  const accounts = element('button', 'secondary', 'Manage accounts') as HTMLButtonElement;
+  accounts.addEventListener('click', () => { closeSheet?.(); showAccounts(); });
+  const actions = element('div', 'settingButtons'); actions.append(accounts, refresh); body.append(actions);
+  usageBoardBody = body;
+  openSheet('Usage across agents', [body], () => { usageBoardBody = undefined; $('usageBoardButton').setAttribute('aria-expanded', 'false'); });
+  $('usageBoardButton').setAttribute('aria-expanded', 'true');
+  renderUsageBoard(); post({ type: 'usageBoard' });
+}
+
 function renderView() {
   keepBottom(renderViewContent);
 }
 function renderViewContent() {
   if (!view) return;
   const { chat, voice } = view;
-  renderAgentViews(); renderProjection();
+  renderAgentViews(); renderProjection(); renderAgentQuota(); renderUsageBoard();
   const subagents = view.composer?.execution[chat.agent].subagents ?? 'auto';
   $<HTMLButtonElement>('subagentsButton').disabled = chat.agent === 'antigravity';
   $('subagentsButton').setAttribute('aria-checked', String(subagents !== 'off'));
@@ -825,10 +1087,17 @@ function renderViewContent() {
   const agentReady = view.agents[chat.agent].ready && !accountState?.busy;
   const hasFolder = !!view.workspace;
   const hasWork = chat.busy || !!chat.queue?.length;
+  const queuedCount = chat.queue?.length ?? 0;
   document.querySelectorAll<HTMLButtonElement>('.agents [data-agent]').forEach(button => {
-    const active = button.dataset.agent === chat.agent;
+    const id = button.dataset.agent as AgentId;
+    const active = id === chat.agent;
     button.setAttribute('aria-checked', String(active)); button.classList.toggle('active', active);
-    button.disabled = hasWork && !active; button.tabIndex = active ? 0 : -1;
+    // Keep other agent tabs enabled when work is queued and not actively streaming so users can move queued items directly.
+    button.disabled = chat.busy && !active; button.tabIndex = active ? 0 : -1;
+    button.classList.toggle('canMoveQueue', !active && !chat.busy && queuedCount > 0);
+    if (!active && !chat.busy && queuedCount > 0) {
+      button.title = `Switch to ${AGENT_NAMES[id]} and carry ${queuedCount} queued ${queuedCount === 1 ? 'request' : 'requests'} over\n${button.title}`;
+    }
   });
   $('conversationTitle').textContent = chat.conversation?.title ?? 'New conversation';
   if (desktop) {
@@ -837,6 +1106,7 @@ function renderViewContent() {
     $('openFolder').hidden = hasFolder;
   }
   ($('conversation') as HTMLButtonElement).disabled = hasWork || !hasFolder;
+  if (hasWork || !hasFolder) closeConversationMenu();
   ($('new') as HTMLButtonElement).disabled = hasWork || !hasFolder;
 
   const mode = modes[chat.mode];
@@ -890,9 +1160,11 @@ function renderViewContent() {
     ? resumes.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : resumes.toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }));
   const waitingForEdit = !chat.busy && !chat.queuePaused && !!queued[0]?.editing;
   const interrupted = queued.some(item => item.interrupted);
-  $('queueTitle').textContent = `${queued.length} queued${interrupted ? ' · interrupted work needs review' : resumeAt ? ` · usage limit, resumes ${resumeAt}` : chat.queuePaused ? ' · paused' : waitingForEdit ? ' · waiting for your edit' : ''}`;
+  $('queueTitle').textContent = `${queued.length} queued${interrupted ? ' · interrupted work needs review' : resumeAt ? ` · usage limit, resumes ${resumeAt}` : chat.queueLimit ? ' · usage limit reached' : chat.queuePaused ? ' · paused' : waitingForEdit ? ' · waiting for your edit' : ''}`;
   $('resumeQueue').hidden = !chat.queuePaused || chat.busy;
   ($('resumeQueue') as HTMLButtonElement).disabled = interrupted;
+  renderQueueSwitch(queued, interrupted);
+  renderQuotaBanner();
   // Re-rendering a row replaces it; keep the caret in the queue editor across state updates.
   const focused = document.activeElement instanceof HTMLTextAreaElement && document.activeElement.closest('.queueEditor')
     ? { key: document.activeElement.closest<HTMLElement>('.queueItem')?.dataset.key, start: document.activeElement.selectionStart, end: document.activeElement.selectionEnd } : undefined;
@@ -1057,7 +1329,120 @@ $('history').addEventListener('click', () => post({ type: 'history' }));
 $('refreshConnection').addEventListener('click', () => post({ type: 'refreshConnection' }));
 $('bigMic').addEventListener('click', () => { speech.unlock(); post({ type: 'mic' }); });
 $('autoSend').addEventListener('click', () => { if (view) post({ type: 'autoSend', value: !view.autoSend }); });
-$('conversation').addEventListener('click', () => { if (live) endLive(); post({ type: 'pickConversation' }); });
+// ---- Conversation menu: the active agent's conversations, opening under the title inside the chat ----
+const conversationMenu = $('conversationMenu');
+const conversationFilter = $<HTMLInputElement>('conversationFilter');
+const conversationRenameForm = $<HTMLFormElement>('conversationRenameForm');
+const conversationRenameInput = $<HTMLInputElement>('conversationRenameInput');
+let conversationList: Extract<HostMessage, { type: 'conversations' }> | undefined;
+let renamingId: string | undefined;
+const since = (at: number) => {
+  if (!at) return '';
+  const minutes = Math.round((Date.now() - at) / 60_000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  if (minutes < 24 * 60) return `${Math.round(minutes / 60)} h ago`;
+  if (minutes < 48 * 60) return 'yesterday';
+  if (minutes < 7 * 24 * 60) return `${Math.round(minutes / 1440)} days ago`;
+  return new Date(at).toLocaleDateString([], { month: 'short', day: 'numeric' });
+};
+function openRenameForm(currentTitle: string, id?: string) {
+  renamingId = id;
+  conversationRenameForm.hidden = false;
+  conversationRenameInput.value = currentTitle === 'New conversation' ? '' : currentTitle;
+  conversationRenameInput.placeholder = id ? 'Rename session' : 'Name this session';
+  conversationRenameInput.focus();
+  conversationRenameInput.select();
+}
+function closeRenameForm(refocusFilter = false) {
+  renamingId = undefined;
+  conversationRenameForm.hidden = true;
+  if (refocusFilter && !conversationMenu.hidden) conversationFilter.focus();
+}
+function openConversationMenu() {
+  if (!conversationMenu.hidden) { renderConversationMenu(); return; }
+  closeMenus(); conversationFilter.value = ''; closeRenameForm();
+  visible(conversationMenu, true); $('conversation').setAttribute('aria-expanded', 'true');
+  renderConversationMenu(); positionConversationMenu(); conversationFilter.focus();
+}
+function positionConversationMenu() {
+  const parent = conversationMenu.parentElement!.getBoundingClientRect();
+  const width = conversationMenu.getBoundingClientRect().width;
+  const left = Math.max(12, Math.min(parent.left, innerWidth - width - 12));
+  conversationMenu.style.left = `${left - parent.left}px`;
+}
+window.addEventListener('resize', () => { if (!conversationMenu.hidden) positionConversationMenu(); });
+function closeConversationMenu(focusTitle = false) {
+  if (conversationMenu.hidden) return;
+  closeRenameForm();
+  visible(conversationMenu, false); $('conversation').setAttribute('aria-expanded', 'false');
+  if (focusTitle) $('conversation').focus();
+}
+function renderConversationMenu() {
+  const agent = conversationList?.agent ?? view?.chat.agent ?? 'claude';
+  $('conversationMenuTitle').textContent = `${AGENT_NAMES[agent]} · ${view?.workspace ?? 'this folder'}`;
+  const query = conversationFilter.value.trim().toLowerCase();
+  const items = (conversationList?.items ?? []).filter(item => !query || `${item.title} ${item.rawTitle ?? ''}`.toLowerCase().includes(query));
+  conversationMenu.style.setProperty('--menu-agent', `var(--${agent})`);
+  $('conversationItems').replaceChildren(...items.map(item => {
+    const row = element('div', `conversationRow${item.current ? ' current' : ''}`);
+    const button = element('button', `conversationItem${item.current ? ' current' : ''}`) as HTMLButtonElement;
+    button.type = 'button'; button.dataset.id = item.id; button.setAttribute('role', 'option'); button.setAttribute('aria-selected', String(!!item.current));
+    button.append(element('span', 'conversationItemDot'), span('conversationItemTitle', item.title), span('conversationItemMeta', item.current ? 'open now' : since(item.updatedAt)));
+    button.title = item.rawTitle ? `${item.title}\nOriginal prompt: ${item.rawTitle}` : item.title;
+    button.addEventListener('click', () => { closeConversationMenu(); if (!item.current) post({ type: 'openConversation', id: item.id }); });
+    const rename = element('button', 'icon small conversationItemRename', icon('pencil')) as HTMLButtonElement;
+    rename.type = 'button'; rename.title = `Rename "${item.title}"`; rename.setAttribute('aria-label', `Rename ${item.title}`);
+    rename.addEventListener('click', event => { event.stopPropagation(); openRenameForm(item.title, item.id); });
+    row.append(button, rename);
+    return row;
+  }));
+  $('conversationEmpty').textContent = conversationList?.loading ? `Loading ${AGENT_NAMES[agent]} conversations…` : conversationList?.problem
+    ?? (items.length ? '' : query ? 'No conversation matches your search.' : `No ${AGENT_NAMES[agent]} conversations in this folder yet.`);
+  $('conversationMenu').classList.toggle('loading', !!conversationList?.loading);
+}
+$('conversation').addEventListener('click', event => {
+  event.stopPropagation();
+  if (live) endLive();
+  if (!conversationMenu.hidden) { closeConversationMenu(); return; }
+  conversationList = { type: 'conversations', agent: view?.chat.agent ?? 'claude', loading: true, items: [] };
+  openConversationMenu(); post({ type: 'pickConversation' });
+});
+$('conversationRename').addEventListener('click', () => {
+  if (!conversationRenameForm.hidden && !renamingId) { closeRenameForm(true); return; }
+  openRenameForm(view?.chat.conversation?.title ?? '');
+});
+$('conversationRenameCancel').addEventListener('click', () => closeRenameForm(true));
+conversationRenameForm.addEventListener('submit', event => {
+  event.preventDefault();
+  const title = conversationRenameInput.value.replace(/\s+/g, ' ').trim();
+  if (!title) { conversationRenameInput.focus(); return; }
+  post({ type: 'renameConversation', title, ...(renamingId ? { id: renamingId } : {}) });
+  closeRenameForm(true);
+});
+conversationFilter.addEventListener('input', renderConversationMenu);
+$('conversationNew').addEventListener('click', () => { closeConversationMenu(); post({ type: 'newConversation' }); input.focus(); });
+$('conversationHistory').addEventListener('click', () => { closeConversationMenu(); post({ type: 'history' }); });
+conversationMenu.addEventListener('click', event => event.stopPropagation());
+conversationMenu.addEventListener('keydown', event => {
+  if (!conversationRenameForm.hidden && conversationRenameForm.contains(event.target as Node)) {
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeRenameForm(true); }
+    return;
+  }
+  if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeConversationMenu(true); return; }
+  const options = [$('conversationNew'), ...conversationMenu.querySelectorAll<HTMLElement>('#conversationItems .conversationItem')];
+  const at = options.indexOf(document.activeElement as HTMLElement);
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault();
+    if (event.key === 'ArrowUp' && at <= 0) { conversationFilter.focus(); return; }
+    options[Math.max(0, Math.min(options.length - 1, at + (event.key === 'ArrowDown' ? 1 : -1)))]?.focus();
+  } else if (event.key === 'Enter' && document.activeElement === conversationFilter) {
+    event.preventDefault();
+    // Enter takes the first match while searching, and starts a new conversation otherwise.
+    (conversationFilter.value.trim() ? options[1] : options[0])?.click();
+  }
+});
+document.addEventListener('click', event => { if (!conversationMenu.hidden && !conversationMenu.contains(event.target as Node)) closeConversationMenu(); });
 $('new').addEventListener('click', () => { if (live) endLive(); post({ type: 'newConversation' }); });
 $('settings').addEventListener('click', () => post({ type: 'settings' }));
 $('setup').addEventListener('click', event => { if ((event.target as HTMLElement).id === 'openSettings') post({ type: 'settings' }); });
@@ -1474,6 +1859,9 @@ function showAccounts() {
   trigger.setAttribute('aria-expanded', 'true'); paintAccounts();
 }
 $('connection').addEventListener('click', showAccounts);
+$('usageBoardButton').addEventListener('click', showUsageBoard);
+// The quota meters open the full board too: that is where people look for usage.
+$('usage').addEventListener('click', event => { if (!(event.target as HTMLElement).closest('button')) showUsageBoard(); });
 document.querySelector('.agents')!.addEventListener('keydown', event => {
   const key = (event as KeyboardEvent).key;
   if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) return;
@@ -1489,6 +1877,11 @@ function matchesSelectedSkill(text: string): boolean {
   const skill = activeCatalog().skills.find(item => item.id === selectedSkill);
   return !!skill && /^\/([^\s]+)(?:\s|$)/.exec(text.trimStart())?.[1] === skill.name;
 }
+/** Where a skill comes from: this CLI loads it, or Jarvis supplies it from the shared folders; dots show which agents load it natively. */
+function skillOrigin(skill: SkillChoice): string {
+  const dots = AGENT_IDS.map(id => `<i class="skillAgent${skill.agents?.includes(id) ? ' on' : ''}" data-provider="${id}" title="${AGENT_NAMES[id]}${skill.agents?.includes(id) ? ' loads it' : ' gets it from Jarvis'}"></i>`).join('');
+  return `<span class="skillOrigin ${skill.shared ? 'shared' : 'native'}">${skill.shared ? 'shared by Jarvis' : 'native'}<span class="skillAgents">${dots}</span></span>`;
+}
 function renderSkillSuggestions() {
   const popup = $('skillSuggestions');
   const prefix = /^\s*\/([^\s/]*)$/.exec(input.value.slice(0, input.selectionStart ?? input.value.length));
@@ -1499,7 +1892,7 @@ function renderSkillSuggestions() {
   matches = activeCatalog().skills.filter(skill => `${skill.name} ${skill.description}`.toLowerCase().includes((prefix[1] ?? '').toLowerCase()));
   skillIndex = Math.max(0, Math.min(skillIndex, matches.length - 1));
   popup.replaceChildren(...matches.map((skill, index) => {
-    const button = element('button', 'skillOption', `<strong>/${escapeHtml(skill.name)}</strong><small>${escapeHtml(skill.description)}</small>`);
+    const button = element('button', 'skillOption', `<strong>/${escapeHtml(skill.name)}${skillOrigin(skill)}</strong><small>${escapeHtml(skill.description)}</small>`);
     button.id = `skill-option-${index}`; button.setAttribute('role', 'option'); button.setAttribute('aria-selected', String(index === skillIndex));
     button.title = skill.path ?? skill.scope ?? skill.description;
     button.addEventListener('mousedown', event => event.preventDefault());
@@ -1528,10 +1921,12 @@ function renderSkillBrowser() {
   browser.key = key;
   const skills = catalog.skills.filter(skill => `${skill.name} ${skill.description}`.toLowerCase().includes(browser.filter.value.toLowerCase()));
   browser.list.replaceChildren(...skills.map(skill => {
-    const button = element('button', 'skillOption', `<strong>/${escapeHtml(skill.name)}</strong><small>${escapeHtml(skill.description)}</small><small>${escapeHtml(skill.path ?? skill.scope ?? '')}</small>`);
+    const button = element('button', 'skillOption', `<strong>/${escapeHtml(skill.name)}${skillOrigin(skill)}</strong><small>${escapeHtml(skill.description)}</small><small>${escapeHtml(skill.path ?? skill.scope ?? '')}</small>`);
     button.title = skill.path ?? skill.description; button.addEventListener('click', () => useSkill(skill)); return button;
   }));
-  browser.status.textContent = view?.composer?.loading ? 'Loading skills from your CLI…' : catalog.problem || (skills.length ? `${skills.length} skills reported by ${label()}` : 'No skills reported by this CLI.');
+  const shared = catalog.skills.filter(skill => skill.shared).length;
+  browser.status.textContent = view?.composer?.loading ? 'Loading skills from your CLI…' : catalog.problem || (skills.length
+    ? `${catalog.skills.length - shared} native to ${label()}${shared ? `, ${shared} shared by Jarvis from your skill folders` : ''}. Every listed skill works here.` : 'No skills reported by this CLI.');
 }
 function showSkills() {
   const filter = document.createElement('input'); filter.className = 'pickFilter'; filter.placeholder = 'Search available skills'; filter.setAttribute('aria-label', 'Search skills');
@@ -1545,18 +1940,37 @@ function showSkills() {
 function renderComposerOptions() {
   const execution = view?.composer?.execution[view.chat.agent];
   $('skillsLabel').textContent = `Skills${view?.composer ? ` (${activeCatalog().skills.length})` : ''}`;
-  const chosen = activeCatalog().models.find(model => model.id === execution?.model || model.aliases?.includes(execution?.model || ''));
-  const modelName = chosen?.label || execution?.model || 'CLI default';
+  const chosen = execution?.model ? findModel(activeCatalog(), execution.model) : undefined;
+  // The effort reads as part of the model ("Gemini 4 Neon · High"), the way people say it.
+  const modelName = `${chosen?.label || execution?.model || 'CLI default'}${execution?.effort ? ` · ${effortLabel(execution.effort)}` : ''}`;
   $('runModelLabel').textContent = `Model: ${modelName}`;
   $('runModelButton').title = `Change ${label()} model for this chat: ${modelName}`;
   $('runModelButton').setAttribute('aria-label', `Change ${label()} model: ${modelName}`);
-  $('effortLabel').textContent = `Effort: ${execution?.effort || 'default'}`;
+  $('effortLabel').textContent = `Effort: ${execution?.effort ? effortLabel(execution.effort) : 'default'}`;
   const efforts = execution?.provider && execution.provider !== activeCatalog().defaultProvider ? [] : modelEfforts(activeCatalog(), execution?.model ?? '');
   ($('effortButton') as HTMLButtonElement).disabled = !efforts.length;
   for (const id of ['skillsButton', 'runModelButton', 'enhancerModelButton']) ($<HTMLButtonElement>(id)).disabled = !view?.workspace;
   $('enhancerModelButton').title = `Prompt enhancement: ${view?.refine.by ?? 'CLI default'}`;
   $('enhancerModelLabel').textContent = view?.refine.by ? `Now: ${view.refine.by}` : 'Who rewrites your prompt before sending.';
   renderSkillSuggestions(); renderSkillBrowser();
+}
+/** GPT models offered on the Antigravity tab run on Codex when its CLI catalog lists none. */
+const VIA_CODEX = 'codex:';
+/** Model options, in sections when the CLI reports several families (Gemini, Claude, GPT; Latest and Pinned versions). */
+function fillModels(control: HTMLSelectElement, items: (Pick<ModelChoice, 'id' | 'label'> & { group?: string })[], extra?: { label: string; items: { id: string; label: string }[] }) {
+  const option = (item: { id: string; label: string }) => { const node = document.createElement('option'); node.value = item.id; node.textContent = item.label; return node; };
+  const groups = [...new Set(items.filter(item => item.id && item.group).map(item => item.group!))];
+  const nodes: HTMLElement[] = [];
+  if (groups.length < 2 && !extra?.items.length) nodes.push(...items.map(option));
+  else {
+    nodes.push(...items.filter(item => !item.id || !item.group).map(option));
+    for (const group of groups) {
+      const node = document.createElement('optgroup'); node.label = group;
+      node.append(...items.filter(item => item.id && item.group === group).map(option)); nodes.push(node);
+    }
+  }
+  if (extra?.items.length) { const node = document.createElement('optgroup'); node.label = extra.label; node.append(...extra.items.map(option)); nodes.push(node); }
+  control.replaceChildren(...nodes);
 }
 function showModelOptions(enhancer = false, focusEffort = false) {
   if (!view) return;
@@ -1573,9 +1987,11 @@ function showModelOptions(enhancer = false, focusEffort = false) {
   agent.value = enhancer ? view.composer?.enhance.agent ?? 'claude' : view.chat.agent;
   agent.disabled = !enhancer && (view.chat.busy || !!view.chat.queue?.length);
   const provider = select('Provider', 'optionProvider');
+  const providerBlock = provider.parentElement!;
   const modelBlock = element('label', 'composerField'); modelBlock.append(element('span', '', 'Model'));
   const model = document.createElement('select'); model.id = 'optionModel'; model.setAttribute('aria-label', 'Model');
   modelBlock.append(model); body.append(modelBlock);
+  const hint = element('p', 'modelHint'); hint.setAttribute('aria-live', 'polite'); body.append(hint);
   // Retain the existing custom-provider escape hatch, while ordinary selection needs no typed IDs.
   const custom = document.createElement('input'); custom.id = 'optionCustomModel'; custom.setAttribute('aria-label', 'Configured model ID'); custom.placeholder = 'Model ID configured in your provider';
   const customBlock = element('label', 'composerField'); customBlock.hidden = true;
@@ -1588,32 +2004,55 @@ function showModelOptions(enhancer = false, focusEffort = false) {
   const effort = enhancer ? undefined : select('Reasoning effort', 'optionEffort');
   const note = element('p', 'optionNote'); body.append(note);
   const effectiveAgent = () => (agent.value === 'same' ? view!.chat.agent : agent.value) as AgentId;
+  const routesToCodex = () => !enhancer && !useCustom && effectiveAgent() === 'antigravity' && selectedModel().startsWith(VIA_CODEX);
+  /** The agent and model a choice really runs on: a GPT entry on the Antigravity tab runs on Codex. */
+  const target = (): { agent: AgentId; model: string } => routesToCodex() ? { agent: 'codex', model: selectedModel().slice(VIA_CODEX.length) } : { agent: effectiveAgent(), model: selectedModel() };
+  const catalogOf = (id: AgentId) => view?.composer?.catalogs[id] ?? blankCatalog();
+  const viaCodex = () => !enhancer && !view!.chat.busy && effectiveAgent() === 'antigravity' && !catalogOf('antigravity').models.some(item => item.group === 'GPT')
+    ? { label: 'GPT · runs on Codex', items: catalogOf('codex').models.map(item => ({ id: VIA_CODEX + item.id, label: `${item.label} · via Codex` })) } : undefined;
   const updateModelChoices = () => {
-    const catalog = view?.composer?.catalogs[effectiveAgent()] ?? blankCatalog();
+    const catalog = catalogOf(effectiveAgent());
     const savedModel = model.value;
-    fill(model, modelChoices(catalog, savedModel, provider.value, enhancer && effectiveAgent() === 'claude' ? 'Default (Sonnet)' : 'CLI default'));
+    fillModels(model, modelChoices(catalog, savedModel.startsWith(VIA_CODEX) ? '' : savedModel, provider.value, enhancer && effectiveAgent() === 'claude' ? 'Default (Sonnet)' : 'CLI default'), viaCodex());
     model.value = savedModel;
   };
+  /** One line under the model: which plan limit it draws on and how much is left, or why GPT runs on Codex. */
+  const updateHint = () => {
+    const chosen = target(); const catalog = catalogOf(chosen.agent);
+    const found = findModel(catalog, chosen.model || catalog.defaultModel || '');
+    const parts: string[] = [];
+    if (routesToCodex()) parts.push('Your Antigravity CLI reports no GPT models. This runs on Codex with your ChatGPT login. Saving switches this chat to Codex and carries the conversation over.');
+    if (found?.quota) {
+      const windows = (view?.agents[chosen.agent].usage?.windows ?? []).filter(window => window.label.toLowerCase().startsWith(found.quota!.toLowerCase()));
+      parts.push(`Uses the “${found.quota}” limit${windows.length ? ': ' + windows.map(window => `${window.label.slice(found.quota!.length).replace(/^\s*·\s*/, '')} ${Math.round(window.usedPercent)}% used`).join(', ') : ''}.`);
+    }
+    if (found && found.efforts.length) parts.push(`${found.label} thinks at ${found.efforts.map(item => effortLabel(item).toLowerCase()).join(', ')}${found.defaultEffort ? `; CLI default ${effortLabel(found.defaultEffort).toLowerCase()}` : ''}.`);
+    hint.textContent = parts.join(' '); hint.hidden = !parts.length;
+  };
   const updateEffort = (value = '') => {
-    if (!effort) return;
-    const catalog = view?.composer?.catalogs[effectiveAgent()] ?? blankCatalog();
-    const values = provider.value && provider.value !== catalog.defaultProvider ? [] : modelEfforts(catalog, selectedModel());
-    fill(effort, [{ id: '', label: 'Default' }, ...values.map(id => ({ id, label: id }))]);
+    if (!effort) { updateHint(); return; }
+    const chosen = target(); const catalog = catalogOf(chosen.agent);
+    const values = !routesToCodex() && provider.value && provider.value !== catalog.defaultProvider ? [] : modelEfforts(catalog, chosen.model);
+    const fallback = findModel(catalog, chosen.model || catalog.defaultModel || '')?.defaultEffort;
+    fill(effort, [{ id: '', label: fallback ? `Default (${effortLabel(fallback)})` : 'Default' }, ...values.map(id => ({ id, label: effortLabel(id) }))]);
     effort.value = values.includes(value as Effort) ? value : ''; effort.disabled = !values.length;
+    updateHint();
   };
   const update = (initial = false) => {
-    const id = effectiveAgent(); const catalog = view?.composer?.catalogs[id] ?? blankCatalog();
+    const id = effectiveAgent(); const catalog = catalogOf(id);
     const config = enhancer ? view?.composer?.enhance : view?.composer?.execution[id];
     fill(provider, [{ id: '', label: id === 'claude' ? 'Configured Claude provider' : 'CLI default provider' }, ...(id === 'codex' ? catalog.providers : [])]);
     const restore = initial || !enhancer;
     provider.value = restore ? config?.provider ?? '' : ''; provider.disabled = id !== 'codex';
+    // Only Codex can choose a provider here; the others show where their provider comes from in the note.
+    providerBlock.hidden = id !== 'codex' || !catalog.providers.length && !provider.value;
     useCustom = false; customBlock.hidden = true; model.disabled = false;
     customToggle.textContent = 'Use a configured model ID'; customToggle.setAttribute('aria-expanded', 'false');
-    fill(model, modelChoices(catalog, restore ? config?.model ?? '' : '', provider.value, enhancer && id === 'claude' ? 'Default (Sonnet)' : 'CLI default'));
+    fillModels(model, modelChoices(catalog, restore ? config?.model ?? '' : '', provider.value, enhancer && id === 'claude' ? 'Default (Sonnet)' : 'CLI default'), viaCodex());
     model.value = restore ? config?.model ?? '' : '';
     updateModelChoices();
     note.textContent = enhancer ? 'Choose a model reported by the selected CLI. Previously saved model IDs remain selectable. Same as execution agent follows the agent while keeping these enhancement settings.'
-      : `${id === 'claude' ? 'Models from your installed Claude Code.' : id === 'antigravity' ? 'Models from your installed Antigravity CLI.' : 'Models from your Codex CLI’s startup provider.'} Applies to new requests in this chat; active and already queued requests keep their model.`;
+      : `${id === 'claude' ? 'Models from your installed Claude Code; Latest follows each family’s newest release.' : id === 'antigravity' ? 'Models from your Antigravity CLI, one entry per model: its thinking level is the reasoning effort.' : 'Models from your Codex CLI’s startup provider.'} Applies to new requests in this chat; active and already queued requests keep their model.`;
     if (!enhancer && provider.value && provider.value !== catalog.defaultProvider) note.textContent += ' This provider’s model list is unavailable; choose a saved model or enter its configured ID.';
     if (view?.composer?.loading) note.textContent += ' Refreshing CLI catalogs…';
     if (catalog.problem) note.textContent += ` ${catalog.problem}`;
@@ -1622,7 +2061,7 @@ function showModelOptions(enhancer = false, focusEffort = false) {
   customToggle.addEventListener('click', () => {
     useCustom = !useCustom; customBlock.hidden = !useCustom; model.disabled = useCustom;
     customToggle.setAttribute('aria-expanded', String(useCustom)); customToggle.textContent = useCustom ? 'Choose from CLI models' : 'Use a configured model ID';
-    if (useCustom) custom.value = model.value;
+    if (useCustom) custom.value = model.value.startsWith(VIA_CODEX) ? '' : model.value;
     updateEffort(effort?.value); (useCustom ? custom : model).focus();
   });
   agent.addEventListener('change', () => update()); model.addEventListener('change', () => updateEffort(effort?.value)); custom.addEventListener('input', () => updateEffort(effort?.value));
@@ -1631,7 +2070,10 @@ function showModelOptions(enhancer = false, focusEffort = false) {
   const save = element('button', 'primary', 'Save'); save.id = 'saveModelOptions';
   save.addEventListener('click', () => {
     if (enhancer) post({ type: 'enhancerOptions', agent: agent.value as AgentId | 'same', provider: provider.value, model: model.value.trim() });
-    else post({ type: 'executionOptions', agent: effectiveAgent(), model: selectedModel(), provider: provider.value, effort: (effort?.value ?? '') as Effort | '', ...(effectiveAgent() !== view!.chat.agent ? { activate: true } : {}) });
+    else {
+      const chosen = target();
+      post({ type: 'executionOptions', agent: chosen.agent, model: chosen.model, provider: chosen.agent === 'codex' && chosen.agent === effectiveAgent() ? provider.value : '', effort: (effort?.value ?? '') as Effort | '', ...(chosen.agent !== view!.chat.agent ? { activate: true } : {}) });
+    }
     closeSheet?.();
   });
   const refresh = element('button', 'secondary', 'Refresh CLI catalogs'); refresh.addEventListener('click', () => { closeSheet?.(); post({ type: 'refreshCatalog' }); });
@@ -1902,6 +2344,9 @@ window.addEventListener('message', (event: MessageEvent<HostMessage>) => {
     case 'speaking': speech.part(message.id, message.text, message.envelope); break;
     case 'level': orb.listen(message.value); break;
     case 'history': showHistory(message); break;
+    // The menu opens for a request from the editor too (the Switch Conversation command), not only from its button.
+    case 'conversations': if (message.agent !== view?.chat.agent) break; conversationList = message; if (message.loading) openConversationMenu(); else if (!conversationMenu.hidden) renderConversationMenu(); break;
+    case 'usageBoard': usageBoard = message.board; renderUsageBoard(); break;
     case 'checkpointList': openSheet('Code checkpoints', [checkpointList(message.items, post)], () => {}); break;
     case 'checkpointReview': {
       const current = checkpointReview(message.review, post);

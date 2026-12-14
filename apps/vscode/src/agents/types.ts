@@ -21,14 +21,29 @@ export function currentAgentState(value: unknown): unknown {
 }
 export interface AccountAction { signal: AbortSignal; link(url: string): void }
 export type Effort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
-export interface SkillChoice { id: string; name: string; description: string; path?: string; scope?: string }
-export interface ModelChoice { id: string; label: string; efforts: Effort[]; aliases?: string[] }
+/**
+ * A skill as the composer offers it. path: its SKILL.md, when known. native: the agent's own CLI loads it. shared: Jarvis
+ * found it in a shared skill folder and supplies it to agents whose CLI does not (see shared-layer.ts). agents: which
+ * CLIs load it natively.
+ */
+export interface SkillChoice { id: string; name: string; description: string; path?: string; scope?: string; shared?: boolean; agents?: AgentId[] }
+/**
+ * One model, whatever reasoning effort it runs at. group: the section of the model list ("Gemini", "Claude", "GPT").
+ * variants: CLIs that publish each effort as its own model id (Antigravity) map an effort to that id; Jarvis shows one
+ * model plus an effort setting. defaultEffort: what the CLI uses when Default is chosen. quota: the plan limit it draws on.
+ */
+export interface ModelChoice { id: string; label: string; efforts: Effort[]; aliases?: string[]; group?: string; variants?: Partial<Record<Effort, string>>; defaultEffort?: Effort; quota?: string }
 export interface AgentCatalog {
   skills: SkillChoice[]; models: ModelChoice[]; providers: { id: string; label: string }[];
   defaultModel?: string; defaultProvider?: string; problem?: string;
 }
 export type SubagentMode = 'auto' | 'off';
-export interface RunOptions { model?: string; provider?: string; effort?: Effort; skills?: SkillChoice[]; subagents?: SubagentMode }
+/**
+ * instructions: the Jarvis shared layer for this agent (handoff convention and Jarvis context). Constant for a session, so
+ * it is sent at system level (Claude system prompt, Codex developer instructions, Antigravity ACP system prompt) where it
+ * stays in the provider's prompt cache instead of being repeated in every message.
+ */
+export interface RunOptions { model?: string; provider?: string; effort?: Effort; skills?: SkillChoice[]; subagents?: SubagentMode; instructions?: string }
 /** ask: approve each change. auto: edits in the workspace run without asking. full: nothing needs approval. plan: read and propose only. */
 export type Mode = 'ask' | 'auto' | 'full' | 'plan';
 

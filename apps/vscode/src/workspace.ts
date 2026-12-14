@@ -8,6 +8,7 @@ import type { Disposable, Memento, Platform, Settings } from './platform.js';
 import type { RemoteRequest, TurnContext } from './chat.js';
 import { ActionFailure } from '@jarvis/audio/errors';
 import { PANE_ID } from './workspace-stores.js';
+import { smartSessionTitle } from './session-names.js';
 
 const STATE = 'jarvis.openChats';
 /** A reviewed context packet waiting for the project window it was opened for. */
@@ -20,7 +21,7 @@ const localSettings: Record<string, string> = {
 };
 const settingChoices: Record<string, string[]> = {
   refinePrompts: ['off', 'auto', 'review'], refineWith: ['claude', 'codex', 'antigravity', 'same'],
-  claudeEffort: ['', 'low', 'medium', 'high', 'xhigh', 'max'], codexEffort: ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+  claudeEffort: ['', 'low', 'medium', 'high', 'xhigh', 'max'], antigravityEffort: ['', 'low', 'medium', 'high', 'xhigh', 'max'], codexEffort: ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
 };
 
 type SavedLayout = { ids?: string[]; active?: string; split?: boolean; contexts?: Record<string, string> };
@@ -227,9 +228,10 @@ export class ChatWorkspace {
       if (this.ready) for (const item of this.panes.values()) this.send({ type: 'pane', id: item.id, message });
       return;
     }
-    if (message.type === 'view') pane.view = message.state;
+    if (message.type === 'view') { pane.view = message.state; if (message.state.chat.conversation?.title) pane.title = message.state.chat.conversation.title; }
+    if (message.type === 'state' && pane.view) { pane.view = { ...pane.view, chat: message.state }; if (message.state.conversation?.title) pane.title = message.state.conversation.title; }
     if (message.type === 'attaching') pane.attaching = message.active;
-    if (message.type === 'entry' && message.entry.kind === 'user') pane.title = message.entry.text.replace(/\s+/g, ' ').slice(0, 60) || pane.title;
+    if (message.type === 'entry' && message.entry.kind === 'user' && !pane.view?.chat.conversation?.title) pane.title = smartSessionTitle(message.entry.text, message.entry.attachments) || pane.title;
     if (this.ready) this.send({ type: 'pane', id: pane.id, message });
     if (message.type === 'view' || message.type === 'state' || message.type === 'entry') { this.emit(); this.activity(); }
   }
@@ -303,7 +305,7 @@ export class ChatWorkspace {
         const parsed = ClientMessageSchema.safeParse(message.message);
         if (parsed.success && parsed.data.type === 'account') return this.changeAccount(pane, parsed.data);
         if (parsed.success && parsed.data.type === 'mcp') return this.changeMcp(pane, parsed.data);
-        if (this.accountPane && parsed.success && ['send', 'forceQueued', 'resumeQueue', 'allowRetry', 'newConversation', 'agent', 'refreshConnection'].includes(parsed.data.type)) {
+        if (this.accountPane && parsed.success && ['send', 'forceQueued', 'resumeQueue', 'allowRetry', 'newConversation', 'agent', 'switchTarget', 'refreshConnection'].includes(parsed.data.type)) {
           this.toast('Finish or cancel the account change before starting work.'); return;
         }
         if (message.message && typeof message.message === 'object' && 'type' in message.message && message.message.type === 'openHistory' && 'id' in message.message) {
@@ -320,7 +322,7 @@ export class ChatWorkspace {
     const pane = this.current;
     if (message.type === 'account') return this.changeAccount(pane, message);
     if (message.type === 'mcp') return this.changeMcp(pane, message);
-    if (this.accountPane && ['send', 'forceQueued', 'resumeQueue', 'allowRetry', 'refreshConnection'].includes(message.type)) { this.toast('Finish or cancel the account change first.'); return; }
+    if (this.accountPane && ['send', 'forceQueued', 'resumeQueue', 'allowRetry', 'switchTarget', 'refreshConnection'].includes(message.type)) { this.toast('Finish or cancel the account change first.'); return; }
     try { await pane.panel?.handle(message); }
     catch (error) { this.publish(pane, { type: 'toast', text: error instanceof Error ? error.message : String(error) }); }
   }
