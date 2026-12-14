@@ -573,10 +573,11 @@ test('Claude forwards the per-turn model and supported effort rather than later 
   const sdk: ClaudeSdk = {
     async *query(input) {
       assert.equal(input.options.model, 'sonnet'); assert.equal(input.options.effort, 'high');
+      assert.match(String(input.options.systemPrompt), /Jarvis shared instructions/);
       yield { type: 'result', subtype: 'success', is_error: false, result: '', duration_ms: 1 } as SDKMessage;
     }, async listSessions() { return []; }, async getSessionMessages() { return []; },
   };
-  await new ClaudeAgent(() => '/bin/sh', () => 'later-model', async () => sdk).run({ text: '/fixture-skill fix it', model: 'sonnet', effort: 'high', cwd: '/fixture', mode: 'ask' }, hooks().hooks, new AbortController().signal);
+  await new ClaudeAgent(() => '/bin/sh', () => 'later-model', async () => sdk).run({ text: '/fixture-skill fix it', model: 'sonnet', effort: 'high', instructions: 'Jarvis shared instructions', cwd: '/fixture', mode: 'ask' }, hooks().hooks, new AbortController().signal);
 });
 test('Codex discovers enabled native skills, provider IDs and model-supported efforts without exposing provider secrets', async () => {
   const fake = fakeCodex(method => {

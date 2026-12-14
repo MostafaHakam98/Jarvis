@@ -48,6 +48,8 @@ export const icons = {
   moon: '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/>',
   receipt: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2Z"/><path d="M9 8h6M9 12h6M9 16h3"/>',
   play: '<path d="M8 5v14l11-7Z"/>',
+  gauge: '<path d="M4.5 17.5a8.5 8.5 0 1 1 15 0"/><path d="m12 13 4-5"/><circle cx="12" cy="13" r="1.4"/>',
+  layers: '<path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/>',
 };
 export function icon(name: keyof typeof icons): string {
   return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
@@ -118,9 +120,19 @@ ${theme ? `<link rel="stylesheet" href="${theme}">` : ''}<link rel="stylesheet" 
 <div class="app">
   <header class="top">
     <div class="agents" role="radiogroup" aria-label="Coding agent">
-      ${AGENT_IDS.map(id => `<button data-agent="${id}" role="radio" aria-checked="${id === 'claude'}" tabindex="${id === 'claude' ? 0 : -1}"><span class="agentDot"></span>${AGENT_NAMES[id]}</button>`).join('')}
+      ${AGENT_IDS.map(id => `<button data-agent="${id}" role="radio" aria-checked="${id === 'claude'}" tabindex="${id === 'claude' ? 0 : -1}"><span class="agentDot"></span><span class="agentName">${AGENT_NAMES[id]}</span><span class="agentQuota" aria-hidden="true"></span></button>`).join('')}
     </div>
-    <button id="conversation" class="conversation" title="Switch conversation"><span id="conversationTitle">New conversation</span>${icon('chevron')}</button>
+    <div class="conversationWrap">
+      <button id="conversation" class="conversation" title="Switch conversation" aria-haspopup="dialog" aria-expanded="false" aria-controls="conversationMenu"><span id="conversationTitle">New conversation</span>${icon('chevron')}</button>
+      <div id="conversationMenu" class="conversationMenu" role="dialog" aria-label="Conversations" hidden>
+        <div class="conversationMenuHead"><span id="conversationMenuTitle">Conversations</span><kbd class="conversationHint">Esc</kbd></div>
+        <input id="conversationFilter" class="conversationFilter" type="search" placeholder="Search conversations" aria-label="Search conversations" aria-controls="conversationItems" autocomplete="off" dir="auto">
+        <button id="conversationNew" class="conversationItem conversationNewItem" type="button">${icon('plus')}<span class="conversationItemTitle">New conversation</span><span class="conversationItemMeta">fresh start</span></button>
+        <div id="conversationItems" class="conversationItems" role="listbox" aria-label="Conversations in this folder"></div>
+        <p id="conversationEmpty" class="conversationEmpty" role="status"></p>
+        <button id="conversationHistory" class="conversationFooter" type="button">${icon('book')}<span>All saved chats and imports</span>${icon('arrow')}</button>
+      </div>
+    </div>
     <button id="new" class="icon" title="New conversation" aria-label="New conversation">${icon('plus')}</button>
     <button id="settings" class="icon" title="Settings" aria-label="Settings">${icon('gear')}</button>
   </header>
@@ -128,6 +140,7 @@ ${theme ? `<link rel="stylesheet" href="${theme}">` : ''}<link rel="stylesheet" 
     ${desktop ? `<button id="folder" class="folder" title="Open another folder">${icon('folder')}<span id="folderName">Open folder</span></button>` : ''}
     <button id="connection" class="account" aria-label="Manage accounts" aria-haspopup="dialog" aria-expanded="false" title="Manage accounts and sign-in">Using your existing agent login</button>
     <div id="usage" class="usage" aria-live="polite"></div>
+    <button id="usageBoardButton" class="icon small usageBoardButton" title="Usage across Claude, Codex and Antigravity, for every account" aria-label="Usage across agents and accounts" aria-haspopup="dialog" aria-expanded="false">${icon('gauge')}</button>
     <button id="history" class="icon small" title="Browse and import chat history" aria-label="Chat history">${icon('book')}</button>
     <button id="refreshConnection" class="icon small" title="Refresh connection and usage" aria-label="Refresh connection and usage">${icon('refresh')}</button>
   </div>

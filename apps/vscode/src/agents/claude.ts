@@ -15,6 +15,8 @@ import { authCommand } from './auth.js';
 import type { AccountAction } from './types.js';
 import { elapsed, promptCache, usageWindow, VOICE_PREFIX } from './usage.js';
 import type { Usage } from './types.js';
+/** What the Agent SDK sends as the system prompt when none is given (observed with 0.3.x). */
+export const SDK_BASE_PROMPT = "You are a Claude agent, built on Anthropic's Claude Agent SDK.";
 const execute = promisify(execFile);
 
 export interface ClaudeSdk {
@@ -384,6 +386,8 @@ export class ClaudeAgent implements Agent {
         ...(input.subagents === 'off' ? { disallowedTools: ['Agent', 'Task'] } : {}),
         stderr: data => { stderr = (stderr + data).slice(-4000); },
         ...(model ? { model } : {}),
+        // The Agent SDK's default prompt is this minimal line, not Claude Code's preset; keep it and add the shared layer.
+        ...(input.instructions ? { systemPrompt: `${SDK_BASE_PROMPT}\n\n${input.instructions}` } : {}),
         ...(input.effort && ['low', 'medium', 'high', 'xhigh', 'max'].includes(input.effort) ? { effort: input.effort as import('@anthropic-ai/claude-agent-sdk').EffortLevel } : {}),
         ...(input.conversationId ? { resume: input.conversationId } : {}),
       } });

@@ -1380,7 +1380,7 @@ test('a Codex account without shared sessions takes over with a summary of the c
   await chat.send('Second question');
   const retry = agents.codex.runs.at(-1)!;
   assert.equal(retry.conversationId, undefined, 'a new thread on the other account');
-  assert.match(retry.text, /You are taking over a conversation the user had with codex/);
+  assert.match(retry.text, /Jarvis handoff: you are taking over a conversation the user had with codex/);
   assert.match(retry.text, /User: First question/);
   assert.equal(retry.text.match(/Second question/g)?.length, 1, 'the refused request is sent once, not also inside the summary');
   assert.equal(chat.state.conversation?.id, 'T2');
@@ -1451,4 +1451,21 @@ test('a signed-out login hands an untouched request to another signed-in account
   assert.equal(agents.claude.runs.length, 3);
   assert.equal(calls.limited.length, 1, 'no failover after progress');
   assert.match((chat.transcript.at(-1) as { text: string }).text, /not logged in on this account/);
+});
+
+test('returning to an agent resumes its native session with only intervening messages, once', async () => {
+  const { chat, agents } = fixture();
+  await chat.send('Original task unique');
+  await chat.setAgent('codex');
+  await chat.send('Codex update unique');
+  await chat.setAgent('claude');
+  await chat.send('Resume Claude');
+  const resumed = agents.claude.runs[1]!;
+  assert.equal(resumed.conversationId, 'S1');
+  assert.match(resumed.text, /you are back/);
+  assert.match(resumed.text, /Codex update unique/);
+  assert.doesNotMatch(resumed.text, /Original task unique/);
+  await chat.send('Next turn');
+  assert.equal(agents.claude.runs[2]!.text, 'Next turn');
+  chat.dispose();
 });

@@ -20,7 +20,7 @@ const localSettings: Record<string, string> = {
 };
 const settingChoices: Record<string, string[]> = {
   refinePrompts: ['off', 'auto', 'review'], refineWith: ['claude', 'codex', 'antigravity', 'same'],
-  claudeEffort: ['', 'low', 'medium', 'high', 'xhigh', 'max'], codexEffort: ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+  claudeEffort: ['', 'low', 'medium', 'high', 'xhigh', 'max'], antigravityEffort: ['', 'low', 'medium', 'high', 'xhigh', 'max'], codexEffort: ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
 };
 
 type SavedLayout = { ids?: string[]; active?: string; split?: boolean; contexts?: Record<string, string> };

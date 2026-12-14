@@ -209,14 +209,13 @@ export async function runSmokeTest(win: BrowserWindow, current: () => ChatWorksp
     await wait(() => page<boolean>(`document.querySelector('#modal').hidden && document.querySelectorAll('.msg.assistant').length > 0`), 5_000, 'saved history reopens');
     log('PASS saved chat history browses and reopens');
 
-    // Resolves once a conversation is chosen in the window.
-    const picking = panel.handle({ type: 'pickConversation' });
-    await wait(() => page<boolean>(`document.querySelectorAll('.pickItem').length > 1`), 20_000, 'conversation picker lists conversations');
-    log(`PASS picker lists ${await page<number>(`document.querySelectorAll('.pickItem').length - 1`)} conversation(s)`);
+    // The conversation menu opens under the title, inside the chat, and lists this folder's sessions.
+    await panel.handle({ type: 'pickConversation' });
+    await wait(() => page<boolean>(`!document.querySelector('#conversationMenu').hidden && document.querySelectorAll('#conversationItems .conversationItem').length > 0`), 20_000, 'conversation menu lists conversations');
+    log(`PASS conversation menu lists ${await page<number>(`document.querySelectorAll('#conversationItems .conversationItem').length`)} conversation(s)`);
     await shot('4-picker');
-    await page(`document.querySelectorAll('.pickItem')[1].click()`);
-    await picking;
-    await wait(() => page<boolean>(`document.querySelector('#modal').hidden && document.querySelectorAll('.msg.history').length > 0`), 20_000, 'choosing a conversation loads its history');
+    await page(`document.querySelector('#conversationItems .conversationItem').click()`);
+    await wait(() => page<boolean>(`document.querySelector('#conversationMenu').hidden && document.querySelectorAll('.msg.history').length > 0`), 20_000, 'choosing a conversation loads its history');
     log('PASS choosing a conversation loads its history');
     log('DONE');
     app.exit(0);

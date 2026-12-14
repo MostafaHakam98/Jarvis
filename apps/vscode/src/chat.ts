@@ -1,3 +1,5 @@
+import { handoffBrief, tokenCount, type Brief } from './handoff-brief.js';
+import { expandSharedSkill } from './shared-layer.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { HistorySnapshot } from './history.js';
 import { inactiveEntries } from './history.js';
@@ -80,13 +82,17 @@ const MAX_ENTRIES = 400;
 const NO_REASONING = 'No reasoning was shared for this step.';
 const HISTORY = 30;
 const RECENT = 6;
-const HANDOFF_MESSAGES = 16;
-/** What the next agent needs to pick up where the other one left off. */
-function handoffText(from: string, said: Extract<Entry, { kind: 'user' | 'assistant' }>[]): string {
-  const recent = said.slice(-HANDOFF_MESSAGES);
-  const lines = recent.map(entry => `${entry.kind === 'user' ? 'User' : from}: ${clip(entry.kind === 'user' ? entry.refined ?? entry.text : entry.text, 2000)}`);
-  return `You are taking over a conversation the user had with ${from} in this same folder. ${said.length > recent.length ? 'Its latest messages' : 'What was said'}, oldest first:\n\n${lines.join('\n\n')}\n\nContinue from there. Check the code for anything you need; ${from}'s changes are already in the files.\n\n---\nThe user's new message:`;
+type Said = Extract<Entry, { kind: 'user' | 'assistant' }>;
+/** User and main-agent messages: what another agent needs to know. Worker replies stay with their worker. */
+const saidOf = (entries: Entry[]): Said[] => entries.filter((entry): entry is Said => entry.kind === 'user' || entry.kind === 'assistant' && !entry.workerId);
+/** Files the transcript shows being edited (Edit/Write tool titles). */
+const editedFiles = (entries: Entry[]) => entries.flatMap(entry => entry.kind === 'tool' && !entry.workerId ? [/^(?:Edit|Write|MultiEdit|Update|Create)\w*\s+(\S.*)$/.exec(entry.title)?.[1]?.trim() ?? ''] : []).filter(Boolean);
+/** What the next agent needs to pick up where the other one left off, within a token budget. */
+function handoffFor(from: string, said: Said[], entries: Entry[], options: { budget?: number; returning?: boolean } = {}): Brief {
+  return handoffBrief({ from, said: said.map(entry => ({ role: entry.kind, text: entry.kind === 'user' ? entry.refined ?? entry.text : entry.text })), files: editedFiles(entries), ...options });
 }
+/** How a handoff reads on the divider: what it carries, and what a full replay would have cost. */
+const briefNote = (brief: Brief) => brief.fullTokens > brief.tokens + 200 ? ` · brief ≈${tokenCount(brief.tokens)} tokens instead of ≈${tokenCount(brief.fullTokens)}` : ` · brief ≈${tokenCount(brief.tokens)} tokens`;
 const REFINE_TIMEOUT = 30_000;
 /** Rejects when the signal aborts, so Stop ends a turn even if an agent is slow to wind down. */
 async function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -176,6 +182,11 @@ export class Chat {
   private background: string[] = [];
   /** Set when the other agent takes over a conversation: what was said so far, sent with the next request. */
   private handoff: { text: string; title: string } | undefined;
+  /**
+   * Each agent's own session in this chat, and the last message it saw. Switching back to an agent resumes its session
+   * (its prompt cache is still warm) and sends only what happened since, instead of starting over with a replay.
+   */
+  private sessions: Partial<Record<AgentId, { conversation: ConversationRef; seen: string | undefined }>> = {};
   private abort: AbortController | undefined;
   private readonly asks = new Map<string, (answer: Answer) => void>();
   private next = 0;
@@ -274,8 +285,8 @@ export class Chat {
     this.visibleLimit = MAX_ENTRIES; this.earlier = all.slice(0, -MAX_ENTRIES); this.entries = all.slice(-MAX_ENTRIES);
     this.next = all.reduce((latest, item) => Math.max(latest, /^e\d+$/.test(item.id) ? Number(item.id.slice(1)) : 0), this.next);
     this.conversation = saved.workspace === this.cwd ? saved.conversation : undefined;
-    const said = this.entries.filter((entry): entry is Extract<Entry, { kind: 'user' | 'assistant' }> => entry.kind === 'user' || entry.kind === 'assistant' && !entry.workerId);
-    this.handoff = !this.conversation && said.length ? { text: handoffText(this.agents[saved.agent].label, said), title: saved.title } : undefined;
+    const said = saidOf(this.entries); this.sessions = {};
+    this.handoff = !this.conversation && said.length ? { text: handoffFor(this.agents[saved.agent].label, said, this.entries).text, title: saved.title } : undefined;
     this.memory.remember(this.agent, this.conversation);
     this.publish({ type: 'entries', entries: this.entries }); this.changed();
   }
@@ -295,14 +306,29 @@ export class Chat {
   async setAgent(agent: AgentId): Promise<void> {
     if (agent === this.agent) return;
     this.idle();
-    const from = this.agents[this.agent].label;
-    const said = this.entries.filter((entry): entry is Extract<Entry, { kind: 'user' | 'assistant' }> => entry.kind === 'user' || entry.kind === 'assistant' && !entry.workerId);
+    const leaving = this.agent;
+    const from = this.agents[leaving].label;
+    const said = saidOf([...this.earlier, ...this.entries]);
+    if (this.conversation?.id) this.sessions[leaving] = { conversation: this.conversation, seen: said.at(-1)?.id };
     this.agent = agent;
-    if (!said.length) { await this.select(this.memory.conversation(agent)); return; }
+    if (!said.length) { this.sessions = {}; await this.select(this.memory.conversation(agent)); return; }
     this.clearPromptCache();
-    this.handoff = { text: handoffText(from, said), title: this.conversation?.title ?? title(said[0]!.text) };
-    this.conversation = undefined;
-    this.add({ kind: 'divider', id: this.id(), text: `${this.agents[agent].label} continues from here` });
+    const name = this.conversation?.title ?? this.handoff?.title ?? title(said[0]!.text);
+    const back = this.sessions[agent];
+    const since = back ? said.slice(said.findIndex(entry => entry.id === back.seen) + 1) : [];
+    if (back && (!back.seen || said.some(entry => entry.id === back.seen))) {
+      // Its own session already holds everything up to its last reply: send only the rest.
+      this.conversation = back.conversation; this.memory.remember(agent, back.conversation);
+      const others = [...new Set([from, ...Object.keys(this.sessions).filter(id => id !== agent && id !== leaving).map(id => this.agents[id as AgentId].label)])].join(' and ');
+      const brief = since.length ? handoffFor(others, since, this.entries, { returning: true }) : undefined;
+      this.handoff = brief ? { text: brief.text, title: name } : undefined;
+      this.add({ kind: 'divider', id: this.id(), text: `${this.agents[agent].label} resumes its session${brief ? ` · catching up on ${since.length} ${since.length === 1 ? 'message' : 'messages'} (≈${tokenCount(brief.tokens)} tokens)` : ''}` });
+    } else {
+      const brief = handoffFor(from, said, [...this.earlier, ...this.entries]);
+      this.handoff = { text: brief.text, title: name };
+      this.conversation = undefined;
+      this.add({ kind: 'divider', id: this.id(), text: `${this.agents[agent].label} continues from here${briefNote(brief)}` });
+    }
     this.changed();
   }
   setMode(mode: Mode) {
@@ -322,7 +348,7 @@ export class Chat {
   async select(conversation: ConversationRef | undefined): Promise<void> {
     this.idle();
     this.clearPromptCache();
-    this.handoff = undefined;
+    this.handoff = undefined; this.sessions = {};
     this.archiveId = randomUUID(); this.historySource = 'jarvis';
     this.conversation = conversation;
     this.memory.remember(this.agent, conversation);
@@ -405,11 +431,13 @@ export class Chat {
     this.clearPromptCache();
     // A new archive id: the version before the edit stays in History under its own.
     this.archiveId = randomUUID();
+    this.sessions = {};
     if (branched) { this.conversation = branched.conversation; this.handoff = undefined; }
     else {
-      const said = kept.filter((item): item is Extract<Entry, { kind: 'user' | 'assistant' }> => item.kind === 'user' || item.kind === 'assistant' && !item.workerId);
-      this.conversation = undefined;
-      this.handoff = said.length ? { text: handoffText(agent.label, said), title: name } : undefined;
+      const said = saidOf(kept);
+      this.conversation = undefined; this.sessions = {};
+      // The same agent continues: a roomier brief, since this replaces its own memory of the conversation.
+      this.handoff = said.length ? { text: handoffFor(agent.label, said, kept, { budget: 16_000 }).text, title: name } : undefined;
     }
     this.memory.remember(this.agent, this.conversation);
     this.entries = this.entries.slice(0, index);
@@ -492,8 +520,11 @@ export class Chat {
       const agent = this.agents[this.agent];
       const canSteer = active && !active.abort.signal.aborted && clampMode(active.mode, item.modeCeiling) === active.mode;
       const context = canSteer && this.turnContext && !nativeCommand(item.text) ? await this.context(active.abort.signal) : undefined;
+      const shared = item.options.skills?.find(skill => skill.shared);
+      const steerOptions = shared ? { ...item.options, skills: item.options.skills!.filter(skill => !skill.shared) } : item.options;
+      const steerText = shared ? expandSharedSkill(item.text, shared, this.agent) : item.text;
       const result = active && !active.abort.signal.aborted && clampMode(active.mode, item.modeCeiling) === active.mode
-        ? await untilAborted(Promise.resolve(agent.steer?.({ ...item.options, text: [context, item.text, ...item.attachments.map(file => file.content)].filter(Boolean).join('\n\n'),
+        ? await untilAborted(Promise.resolve(agent.steer?.({ ...steerOptions, text: [context, steerText, ...item.attachments.map(file => file.content)].filter(Boolean).join('\n\n'),
           images: item.attachments.flatMap(file => file.image ? [file.image] : []), voice: item.voice, cwd: this.cwd, mode: active.mode })), active.abort.signal) ?? 'unavailable'
         : 'idle';
       if (this.disposed) return;
@@ -588,14 +619,22 @@ export class Chat {
       item.request = request; this.saveWork();
       const continuationNote = continuation && !nativeCommand(request) ? 'Continue the in-progress task using the work already done, applying this user update:' : '';
       const context = this.turnContext && !nativeCommand(request) ? await this.context(abort.signal) : undefined;
-      const prompt = [this.handoff?.text, context, continuationNote, request, ...attachments.map(item => item.content)].filter(Boolean).join('\n\n');
+      // A skill the active CLI does not load comes from the shared layer: its instructions travel with this request only.
+      const shared = options.skills?.find(skill => skill.shared);
+      const expanded = shared ? expandSharedSkill(request, shared, this.agent) : request;
+      const runOptions: RunOptions = shared ? { ...options, skills: options.skills!.filter(skill => !skill.shared) } : options;
+      const handoff = this.handoff;
+      // A native command must stay first in the message; its handoff follows it instead of preceding it.
+      const prompt = nativeCommand(expanded)
+        ? [expanded, ...attachments.map(item => item.content), handoff?.text].filter(Boolean).join('\n\n')
+        : [handoff && `${handoff.text}\n\n---\nThe user's new message:`, context, continuationNote, expanded, ...attachments.map(item => item.content)].filter(Boolean).join('\n\n');
       const images = attachments.flatMap(item => item.image ? [item.image] : []);
       try { checkpoint = await this.beforeTurn?.(text); if (checkpoint?.notice) this.notice(checkpoint.notice, 'info'); }
       catch (error) { item.request = request; if (!item.forced) this.queue.unshift(item); throw error; }
       abort.signal.throwIfAborted();
       this.activeRun = { abort, mode, options };
       // An unattended turn tells the agent so: its requests must reach Jarvis's refusal list instead of being allowed outright.
-      executionWork = agent.run({ ...options, text: prompt, mode, cwd: this.cwd, ...(this.runCeiling === 'full' && mode === 'full' ? { unattended: true } : {}), ...(images.length ? { images } : {}), ...(voice ? { voice } : {}), ...(this.conversation ? { conversationId: this.conversation.id } : {}) }, {
+      executionWork = agent.run({ ...runOptions, text: prompt, mode, cwd: this.cwd, ...(this.runCeiling === 'full' && mode === 'full' ? { unattended: true } : {}), ...(images.length ? { images } : {}), ...(voice ? { voice } : {}), ...(this.conversation ? { conversationId: this.conversation.id } : {}) }, {
         emit: event => {
           if (abort.signal.aborted) return;
           if (event.type === 'worker') workers.add(`worker:${event.id}`);
@@ -607,6 +646,8 @@ export class Chat {
       void executionWork.then(() => { executionSettled = true; }, () => { executionSettled = true; });
       await untilAborted(executionWork, abort.signal);
       outcome = 'completed';
+      // Sent once: a resumed session does not always report its id again, which is what otherwise clears it.
+      if (handoff && this.handoff === handoff) this.handoff = undefined;
       this.failover?.succeeded(this.agent);
     } catch (error) {
       this.queuePaused = true;
@@ -688,10 +729,10 @@ export class Chat {
     delete this.usage[from];
     if (choice.agent !== from || !choice.sameSession) {
       // A request being retried is sent again on its own, so the summary covers what came before it.
-      const said = this.entries.filter((entry): entry is Extract<Entry, { kind: 'user' | 'assistant' }> => (entry.kind === 'user' || entry.kind === 'assistant' && !entry.workerId) && entry.id !== this.turnUser);
+      const said = saidOf([...this.earlier, ...this.entries]).filter(entry => entry.id !== this.turnUser);
       this.clearPromptCache();
-      this.handoff = said.length ? { text: handoffText(fromLabel, said), title: this.conversation?.title ?? title(said[0]!.text) } : undefined;
-      this.conversation = undefined;
+      this.handoff = said.length ? { text: handoffFor(fromLabel, said, this.entries).text, title: this.conversation?.title ?? title(said[0]!.text) } : undefined;
+      this.conversation = undefined; this.sessions = {};
     }
     if (choice.agent !== from) {
       this.agent = choice.agent;
@@ -790,6 +831,8 @@ export class Chat {
         break;
       }
       case 'session':
+        // The agent has the request, and with it any handoff.
+        if (this.conversation?.id === event.id && this.handoff) { this.handoff = undefined; this.changed(); }
         if (this.conversation?.id !== event.id) {
           this.conversation = { id: event.id, title: this.conversation?.title ?? this.handoff?.title ?? title(first) };
           this.handoff = undefined;

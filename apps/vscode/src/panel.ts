@@ -1,5 +1,7 @@
 import { homedir } from 'node:os';
-import { emptyCatalog, selectedSkills, checkOptions } from './composer-options.js';
+import { emptyCatalog, selectedSkills, checkOptions, canonicalModel } from './composer-options.js';
+import { handoffInstalled, mergeSkills, readSharedSkills, sharedInstructions, skillFolders } from './shared-layer.js';
+import { UsageBoardReader } from './usage-board.js';
 import type { AgentCatalog, RunOptions, Effort } from './agents/types.js';
 import { HistoryStore, importHistory } from './history.js';
 import { RecoveryStore } from './recovery.js';
@@ -62,6 +64,13 @@ export class JarvisPanel {
   private readonly mcp: McpManager;
   private readonly accounts: AccountRegistry;
   private readonly limits: LimitBook;
+  private readonly usageBoard: UsageBoardReader;
+  /** The shared layer's instructions per agent, read once per catalog refresh. */
+  private instructions: Partial<Record<AgentId, string>> = {};
+  /** The ids the conversation menu last listed: the only ones the view may open. */
+  private listed = new Map<string, string>();
+  private listedAgent: AgentId | undefined;
+  private listGeneration = 0;
 
   constructor(private readonly platform: Platform, private readonly busyChanged: (busy: boolean, recording: boolean) => void = () => {},
     private readonly canOpen: (agent: AgentId, id: string) => boolean = () => true, agents?: Record<AgentId, Agent>,
@@ -93,6 +102,11 @@ export class JarvisPanel {
       antigravity: new AntigravityAgent(() => config.get('antigravityPath', '') || 'agy', () => config.get('antigravityModel', '')),
       codex: new CodexAgent(() => config.get('codexPath', '') || 'codex', () => config.get('codexModel', ''), undefined, this.cwd || undefined, () => this.accounts.env('codex')),
     };
+    // Other logins are read with a short-lived adapter signed in as that login; test panels bring their own agents.
+    this.usageBoard = new UsageBoardReader(this.accounts, this.limits, (id, account) => agents ? undefined
+      : id === 'claude' ? new ClaudeAgent(() => config.get('claudePath', '') || 'claude', () => '', undefined, () => this.accounts.env('claude', account))
+      : id === 'codex' ? new CodexAgent(() => config.get('codexPath', '') || 'codex', () => '', undefined, this.cwd || undefined, () => this.accounts.env('codex', account))
+      : new AntigravityAgent(() => config.get('antigravityPath', '') || 'agy', () => ''), id => this.health[id]);
     this.refiner = new AgentRefiner(this.agents, (): RefineSettings => ({
       mode: config.get<RefineMode>('refinePrompts', 'auto'), agent: config.get<RefineSettings['agent']>('refineWith', 'claude'), model: config.get('refineModel', ''), provider: config.get('refineProvider', '') }));
     const memoryKey = (agent: AgentId) => `saycraft.conversation.${agent}`;
@@ -128,6 +142,7 @@ export class JarvisPanel {
       platform.onHidden(() => { this.voice.cancel(); this.speaker.stop(); }),
       config.onDidChange(affects => {
         if (['claudePath', 'codexPath', 'antigravityPath'].some(affects)) { void this.checkAgents(); void this.refreshCatalog(); }
+        else if (affects('sharedLayer')) void this.refreshCatalog();
         else this.update();
       }),
       platform.secrets.onDidChange(() => void this.voice.refreshKey()),
@@ -276,6 +291,11 @@ export class JarvisPanel {
         await this.platform.settings.update('refineProvider', message.provider);
         this.update(); return;
       }
+      case 'usageBoard': {
+        this.post({ type: 'usageBoard', board: this.usageBoard.snapshot(true) });
+        this.post({ type: 'usageBoard', board: await this.usageBoard.read(!!message.refresh) });
+        this.update(); return;
+      }
       case 'settings': return this.platform.openSettings();
       case 'copy': await this.platform.copy(message.text); this.post({ type: 'toast', text: 'Copied.' }); return;
       case 'openExternal': return this.platform.openExternal?.(message.url);
@@ -313,6 +333,14 @@ export class JarvisPanel {
       case 'agent': await chat.setAgent(message.agent); return this.platform.workspaceState.update('saycraft.agent', message.agent);
       case 'mode': await this.platform.globalState.update('saycraft.mode', message.mode); return chat.setMode(message.mode);
       case 'pickConversation': return this.pick();
+      case 'openConversation': {
+        if (this.listedAgent !== chat.state.agent) throw new ActionFailure('Open the conversation menu again for this agent.');
+        const title = this.listed.get(message.id);
+        if (title === undefined) throw new ActionFailure('That conversation is no longer listed. Open the menu again.');
+        if (chat.state.busy || chat.state.queue?.length) throw new ActionFailure('Finish or remove queued requests before switching conversations.');
+        if (this.canOpen(chat.state.agent, message.id)) await chat.select({ id: message.id, title });
+        return;
+      }
       case 'newConversation': return chat.select(undefined);
       case 'attach': return this.attachFrom(message.kind, message.queued);
       case 'file': {
@@ -353,26 +381,26 @@ export class JarvisPanel {
     }
   }
 
+  /** Lists the active agent's conversations in this folder for the menu under the conversation title. */
   private async pick() {
     const chat = this.chat;
     if (!chat) throw new ActionFailure('Open a folder first.');
-    const agent = this.agents[chat.state.agent];
-    await agent.check();
-    const chosen = await this.platform.pick<ConversationRef | undefined>({
-      title: `${agent.label} conversations in ${this.folder?.name}`,
-      placeholder: 'Continue a conversation, or start a new one',
-      first: { label: 'New conversation', value: undefined },
-      load: async () => {
-        try {
-          const conversations = await agent.list(this.cwd);
-          return { items: conversations.map(item => ({ label: item.title, description: ago(item.updatedAt), value: { id: item.id, title: item.title } })),
-            ...(conversations.length ? {} : { placeholder: `No ${agent.label} conversations in this folder yet. Start a new one.` }) };
-        } catch (error) {
-          return { items: [], placeholder: error instanceof Error ? error.message : 'Could not list conversations.' };
-        }
-      },
-    });
-    if (chosen && (!chosen.value || this.canOpen(chat.state.agent, chosen.value.id))) await chat.select(chosen.value);
+    const id = chat.state.agent; const agent = this.agents[id];
+    const generation = ++this.listGeneration;
+    this.listed.clear(); this.listedAgent = undefined;
+    const current = chat.state.conversation?.id;
+    this.post({ type: 'conversations', agent: id, loading: true, items: [] });
+    try {
+      await agent.check();
+      const conversations = await agent.list(this.cwd);
+      if (generation !== this.listGeneration || chat.state.agent !== id) return;
+      this.listed = new Map(conversations.map(item => [item.id, item.title]));
+      this.listedAgent = id;
+      this.post({ type: 'conversations', agent: id, loading: false, items: conversations.map(item => ({ id: item.id, title: item.title, updatedAt: item.updatedAt, ...(item.id === current ? { current: true } : {}) })) });
+    } catch (error) {
+      if (generation !== this.listGeneration || chat.state.agent !== id) return;
+      this.post({ type: 'conversations', agent: id, loading: false, items: [], problem: error instanceof Error ? error.message : 'Could not list conversations.' });
+    }
   }
 
   private async account(message: Extract<ClientMessage, { type: 'account' }>) {
@@ -559,7 +587,7 @@ export class JarvisPanel {
         await this.agents[id].check();
         const connection = await this.agents[id].connection?.();
         if (generation === this.healthGeneration) this.health[id] = { ready: true, ...(connection ? { connection: connection.label, ...(connection.usage ? { usage: connection.usage } : {}) } : {}) };
-        if (connection) { this.accounts.signedIn(id, account, true); if (connection.usage) this.limits.observe({ agent: id, account }, connection.usage, Date.now()); }
+        if (connection) { this.accounts.signedIn(id, account, true); this.usageBoard.remember(id, account, connection); if (connection.usage) this.limits.observe({ agent: id, account }, connection.usage, Date.now()); }
       } catch (error) {
         const problem = error instanceof Error ? error.message : 'Not available';
         if (generation === this.healthGeneration) this.health[id] = { ready: false, problem };
@@ -570,10 +598,13 @@ export class JarvisPanel {
     this.update();
   }
 
-  private execution(agent: AgentId): RunOptions {
+  private get sharedLayer() { return this.platform.settings.get('sharedLayer', true); }
+  private execution(agent: AgentId, forView = false): RunOptions {
     const config = this.platform.settings;
-    const effort = config.get<string>(`${agent}Effort`, '');
-    return { model: config.get(`${agent}Model`, ''), provider: agent === 'codex' ? config.get('codexProvider', '') : '', ...(effort ? { effort: effort as Effort } : {}),
+    // A model saved as one of Antigravity's per-level ids reads as that model plus its level.
+    const { model, effort } = canonicalModel(this.catalogs[agent], config.get(`${agent}Model`, ''), config.get<Effort | ''>(`${agent}Effort`, ''));
+    const instructions = !forView && this.sharedLayer ? this.instructions[agent] ??= sharedInstructions(agent, !handoffInstalled(agent), this.catalogs[agent].skills) : undefined;
+    return { model, provider: agent === 'codex' ? config.get('codexProvider', '') : '', ...(effort ? { effort } : {}), ...(instructions ? { instructions } : {}),
       ...(agent !== 'antigravity' ? { subagents: this.platform.workspaceState.get<import('./agents/types.js').SubagentMode>('saycraft.subagents', 'auto') } : {}) };
   }
   private refreshCatalog(): Promise<void> {
@@ -584,24 +615,31 @@ export class JarvisPanel {
   private async loadCatalog() {
     this.catalogLoading = true; this.update();
     try {
+      const native = { ...this.catalogs };
       await Promise.all(AGENT_IDS.map(async id => {
-        try { this.catalogs[id] = await this.agents[id].catalog!(this.cwd); }
-        catch (error) { this.catalogs[id] = { ...emptyCatalog(), problem: error instanceof Error ? error.message : 'CLI discovery failed.' }; }
+        try { native[id] = await this.agents[id].catalog!(this.cwd); }
+        catch (error) { native[id] = { ...emptyCatalog(), problem: error instanceof Error ? error.message : 'CLI discovery failed.' }; }
       }));
+      // Every skill works with every agent: the ones a CLI does not load come from the shared skill folders.
+      let shared: ReturnType<typeof readSharedSkills> = [];
+      if (this.sharedLayer) try { shared = readSharedSkills(skillFolders(this.cwd)); } catch { /* An unreadable folder only hides its skills. */ }
+      const skills = this.sharedLayer ? mergeSkills(native, shared) : Object.fromEntries(AGENT_IDS.map(id => [id, native[id].skills])) as Record<AgentId, import('./agents/types.js').SkillChoice[]>;
+      this.catalogs = Object.fromEntries(AGENT_IDS.map(id => [id, { ...native[id], skills: skills[id] }])) as Record<AgentId, AgentCatalog>;
+      this.instructions = {};
     } finally { this.catalogLoading = false; this.update(); }
   }
 
   private state(): ViewState {
     const chat = this.chat?.state ?? { agent: 'claude' as const, mode: 'ask' as const, busy: false, attachments: [] };
     return {
-      ...(this.folder ? { workspace: this.folder.name } : {}), composer: { catalogs: this.catalogs, loading: this.catalogLoading, execution: { claude: this.execution('claude'), codex: this.execution('codex'), antigravity: this.execution('antigravity') },
+      ...(this.folder ? { workspace: this.folder.name } : {}), composer: { catalogs: this.catalogs, loading: this.catalogLoading, execution: { claude: this.execution('claude', true), codex: this.execution('codex', true), antigravity: this.execution('antigravity', true) },
         enhance: { agent: this.platform.settings.get<AgentId | 'same'>('refineWith', 'claude'), model: this.platform.settings.get('refineModel', ''), provider: this.platform.settings.get('refineProvider', '') } }, chat, agents: this.health, autoSend: this.autoSend,
       refine: { mode: this.refiner.mode, by: this.refiner.label(chat.agent) },
       accounts: Object.fromEntries(AGENT_IDS.map(id => [id, { multiple: this.accounts.supports(id), items: this.accounts.list(id).map(account => {
         const until = this.limits.outUntil({ agent: id, account: account.id }, Date.now());
         return { ...account, ...(until ? { outUntil: until } : {}) };
       }) }])) as NonNullable<ViewState['accounts']>,
-      failover: this.failoverPolicy(),
+      failover: this.failoverPolicy(), sharedLayer: this.sharedLayer,
       voice: { phase: this.voice.phase, ...(this.voice.startedAt ? { startedAt: this.voice.startedAt } : {}), hasKey: this.voice.hasKey, stopsOnSilence: this.voice.stopsOnSilence, language: this.voice.language, hostAudio: this.hostAudio },
     };
   }

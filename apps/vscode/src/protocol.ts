@@ -20,6 +20,8 @@ export interface ViewState {
   refine: { mode: RefineMode; by: string };
   /** Each provider's logins. multiple: the CLI can keep several apart. outUntil: epoch ms this login is known to be out of quota. */
   accounts?: Record<AgentId, { multiple: boolean; items: { id: string; label: string; main: boolean; active: boolean; signedIn: boolean; outUntil?: number }[] }>;
+  /** The Jarvis shared layer (skills and handoff for every agent) is on. */
+  sharedLayer?: boolean;
   /** What happens on a usage limit: switch account, then switch provider in this order. */
   failover?: { accounts: boolean; providers: boolean; order: AgentId[] };
 }
@@ -45,6 +47,9 @@ export type HostMessage =
   | { type: 'level'; value: number }
   | { type: 'focus' }
   | { type: 'history'; items: { id: string; title: string; agent: AgentId; updatedAt: number; source: string; messages: number }[] }
+  /** The conversation menu under the title: the active agent's sessions in this folder. loading: the list is still coming. */
+  | { type: 'conversations'; agent: AgentId; loading: boolean; items: { id: string; title: string; updatedAt: number; current?: boolean }[]; problem?: string }
+  | { type: 'usageBoard'; board: import('./usage-board.js').UsageBoard }
   | DesktopHostMessage;
 
 /** Catch-up results for the workspace's Catch-up panel. busy: collection started, so the panel can show progress at once. */
@@ -270,6 +275,10 @@ export const ClientMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('executionOptions'), activate: z.boolean().optional(), agent: z.enum(['claude', 'codex', 'antigravity']), model: z.string().max(200), provider: z.string().max(200), effort: z.enum(['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']) }),
   z.object({ type: z.literal('enhancerOptions'), agent: z.enum(['claude', 'codex', 'antigravity', 'same']), model: z.string().max(200), provider: z.string().max(200) }),
   z.object({ type: z.literal('pickConversation') }),
+  /** A conversation from the last list the menu showed; the host only opens ids it listed. */
+  z.object({ type: z.literal('openConversation'), id: z.string().min(1).max(400) }),
+  /** Usage across agents and accounts. refresh: read every login again instead of using recent readings. */
+  z.object({ type: z.literal('usageBoard'), refresh: z.boolean().optional() }),
   z.object({ type: z.literal('newConversation') }),
   // queued: add to (or remove from) the queued request being edited instead of the composer.
   z.object({ type: z.literal('attach'), kind: z.enum(['selection', 'file', 'browse']), queued: z.string().max(40).optional() }),

@@ -7,8 +7,9 @@ import { randomUUID } from 'node:crypto';
 import { ActionFailure } from '@jarvis/audio/errors';
 import { launcher, locate } from './locate.js';
 import { loginLink } from './auth.js';
-import { clip, LIMIT_TEXT, UsageLimitReached, type AccountAction, type Agent, type AgentCatalog, type Completion, type Connection, type Conversation, type HistoryMessage, type TurnHooks, type TurnInput, type UsageWindow } from './types.js';
-import { VOICE_PREFIX } from './usage.js';
+import { clip, LIMIT_TEXT, UsageLimitReached, type AccountAction, type Agent, type AgentCatalog, type Completion, type Connection, type Conversation, type Effort, type HistoryMessage, type ModelChoice, type SkillChoice, type TurnHooks, type TurnInput, type UsageWindow } from './types.js';
+import { promptCache, VOICE_PREFIX } from './usage.js';
+import { sortEfforts } from '../composer-options.js';
 
 const exec = promisify(execFile);
 type Json = Record<string, any>;
@@ -113,6 +114,69 @@ export function antigravityWindows(report: Json): UsageWindow[] {
   }));
 }
 
+/** The model families `agy usage --json` reports quota for: group name and the display names it lists ("Models within this group: A, B"). */
+export function antigravityQuotaGroups(report: Json): { name: string; models: string[] }[] {
+  return (report.command?.data?.groups ?? []).map((group: Json) => ({ name: String(group.name ?? 'Models'),
+    models: String(/Models within this group:\s*(.*)$/i.exec(String(group.description ?? ''))?.[1] ?? '').split(',').map(name => name.trim().toLowerCase()).filter(Boolean) }));
+}
+const EFFORT_ID = /^(.+)-(none|minimal|low|medium|high|xhigh|max|ultra)$/;
+const EFFORT_NAME = /\s*\((?:none|minimal|low|medium|high|xhigh|extra|max|ultra)\)\s*$/i;
+const family = (label: string, id: string) => /claude/i.test(label + id) ? 'Claude' : /gpt|openai/i.test(label + id) ? 'GPT'
+  : /orchestrator/i.test(label + id) ? 'Orchestrators' : /gemini/i.test(label + id) ? 'Gemini' : 'Other';
+/**
+ * agy publishes every thinking level as its own model ("gemini-4-neon-low", "Gemini 4 Neon (Low)"). Jarvis shows one
+ * model per base id with its levels as efforts, and remembers each level's id to select it. Models without levels stay
+ * as they are. groups: `agy usage` quota groups, so each model names the plan limit it draws on.
+ */
+export function antigravityModels(session: Json, groups: { name: string; models: string[] }[] = []): Pick<AgentCatalog, 'models' | 'defaultModel'> {
+  const bases = new Map<string, ModelChoice>();
+  const baseOf = new Map<string, { base: string; effort?: Effort }>();
+  for (const item of (session.models?.availableModels ?? []) as Json[]) {
+    const id = String(item.modelId ?? ''); if (!id) continue;
+    const name = String(item.name || id); const match = EFFORT_ID.exec(id);
+    // Only split when the display name says so too: a model whose id merely ends in "-high" stays whole.
+    const effort = match && EFFORT_NAME.test(name) ? match[2] as Effort : undefined;
+    const base = effort ? match![1]! : id; const label = effort ? name.replace(EFFORT_NAME, '') : name;
+    const entry = bases.get(base) ?? { id: base, label, efforts: [], group: family(label, base) };
+    if (effort) { entry.efforts.push(effort); entry.variants = { ...entry.variants, [effort]: id }; entry.aliases = [...entry.aliases ?? [], id]; }
+    bases.set(base, entry); baseOf.set(id, { base, ...(effort ? { effort } : {}) });
+  }
+  const thought = (session.configOptions ?? []).find((option: Json) => option.id === 'thought_level' || option.category === 'thought_level')?.currentValue;
+  const current = session.models?.currentModelId ? baseOf.get(String(session.models.currentModelId)) : undefined;
+  const models = [...bases.values()].map(model => {
+    const quota = groups.find(group => group.models.includes(model.label.toLowerCase()))?.name;
+    const efforts = sortEfforts(model.efforts);
+    const defaultEffort = model.id === current?.base ? current.effort ?? (efforts.includes(thought) ? thought as Effort : undefined) : undefined;
+    return { ...model, efforts, ...(quota ? { quota } : {}), ...(defaultEffort ? { defaultEffort } : {}) };
+  });
+  return { models, ...(current ? { defaultModel: current.base } : {}) };
+}
+/**
+ * The ACP call that selects a model at an effort. available: the session's model ids. A model with levels and no effort
+ * keeps the session's current level (config option "model" takes the base id); an older saved variant id still works.
+ */
+export function antigravitySelection(model: string, effort: Effort | undefined, available: string[]): { modelId: string } | { base: string } | { thought: Effort } | undefined {
+  const ids = new Set(available);
+  // The CLI's default model at a chosen level.
+  if (!model) return effort ? { thought: effort } : undefined;
+  const variant = EFFORT_ID.exec(model);
+  // A saved variant id ("gemini-4-neon-low"), from before models were grouped: its base is the model.
+  const base = variant && ids.has(model) ? variant[1]! : model;
+  if (effort && ids.has(`${base}-${effort}`)) return { modelId: `${base}-${effort}` };
+  if (ids.has(model)) return { modelId: model };
+  if ([...ids].some(id => EFFORT_ID.exec(id)?.[1] === base)) return { base };
+  return { modelId: model };
+}
+/** agy's slash commands and skills (available_commands_update), as the composer's skill list. */
+export function antigravitySkills(commands: Json[]): SkillChoice[] {
+  const seen = new Set<string>();
+  return commands.flatMap(command => {
+    const name = String(command.name ?? '').replace(/^\//, '');
+    if (!name || seen.has(name)) return []; seen.add(name);
+    return [{ id: `antigravity:${name}`, name, description: String(command.description ?? ''), scope: 'Antigravity CLI' }];
+  });
+}
+
 export class AntigravityAgent implements Agent {
   readonly id = 'antigravity' as const;
   readonly label = 'Antigravity';
@@ -120,6 +184,9 @@ export class AntigravityAgent implements Agent {
   private starting: Promise<AcpConnection> | undefined;
   private capabilities: Json = {};
   private sessions = new Set<string>();
+  private readonly instructions = new Map<string, string>();
+  /** Model ids the last opened session offered: what effort variants exist. */
+  private available: string[] = [];
   private disposed = false;
   private readonly discovery = new Set<AntigravityAgent>();
   constructor(private readonly executable: () => string, private readonly model: () => string,
@@ -128,15 +195,21 @@ export class AntigravityAgent implements Agent {
   async check() { await this.find(); }
   /** The account itself is not exposed by agy; its quota report proves the sign-in works and fills the usage meter. */
   async connection(): Promise<Connection> {
-    const launch = await launcher(await this.find());
     let report: Json;
-    try {
-      const { stdout } = await exec(launch.file, [...launch.args, 'usage', '--json'], { env: childEnv(), timeout: 30_000, maxBuffer: 256_000, windowsHide: true });
-      report = JSON.parse(stdout);
-    } catch { throw new ActionFailure('Sign in to Antigravity from Accounts, or run "agy" once in a terminal.'); }
+    try { report = await this.usageReport(); }
+    catch { throw new ActionFailure('Sign in to Antigravity from Accounts, or run "agy" once in a terminal.'); }
     if (report.status !== 'SUCCESS') throw new ActionFailure('Sign in to Antigravity from Accounts, or run "agy" once in a terminal.');
     const windows = antigravityWindows(report);
     return { label: 'Antigravity · Google account', ...(windows.length ? { usage: { windows } } : {}) };
+  }
+  private async usageReport(): Promise<Json> {
+    const launch = await launcher(await this.find());
+    const { stdout } = await exec(launch.file, [...launch.args, 'usage', '--json'], { env: childEnv(), timeout: 30_000, maxBuffer: 256_000, windowsHide: true });
+    return JSON.parse(stdout);
+  }
+  /** ACP session options carrying the Jarvis shared layer at system level, when this agy can append to its system prompt. */
+  private sessionMeta(instructions: string | undefined) {
+    return instructions && this.capabilities._meta?.antigravity?.systemPrompt?.append ? { _meta: { antigravity: { systemPrompt: { append: instructions } } } } : {};
   }
   private connect(): Promise<AcpConnection> {
     if (this.disposed) return Promise.reject(new ActionFailure('This chat is closed.'));
@@ -174,10 +247,17 @@ export class AntigravityAgent implements Agent {
     const temporary = new AntigravityAgent(this.executable, this.model, this.launch);
     this.discovery.add(temporary);
     try {
+      const quota = this.usageReport().then(antigravityQuotaGroups, () => []);
       const server = await temporary.connect();
-      const session = await server.request('session/new', { cwd, mcpServers: [] });
-      return { models: (session.models?.availableModels ?? []).map((item: Json) => ({ id: item.modelId, label: item.name || item.modelId, efforts: [] })),
-        skills: [], providers: [], ...(session.models?.currentModelId ? { defaultModel: session.models.currentModelId } : {}) };
+      // agy announces its commands and skills right after the session opens.
+      let commands: Json[] = []; let announced!: () => void;
+      const heard = new Promise<void>(resolve => { announced = resolve; });
+      const off = server.on(params => { if (params.update?.sessionUpdate === 'available_commands_update') { commands = params.update.availableCommands ?? []; announced(); } });
+      try {
+        const session = await server.request('session/new', { cwd, mcpServers: [] });
+        await Promise.race([heard, new Promise(resolve => setTimeout(resolve, 2500))]);
+        return { ...antigravityModels(session, await quota), skills: antigravitySkills(commands), providers: [] };
+      } finally { off(); }
     } finally { this.discovery.delete(temporary); temporary.dispose(); }
   }
   async list(cwd: string): Promise<Conversation[]> {
@@ -208,7 +288,7 @@ export class AntigravityAgent implements Agent {
   }
   async run(input: TurnInput, hooks: TurnHooks, signal: AbortSignal) {
     signal.throwIfAborted();
-    if (this.sessions.size && (!input.conversationId || !this.sessions.has(input.conversationId))) this.resetConnection();
+    if (this.sessions.size && (!input.conversationId || !this.sessions.has(input.conversationId) || this.instructions.get(input.conversationId) !== (input.instructions ?? ''))) this.resetConnection();
     const server = await this.connect();
     signal.throwIfAborted();
     let sessionId = input.conversationId;
@@ -260,8 +340,9 @@ export class AntigravityAgent implements Agent {
       let session: Json;
       if (sessionId) {
         if (!this.capabilities.loadSession && !this.sessions.has(sessionId)) throw new ActionFailure('This Antigravity CLI cannot resume saved sessions. Start a new conversation.');
-        session = this.sessions.has(sessionId) ? {} : await server.request('session/load', { sessionId, cwd: input.cwd, mcpServers: [] });
-      } else { session = await server.request('session/new', { cwd: input.cwd, mcpServers: [] }); sessionId = session.sessionId; }
+        session = this.sessions.has(sessionId) ? {} : await server.request('session/load', { sessionId, cwd: input.cwd, mcpServers: [], ...this.sessionMeta(input.instructions) });
+      } else { session = await server.request('session/new', { cwd: input.cwd, mcpServers: [], ...this.sessionMeta(input.instructions) }); sessionId = session.sessionId; }
+      if (Array.isArray(session.models?.availableModels)) this.available = session.models.availableModels.map((item: Json) => String(item.modelId));
       signal.throwIfAborted();
       if (!sessionId) throw new ActionFailure('Antigravity did not create a session.');
       this.sessions.add(sessionId); hooks.emit({ type: 'session', id: sessionId });
@@ -270,18 +351,27 @@ export class AntigravityAgent implements Agent {
       const modeId = modes[input.mode];
       if (offered && !offered.includes(modeId)) throw new ActionFailure(`This Antigravity CLI does not support ${input.mode} mode. Update the Antigravity CLI or choose another mode.`);
       await server.request('session/set_mode', { sessionId, modeId });
-      const modelId = input.model || this.model();
-      if (modelId) await server.request('session/set_model', { sessionId, modelId });
+      const selection = antigravitySelection(input.model || this.model(), input.effort, this.available);
+      if (selection && 'modelId' in selection) await server.request('session/set_model', { sessionId, modelId: selection.modelId });
+      else if (selection && 'base' in selection) await server.request('session/set_config_option', { sessionId, configId: 'model', value: selection.base });
+      else if (selection) await server.request('session/set_config_option', { sessionId, configId: 'thought_level', value: selection.thought });
+      // Without a system-prompt channel, a new session gets the shared layer once, ahead of its first message.
+      const preamble = input.instructions && this.instructions.get(sessionId) !== input.instructions && !this.sessionMeta(input.instructions)._meta ? `${input.instructions}\n\n---\n\n` : '';
       accepting = true;
       const result = await server.request('session/prompt', { sessionId, prompt: [
-        { type: 'text', text: (input.voice ? VOICE_PREFIX : '') + input.text },
+        { type: 'text', text: preamble + (input.voice ? VOICE_PREFIX : '') + input.text },
         ...(input.images ?? []).map(image => ({ type: 'image', mimeType: image.mimeType, data: image.base64 })),
       ] }, 0);
+      this.instructions.set(sessionId, input.instructions ?? '');
       flush();
-      if (result.usage) hooks.emit({ type: 'usage', usage: {
-        ...(typeof result.usage.inputTokens === 'number' ? { inputTokens: result.usage.inputTokens } : {}),
-        ...(typeof result.usage.outputTokens === 'number' ? { outputTokens: result.usage.outputTokens } : {}),
-      } });
+      if (result.usage) {
+        const cache = 'cachedReadTokens' in result.usage ? promptCache(result.usage.inputTokens, result.usage.cachedReadTokens, result.usage.cachedWriteTokens) : undefined;
+        hooks.emit({ type: 'usage', usage: {
+          ...(typeof result.usage.inputTokens === 'number' ? { inputTokens: result.usage.inputTokens } : {}),
+          ...(typeof result.usage.outputTokens === 'number' ? { outputTokens: result.usage.outputTokens } : {}),
+          ...(cache !== undefined ? { cache } : {}),
+        } });
+      }
       if (!signal.aborted && result.stopReason !== 'end_turn') throw new ActionFailure(`Antigravity stopped: ${result.stopReason || 'unknown reason'}.`);
       // A turn that ends with nothing is not an answer. Commands ("/", "$") may legitimately print nothing.
       if (!signal.aborted && !answered && !/^[/$]/.test(input.text.trim())) {

@@ -331,7 +331,26 @@
           "type": "string",
           "default": "",
           "scope": "application",
-          "description": "Optional Antigravity model, for example gemini-4-neon-medium. Empty uses the Antigravity default; available models are reported by the CLI (agy models)."
+          "description": "Optional Antigravity model, for example gemini-4-neon. Empty uses the Antigravity default. Jarvis lists each model once and sets its thinking level with jarvis.antigravityEffort; older per-level IDs such as gemini-4-neon-medium still work."
+        },
+        "jarvis.antigravityEffort": {
+          "type": "string",
+          "enum": [
+            "",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "",
+          "scope": "application",
+          "description": "Thinking level for Antigravity. Empty keeps the CLI's current level. Available levels depend on the model (reported by agy)."
+        },
+        "jarvis.sharedLayer": {
+          "type": "boolean",
+          "default": true,
+          "description": "Give Claude, Codex and Antigravity the same Jarvis layer: every skill in your shared skill folders (~/.claude/skills, ~/.agents/skills, ~/.codex/skills and the workspace's .claude/.agents skills) works with every agent, and every agent ends tasks with the same handoff receipt. Jarvis adds the receipt instructions only for agents whose own instruction file does not already have them."
         },
         "jarvis.kokoroVoice": {
           "type": "string",

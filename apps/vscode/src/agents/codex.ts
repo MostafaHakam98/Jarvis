@@ -1,3 +1,4 @@
+import { sortEfforts } from '../composer-options.js';
 import { mcpElicitation } from '../mcp-elicitation.js';
 import { childEnv } from './env.js';
 import { APP_VERSION } from '../version.js';
@@ -233,10 +234,14 @@ export class CodexAgent implements Agent {
     const provider = typeof settings.model_provider === 'string' ? settings.model_provider : '';
     const providers = Object.entries(settings.model_providers ?? {}).map(([id, value]) => ({ id, label: String((value as Json).name || id) }));
     if (provider && !providers.some(item => item.id === provider)) providers.unshift({ id: provider, label: provider });
+    // The same skill often sits in several folders Codex reads (~/.codex/skills and ~/.agents/skills): list it once.
+    const named = new Set<string>();
     return { skills: (skills.data ?? []).flatMap((group: Json) => (group.skills ?? []).filter((skill: Json) => skill.enabled !== false)
-      .map((skill: Json) => ({ id: String(skill.path), name: String(skill.name), description: String(skill.description ?? ''), path: String(skill.path), scope: String(skill.scope ?? '') }))),
+      .map((skill: Json) => ({ id: String(skill.path), name: String(skill.name), description: String(skill.description ?? ''), path: String(skill.path), scope: String(skill.scope ?? '') })))
+      .filter((skill: { name: string }) => !named.has(skill.name) && !!named.add(skill.name)),
       models: values.filter(model => !model.hidden).map(model => ({ id: String(model.model), label: String(model.displayName || model.model),
-        efforts: (model.supportedReasoningEfforts ?? []).map((item: Json) => item.reasoningEffort as Effort) })),
+        efforts: sortEfforts((model.supportedReasoningEfforts ?? []).map((item: Json) => item.reasoningEffort as Effort)), group: 'GPT',
+        ...(typeof model.defaultReasoningEffort === 'string' ? { defaultEffort: model.defaultReasoningEffort as Effort } : {}) })),
       providers, ...(provider ? { defaultProvider: provider } : {}),
       defaultModel: String(values.some(model => model.model === settings.model) ? settings.model : values.find(model => model.isDefault)?.model || settings.model || ''),
       ...((skills.data ?? []).some((group: Json) => group.errors?.length) ? { problem: 'Some skill files could not be loaded by Codex. Check the CLI skill configuration.' } : {}) };
@@ -316,7 +321,7 @@ export class CodexAgent implements Agent {
     const policy = codexPolicy(input);
     let threadId = input.conversationId;
     const configured = input.model ?? this.model();
-    const selection = JSON.stringify([configured, input.provider ?? '', input.subagents ?? 'auto']);
+    const selection = JSON.stringify([configured, input.provider ?? '', input.subagents ?? 'auto', input.instructions ?? '']);
     // One live conversation per adapter. Other sessions are persisted by the CLI and
     // resumed when selected again; keeping them loaded retains their entire context.
     if (this.loaded.size && (!threadId || !this.loaded.has(threadId) || this.selections.get(threadId) !== selection)) this.resetConnection();
@@ -325,9 +330,11 @@ export class CodexAgent implements Agent {
     const options = { ...(configured ? { model: configured } : {}), ...(input.provider ? { modelProvider: input.provider } : {}),
       ...(input.subagents ? { config: { 'features.multi_agent': input.subagents !== 'off' } } : {}) };
     if (!threadId || !this.loaded.has(threadId)) {
+      // The shared layer travels as developer instructions, which Codex keeps for the thread instead of each message.
+      const developer = input.instructions ? { developerInstructions: input.instructions } : {};
       const opened = threadId
-        ? await server.request<Json>('thread/resume', { threadId, cwd: input.cwd, approvalPolicy: policy.approvalPolicy, sandbox: policy.sandbox, excludeTurns: true, ...options }, { signal })
-        : await server.request<Json>('thread/start', { cwd: input.cwd, approvalPolicy: policy.approvalPolicy, sandbox: policy.sandbox, ...options }, { signal });
+        ? await server.request<Json>('thread/resume', { threadId, cwd: input.cwd, approvalPolicy: policy.approvalPolicy, sandbox: policy.sandbox, excludeTurns: true, ...options, ...developer }, { signal })
+        : await server.request<Json>('thread/start', { cwd: input.cwd, approvalPolicy: policy.approvalPolicy, sandbox: policy.sandbox, ...options, ...developer }, { signal });
       threadId = String(opened.thread.id);
       this.loaded.set(threadId, input.provider ? undefined : await this.override(server, String(opened.model ?? ''), configured));
       this.selections.set(threadId, selection);

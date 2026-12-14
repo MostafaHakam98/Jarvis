@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough, Writable } from 'node:stream';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
-import { AcpConnection, AntigravityAgent, antigravityFailure, antigravityWindows } from './antigravity.js';
+import { AcpConnection, AntigravityAgent, antigravityFailure, antigravityWindows, antigravityModels, antigravitySelection } from './antigravity.js';
 import { loginLink } from './auth.js';
 import { UsageLimitReached, type AgentEvent, type Ask, type TurnHooks } from './types.js';
 
@@ -21,8 +21,8 @@ test('catalog refreshes release their discovery sessions without keeping a worke
   try {
     for (let i = 0; i < 30; i++) {
       const catalog = await agent.catalog('/fixture');
-      assert.deepEqual(catalog.models.map(model => model.id), ['gemini-4-neon-high', 'gemini-4-neon-low']);
-      assert.equal(catalog.defaultModel, 'gemini-4-neon-high');
+      assert.deepEqual(catalog.models.map(model => model.id), ['gemini-4-neon']);
+      assert.equal(catalog.defaultModel, 'gemini-4-neon');
       assert.equal(live, 0, 'catalog session must be released after discovery');
     }
   } finally { agent.dispose(); }
@@ -65,6 +65,7 @@ function fixture(options: { hang?: boolean; replay?: boolean; permission?: boole
         }
         answer(message, { sessionId: 'A1', modes: { availableModes: (options.modes ?? AGY_MODES).map(id => ({ id })) },
           models: { currentModelId: 'gemini-4-neon-high', availableModels: [{ modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' }, { modelId: 'gemini-4-neon-low', name: 'Gemini 4 Neon (Low)' }] } });
+        update('available_commands_update', { availableCommands: [{ name: 'fixture', description: 'Fixture skill' }] });
       } else if (message.method === 'session/list') answer(message, { sessions: [
         { sessionId: 'A1', cwd: '/fixture', title: 'Create  File', updatedAt: '2026-12-05T16:54:21Z' },
         { sessionId: 'B2', cwd: '/elsewhere', title: 'Other folder', updatedAt: '2026-12-05T16:54:21Z' },
@@ -250,4 +251,36 @@ test('a turn Antigravity ends without any reply is a visible failure, not "Done"
     await f.agent.run({ text: '/compact', mode: 'ask', cwd: '/fixture', conversationId: 'A1' }, f.hooks, new AbortController().signal);
     assert.ok(f.events.some(event => event.type === 'done'));
   } finally { f.agent.dispose(); }
+});
+
+test('shared instructions reach an old Antigravity session once even without system-prompt support', async () => {
+  const f = fixture();
+  const agent = new AntigravityAgent(() => process.execPath, () => '', () => f.child);
+  try {
+    const input = { text: 'Continue', instructions: 'Use the task receipt.', conversationId: 'A1', cwd: '/fixture', mode: 'ask' as const };
+    await agent.run(input, f.hooks, new AbortController().signal);
+    await agent.run(input, f.hooks, new AbortController().signal);
+    const prompts = f.received.filter(message => message.method === 'session/prompt');
+    assert.match(prompts[0]!.params.prompt[0].text, /Use the task receipt/);
+    assert.equal(prompts[1]!.params.prompt[0].text, 'Continue');
+  } finally { agent.dispose(); }
+});
+
+test('Antigravity groups effort variants without inventing GPT models or splitting unrelated IDs', () => {
+  const catalog = antigravityModels({ models: { currentModelId: 'gemini-demo-high', availableModels: [
+    { modelId: 'gemini-demo-high', name: 'Gemini Demo (High)' }, { modelId: 'gemini-demo-low', name: 'Gemini Demo (Low)' },
+    { modelId: 'gpt-demo-medium', name: 'GPT Demo (Medium)' }, { modelId: 'other-high', name: 'High model' },
+  ] } }, [{ name: 'Gemini Models', models: ['gemini demo'] }]);
+  assert.equal(catalog.models.length, 3);
+  assert.deepEqual(catalog.models[0]?.efforts, ['low', 'high']);
+  assert.equal(catalog.models[0]?.quota, 'Gemini Models');
+  assert.equal(catalog.models[0]?.defaultEffort, 'high');
+  assert.equal(catalog.models[1]?.group, 'GPT');
+  assert.equal(catalog.models[2]?.id, 'other-high');
+  assert.equal(catalog.defaultModel, 'gemini-demo');
+  const available = ['gemini-demo-high', 'gemini-demo-low'];
+  assert.deepEqual(antigravitySelection('gemini-demo', 'low', available), { modelId: 'gemini-demo-low' });
+  assert.deepEqual(antigravitySelection('gemini-demo-high', 'low', available), { modelId: 'gemini-demo-low' });
+  assert.deepEqual(antigravitySelection('gemini-demo', undefined, available), { base: 'gemini-demo' });
+  assert.deepEqual(antigravitySelection('', 'high', available), { thought: 'high' });
 });
