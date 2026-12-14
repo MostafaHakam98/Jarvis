@@ -125,7 +125,7 @@ export function mergeSkills(catalogs: Record<AgentId, AgentCatalog>, shared: Sha
   const natives = Object.fromEntries(AGENT_IDS.map(id => [id, new Set(catalogs[id].skills.map(skill => skill.name))])) as Record<AgentId, Set<string>>;
   const loadedBy = (name: string) => AGENT_IDS.filter(id => natives[id].has(name));
   return Object.fromEntries(AGENT_IDS.map(id => {
-    const own = catalogs[id].skills.map(skill => ({ ...skill, agents: loadedBy(skill.name) }));
+    const own = catalogs[id].skills.map(skill => ({ ...skill, ...(skill.path || !union.get(skill.name)?.path ? {} : { path: union.get(skill.name)!.path }), agents: loadedBy(skill.name) }));
     const supplied = [...union.values()].filter(skill => !natives[id].has(skill.name)).map((skill): SkillChoice => ({
       id: `shared:${skill.path}`, name: skill.name, description: skill.description, path: skill.path, scope: 'Shared by Jarvis', shared: true, agents: loadedBy(skill.name) }));
     return [id, [...own, ...supplied].sort((a, b) => a.name.localeCompare(b.name))];

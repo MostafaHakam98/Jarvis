@@ -604,17 +604,19 @@ test('Codex forwards explicit provider, custom model, effort and native skill in
     return {};
   });
   const agent = new CodexAgent(() => '/bin/sh', () => 'later-setting', () => fake.child);
-  await agent.run({ text: '/fixture inspect', model: 'sonnet-on-proxy', provider: 'proxy', effort: 'high', cwd: '/fixture', mode: 'ask',
+  await agent.run({ text: '/fixture inspect', instructions: 'Jarvis fixture instructions', model: 'sonnet-on-proxy', provider: 'proxy', effort: 'high', cwd: '/fixture', mode: 'ask',
     skills: [{ id: 'skill', name: 'fixture', description: '', path: '/fixture/SKILL.md' }] }, hooks().hooks, new AbortController().signal);
   const start = fake.received.find(message => message.method === 'thread/start')!;
+  assert.equal(start.params.developerInstructions, 'Jarvis fixture instructions');
   assert.equal(start.params.modelProvider, 'proxy'); assert.equal(start.params.model, 'sonnet-on-proxy');
   const turn = fake.received.find(message => message.method === 'turn/start')!;
   assert.equal(turn.params.model, 'sonnet-on-proxy'); assert.equal(turn.params.effort, 'high');
   assert.ok(Array.isArray(turn.params.input));
   assert.ok(turn.params.input.some(item => item.type === 'skill' && item.path === '/fixture/SKILL.md'));
-  await agent.run({ text: 'continue', model: 'other-model', provider: 'proxy', cwd: '/fixture', mode: 'ask', conversationId: 'CHOICE' }, hooks().hooks, new AbortController().signal);
+  await agent.run({ text: 'continue', instructions: 'Updated Jarvis instructions', model: 'other-model', provider: 'proxy', cwd: '/fixture', mode: 'ask', conversationId: 'CHOICE' }, hooks().hooks, new AbortController().signal);
   assert.equal(fake.received.filter(message => message.method === 'initialize').length, 2, 'changing model replaces the old session worker');
   assert.equal(fake.received.find(message => message.method === 'thread/resume')?.params.model, 'other-model');
+  assert.equal(fake.received.find(message => message.method === 'thread/resume')?.params.developerInstructions, 'Updated Jarvis instructions');
   agent.dispose();
 });
 

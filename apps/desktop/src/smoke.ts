@@ -210,6 +210,7 @@ export async function runSmokeTest(win: BrowserWindow, current: () => ChatWorksp
     log('PASS saved chat history browses and reopens');
 
     // The conversation menu opens under the title, inside the chat, and lists this folder's sessions.
+    await panel.handle({ type: 'newConversation' });
     await panel.handle({ type: 'pickConversation' });
     await wait(() => page<boolean>(`!document.querySelector('#conversationMenu').hidden && document.querySelectorAll('#conversationItems .conversationItem').length > 0`), 20_000, 'conversation menu lists conversations');
     log(`PASS conversation menu lists ${await page<number>(`document.querySelectorAll('#conversationItems .conversationItem').length`)} conversation(s)`);

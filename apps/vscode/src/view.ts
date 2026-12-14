@@ -125,7 +125,12 @@ ${theme ? `<link rel="stylesheet" href="${theme}">` : ''}<link rel="stylesheet" 
     <div class="conversationWrap">
       <button id="conversation" class="conversation" title="Switch conversation" aria-haspopup="dialog" aria-expanded="false" aria-controls="conversationMenu"><span id="conversationTitle">New conversation</span>${icon('chevron')}</button>
       <div id="conversationMenu" class="conversationMenu" role="dialog" aria-label="Conversations" hidden>
-        <div class="conversationMenuHead"><span id="conversationMenuTitle">Conversations</span><kbd class="conversationHint">Esc</kbd></div>
+        <div class="conversationMenuHead"><span id="conversationMenuTitle">Conversations</span><div class="conversationHeadActions"><button id="conversationRename" class="conversationRenameButton" type="button" title="Rename this session">${icon('pencil')}<span>Rename</span></button><kbd class="conversationHint">Esc</kbd></div></div>
+        <form id="conversationRenameForm" class="conversationRenameForm" hidden>
+          <input id="conversationRenameInput" type="text" maxlength="80" placeholder="Session name" aria-label="Session name" autocomplete="off" dir="auto">
+          <button id="conversationRenameSave" class="primary" type="submit">Save</button>
+          <button id="conversationRenameCancel" class="secondary" type="button">Cancel</button>
+        </form>
         <input id="conversationFilter" class="conversationFilter" type="search" placeholder="Search conversations" aria-label="Search conversations" aria-controls="conversationItems" autocomplete="off" dir="auto">
         <button id="conversationNew" class="conversationItem conversationNewItem" type="button">${icon('plus')}<span class="conversationItemTitle">New conversation</span><span class="conversationItemMeta">fresh start</span></button>
         <div id="conversationItems" class="conversationItems" role="listbox" aria-label="Conversations in this folder"></div>
@@ -190,8 +195,10 @@ ${theme ? `<link rel="stylesheet" href="${theme}">` : ''}<link rel="stylesheet" 
     <button id="reviewChanges" class="checkpointShortcut" hidden>${icon('diff')}<span>Review changes from last task</span>${icon('arrow')}</button>
     <div id="status" class="status" hidden><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span id="statusText"></span>
       <button id="stop" class="stopRun" title="Stop current request and pause queue (Esc)" aria-label="Stop current request" hidden>${icon('stop')}<span>Stop</span></button></div>
+    <div id="quotaBanner" class="quotaBanner" role="region" aria-label="Quota limit reached" hidden></div>
     <section id="queue" class="queue" aria-label="Queued requests" hidden>
       <div class="queueHead"><strong id="queueTitle"></strong><button id="resumeQueue" class="secondary" hidden>Resume queue</button></div>
+      <div id="queueSwitch" class="queueSwitch" hidden></div>
       <ol id="queueItems"></ol>
     </section>
     <div id="attachments" class="chips"></div>

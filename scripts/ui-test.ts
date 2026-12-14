@@ -1375,7 +1375,12 @@ async function unifiedAgentChecks(page: Page, app: string, theme: string) {
   await page.screenshot({ path: `.tmp/ui/${app}-${theme}-conversation-menu.png` });
   await page.press('#conversationFilter', 'Enter');
   assert.deepEqual((await posted(page)).at(-1), { type: 'openConversation', id: 'A2' });
-  await page.click('#conversation'); await page.press('#conversationFilter', 'Escape');
+  await page.click('#conversation');
+  await page.click('#conversationRename');
+  await page.fill('#conversationRenameInput', 'Unified Layer Polish');
+  await page.click('#conversationRenameSave');
+  assert.deepEqual((await posted(page)).at(-1), { type: 'renameConversation', title: 'Unified Layer Polish' });
+  await page.press('#conversationFilter', 'Escape');
   assert.equal(await page.locator('#conversation').getAttribute('aria-expanded'), 'false');
   await page.click('#runModelButton');
   assert.deepEqual(await page.locator('#optionEffort option').allTextContents(), ['Default (High)', 'Low', 'High']);
@@ -1386,6 +1391,10 @@ async function unifiedAgentChecks(page: Page, app: string, theme: string) {
   await page.screenshot({ path: `.tmp/ui/${app}-${theme}-antigravity-gpt.png` });
   await page.click('#saveModelOptions');
   assert.deepEqual((await posted(page)).at(-1), { type: 'executionOptions', agent: 'codex', model: 'codex-test', provider: '', effort: 'medium', activate: true });
+  await page.click('#runModelButton');
+  await page.click('.customModelToggle'); await page.fill('#optionCustomModel', 'codex:configured');
+  await page.click('#saveModelOptions');
+  assert.deepEqual((await posted(page)).at(-1), { type: 'executionOptions', agent: 'antigravity', model: 'codex:configured', provider: '', effort: '' }, 'custom model IDs never trigger backend routing');
   await page.click('#usageBoardButton');
   await send(page, { type: 'usageBoard', board: { at: Date.now(), loading: false, agents: [
     { agent: 'claude', ready: true, multiple: true, accounts: [{ id: 'main', label: 'Personal', main: true, active: true, signedIn: true, windows: [{ label: '5 hours', usedPercent: 80 }] }, { id: 'work', label: 'Second account', main: false, active: false, signedIn: true, windows: [{ label: '5 hours', usedPercent: 25 }] }] },
@@ -1394,8 +1403,36 @@ async function unifiedAgentChecks(page: Page, app: string, theme: string) {
   assert.equal(await page.locator('.usageCard').count(), 3);
   assert.match(await page.locator('.usageCard[data-provider="claude"]').innerText(), /Second account/);
   assert.match(await page.locator('.usageCard[data-provider="claude"]').innerText(), /Most headroom/);
+  assert.equal(await page.locator('.usageSpotlight').isVisible(), true);
   await page.screenshot({ path: `.tmp/ui/${app}-${theme}-usage-board.png` });
-  await page.keyboard.press('Escape');
+  await page.click('.usageSpotlightAction');
+  assert.deepEqual((await posted(page)).at(-1), { type: 'switchTarget', agent: 'claude', account: 'work' });
+
+  // Quota-limited paused queue: other agent tabs stay enabled and quick-switch targets route immediately.
+  const accountsState = {
+    claude: { multiple: true, items: [
+      { id: 'main', label: 'Personal', main: true, active: true, signedIn: true, outUntil: Date.now() + 3_600_000 },
+      { id: 'work', label: 'Second account', main: false, active: false, signedIn: true },
+    ] },
+    codex: { multiple: true, items: [{ id: 'main', label: 'Main login', main: true, active: true, signedIn: true }] },
+    antigravity: { multiple: false, items: [{ id: 'main', label: 'Main login', main: true, active: true, signedIn: true }] },
+  };
+  await send(page, { type: 'view', state: state({ composer: unified, agents: usageAgents, accounts: accountsState }, {
+    agent: 'claude', busy: false, queuePaused: true, queueLimit: true,
+    queue: [{ id: 'q1', text: 'Finish the release checklist', attachments: [], mode: 'ask' }],
+  }) });
+  assert.equal(await page.isDisabled('[data-agent="codex"]'), false, 'agent tabs remain clickable to move paused queued work');
+  assert.equal(await page.locator('#queueSwitch').isVisible(), true);
+  await page.screenshot({ path: `.tmp/ui/${app}-${theme}-queue-switch.png` });
+  await page.click('#queueSwitch .queueTarget[data-provider="claude"][data-account="work"]');
+  assert.deepEqual((await posted(page)).at(-1), { type: 'switchTarget', agent: 'claude', account: 'work', resume: true });
+
+  // Proactive quota banner when idle and active account is out of quota.
+  await send(page, { type: 'view', state: state({ composer: unified, agents: usageAgents, accounts: accountsState }, { agent: 'claude', busy: false, queue: [] }) });
+  assert.equal(await page.locator('#quotaBanner').isVisible(), true);
+  await page.click('#quotaBanner .queueTarget[data-provider="codex"]');
+  assert.deepEqual((await posted(page)).at(-1), { type: 'switchTarget', agent: 'codex' });
+
   await page.setViewportSize({ width: 380, height: 760 });
   await send(page, { type: 'view', state: state() });
 }

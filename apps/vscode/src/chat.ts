@@ -1,5 +1,6 @@
 import { handoffBrief, tokenCount, type Brief } from './handoff-brief.js';
 import { expandSharedSkill } from './shared-layer.js';
+import { cleanSessionTitle, smartSessionTitle } from './session-names.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { HistorySnapshot } from './history.js';
 import { inactiveEntries } from './history.js';
@@ -35,6 +36,8 @@ export interface ChatState {
   queueSending?: string;
   /** Epoch ms when a paused queue resumes by itself after a usage limit resets. */
   queueResumesAt?: number;
+  /** True while the queue is paused because the active provider hit a usage limit. */
+  queueLimit?: boolean;
   /** The reply is complete, but the agent continues by itself when this background work finishes. */
   background?: string[];
   earlierMessages?: number;
@@ -128,6 +131,8 @@ const clock = (at: number) => new Date(at).toDateString() === new Date().toDateS
  */
 interface Queued {
   id: string; text: string; attachments: Attachment[]; voice: boolean; mode: Mode; options: RunOptions; continuation?: boolean; forced?: boolean; request?: string; via?: string; modeCeiling?: Mode; unattended?: boolean; allow?: UnattendedAllow;
+  /** The transcript user entry from a failed/rate-limited attempt so switching providers does not duplicate it in the brief. */
+  userEntryId?: string;
   /** Set while the user edits the item: what Cancel restores. The queue waits for this item until the edit ends. */
   editing?: { text: string; attachments: Attachment[] };
   interrupted?: boolean;
@@ -138,7 +143,7 @@ function withAttachment(list: Attachment[], attachment: Attachment): Attachment[
   if (list.length >= 10 && !list.some(replaces)) throw new ActionFailure('Attach up to 10 files at a time.');
   return [...list.filter(item => !replaces(item)), attachment];
 }
-const title = (text: string) => text.replace(/\s+/g, ' ').trim().slice(0, 80) || 'New conversation';
+const title = (text: string, attachments?: string[]) => smartSessionTitle(text, attachments);
 /** Native provider commands must retain their exact command text. */
 const nativeCommand = (text: string) => /^[/!$]/.test(text.trimStart());
 const reviewKey = (item: Queued) => createHash('sha256').update(JSON.stringify(item)).digest('hex');
@@ -161,12 +166,16 @@ export class Chat {
   private historySource: 'jarvis' | AgentId = 'jarvis';
   private attachments: Attachment[] = [];
   private conversation: ConversationRef | undefined;
+  /** Jarvis-managed name for this chat (smart auto-name or user rename). Survives agent switches and restarts. */
+  private customTitle: { text: string; manual: boolean } | undefined;
   private busy = false;
   private queue: Queued[] = [];
   private journalActive: Queued | undefined;
   private recoveryBlocked: string | undefined;
   /** Set while a queue paused by a usage limit waits for the limit to reset. */
   private limitWait: { at: number; timer: ReturnType<typeof setTimeout> } | undefined;
+  private limitPaused = false;
+  private turnSettled: Promise<void> | undefined;
   private draining = false;
   private disposed = false;
   private steering: { id: string; settled: Promise<void> } | undefined;
@@ -198,7 +207,8 @@ export class Chat {
     private readonly beforeTurn?: (text: string) => Promise<{ finish(): Promise<void>; notice?: string } | undefined>,
     private readonly journal?: WorkJournal, private readonly remoteCeiling?: () => 'ask' | 'auto',
     private readonly failover?: ChatFailover,
-    private readonly turnContext?: () => Promise<TurnContext | undefined>) {}
+    private readonly turnContext?: () => Promise<TurnContext | undefined>,
+    private readonly retargetSkills?: (skills: NonNullable<RunOptions['skills']>, agent: AgentId) => NonNullable<RunOptions['skills']>) {}
 
   private async context(signal: AbortSignal): Promise<string | undefined> {
     const context = await untilAborted(Promise.resolve(this.turnContext?.()), signal);
@@ -208,15 +218,46 @@ export class Chat {
   }
 
   get state(): ChatState {
+    const conversation = this.conversation
+      ? { ...this.conversation, title: this.customTitle?.text ?? this.conversation.title }
+      : this.handoff ? { id: '', title: this.customTitle?.text ?? this.handoff.title }
+      : this.customTitle ? { id: '', title: this.customTitle.text } : undefined;
     return { earlierMessages: this.earlier.length, agent: this.agent, mode: this.mode, busy: this.busy, ...(this.recoveryBlocked ? { recoveryError: this.recoveryBlocked } : {}), ...(this.status ? { status: this.status } : {}), ...(this.enhancing ? { enhancing: true } : {}),
-      ...(this.conversation ? { conversation: this.conversation } : this.handoff ? { conversation: { id: '', title: this.handoff.title } } : {}), ...(this.usage[this.agent] ? { usage: this.usage[this.agent] } : {}),
+      ...(conversation ? { conversation } : {}), ...(this.usage[this.agent] ? { usage: this.usage[this.agent] } : {}),
       queue: this.queue.map(item => { const { id, text, attachments, mode, editing, interrupted } = item; return { id, text, attachments: attachments.map(item => item.label), mode, ...(interrupted ? { interrupted, reviewKey: reviewKey(item) } : {}),
         // Previews only for the item being edited: state is published often, and images are large.
         ...(editing ? { editing: true, files: attachments.map(file => ({ id: file.id, label: file.label, ...(file.image ? { preview: imageUrl(file.image) } : { detail: clip(file.content, 4000) }) })) } : {}) }; }),
       queuePaused: this.queuePaused,
+      ...(this.limitPaused ? { queueLimit: true } : {}),
       ...(this.steering ? { queueSending: this.steering.id } : {}), ...(this.limitWait ? { queueResumesAt: this.limitWait.at } : {}),
       ...(this.background.length ? { background: this.background } : {}),
       attachments: this.attachments.map(({ id, label, image }) => ({ id, label, ...(image ? { preview: imageUrl(image) } : {}) })) };
+  }
+  /** All native session IDs linked to this chat, plus its archive ID and current Jarvis title. */
+  get sessionIdentity(): { archiveId: string; title?: string; manual: boolean; sessions: { agent: AgentId; id: string }[] } {
+    const sessions: { agent: AgentId; id: string }[] = [];
+    if (this.conversation?.id) sessions.push({ agent: this.agent, id: this.conversation.id });
+    for (const [id, item] of Object.entries(this.sessions)) {
+      if (item?.conversation.id && !sessions.some(existing => existing.agent === id && existing.id === item.conversation.id)) {
+        sessions.push({ agent: id as AgentId, id: item.conversation.id });
+      }
+    }
+    const name = this.customTitle?.text ?? this.conversation?.title ?? this.handoff?.title;
+    return { archiveId: this.archiveId, ...(name ? { title: name } : {}), manual: !!this.customTitle?.manual, sessions };
+  }
+  /** Renames this chat in Jarvis without interrupting active or queued work. */
+  rename(raw: string): { archiveId: string; title: string; sessions: { agent: AgentId; id: string }[] } {
+    const next = cleanSessionTitle(raw);
+    this.customTitle = { text: next, manual: true };
+    if (this.conversation) {
+      this.conversation = { ...this.conversation, title: next };
+      this.memory.remember(this.agent, this.conversation);
+    }
+    if (this.handoff) this.handoff = { ...this.handoff, title: next };
+    for (const item of Object.values(this.sessions)) if (item) item.conversation = { ...item.conversation, title: next };
+    if (this.queue.length || this.journalActive) try { this.saveWork(); } catch { /* Keep the rename even if journal is blocked. */ }
+    this.changed();
+    return { archiveId: this.archiveId, title: next, sessions: this.sessionIdentity.sessions };
   }
   get transcript(): Entry[] { return this.entries; }
   /** Restore intent, never live processes or approvals. Even quota retries wait for a fresh operator decision. */
@@ -273,19 +314,22 @@ export class Chat {
     void this.drain().catch(error => this.recoveryProblem(error instanceof Error ? error.message : String(error)));
   }
   get snapshot(): HistorySnapshot {
-    return { format: 'jarvis-chat', version: 1, id: this.archiveId, title: this.conversation?.title ?? this.handoff?.title ?? title((this.earlier.find(item => item.kind === 'user') ?? this.entries.find(item => item.kind === 'user'))?.text ?? ''),
+    const firstUser = this.earlier.find(item => item.kind === 'user') ?? this.entries.find(item => item.kind === 'user');
+    return { format: 'jarvis-chat', version: 1, id: this.archiveId, title: this.customTitle?.text ?? this.conversation?.title ?? this.handoff?.title ?? title(firstUser?.text ?? '', firstUser?.attachments),
       workspace: this.cwd, agent: this.agent, source: this.historySource, updatedAt: Date.now(), entries: [...this.earlier, ...this.entries],
       ...(this.conversation ? { conversation: this.conversation } : {}) };
   }
   restore(saved: HistorySnapshot) {
     this.idle();
     this.clearPromptCache();
+    this.limitPaused = false;
     this.archiveId = saved.id; this.historySource = saved.source; this.agent = saved.agent;
     const all = inactiveEntries(saved.entries as Entry[]).map(entry => entry.kind === 'thinking' && !entry.text ? { ...entry, text: NO_REASONING } : entry);
     this.visibleLimit = MAX_ENTRIES; this.earlier = all.slice(0, -MAX_ENTRIES); this.entries = all.slice(-MAX_ENTRIES);
     this.next = all.reduce((latest, item) => Math.max(latest, /^e\d+$/.test(item.id) ? Number(item.id.slice(1)) : 0), this.next);
     this.conversation = saved.workspace === this.cwd ? saved.conversation : undefined;
-    const said = saidOf(this.entries); this.sessions = {};
+    this.customTitle = saved.title && saved.title !== 'New conversation' ? { text: saved.title, manual: false } : undefined;
+    const said = saidOf([...this.earlier, ...this.entries]); this.sessions = {};
     this.handoff = !this.conversation && said.length ? { text: handoffFor(this.agents[saved.agent].label, said, this.entries).text, title: saved.title } : undefined;
     this.memory.remember(this.agent, this.conversation);
     this.publish({ type: 'entries', entries: this.entries }); this.changed();
@@ -299,37 +343,118 @@ export class Chat {
   /** Reopens the conversation last used with the current agent in this workspace. */
   open(): Promise<void> { return this.select(this.memory.conversation(this.agent)); }
 
+  private saidForHandoff(): Said[] {
+    const pendingEntries = new Set(this.queue.map(item => item.userEntryId).filter((id): id is string => !!id));
+    if (this.turnUser) pendingEntries.add(this.turnUser);
+    return saidOf([...this.earlier, ...this.entries]).filter(entry => !pendingEntries.has(entry.id));
+  }
+  private retargetQueued(items: Iterable<Queued>, target: AgentId) {
+    for (const pending of items) {
+      const existing = pending.options.skills ?? [];
+      const carried = existing.length && this.retargetSkills
+        ? this.retargetSkills(existing, target)
+        : pending.options.instructions ? existing.filter(skill => skill.path).map(skill => ({ ...skill, shared: true })) : [];
+      pending.options = structuredClone({ ...this.execution?.(), ...(carried.length ? { skills: carried } : {}) });
+    }
+  }
+
   /**
    * With a conversation on screen, the other agent continues it: the transcript stays, and the next request carries
    * what was said so far. With nothing on screen, the agent's own last conversation reopens.
+   * Queued requests (for example paused after a usage limit or Stop) travel to the new agent and can resume at once.
    */
-  async setAgent(agent: AgentId): Promise<void> {
-    if (agent === this.agent) return;
-    this.idle();
+  async setAgent(agent: AgentId, options: { resume?: boolean | undefined; stopFirst?: boolean | undefined } = {}): Promise<void> {
+    if (agent === this.agent) {
+      if (options.resume && this.queue.length && !this.busy) await this.resumeQueue();
+      return;
+    }
+    if (this.busy) {
+      if (!options.stopFirst) throw new ActionFailure('Stop the current request first.');
+      this.stop();
+      await this.turnSettled;
+      if (this.disposed || this.busy) return;
+    }
+    this.cancelLimitWait();
+    this.limitPaused = false;
     const leaving = this.agent;
     const from = this.agents[leaving].label;
-    const said = saidOf([...this.earlier, ...this.entries]);
+    const said = this.saidForHandoff();
     if (this.conversation?.id) this.sessions[leaving] = { conversation: this.conversation, seen: said.at(-1)?.id };
     this.agent = agent;
-    if (!said.length) { this.sessions = {}; await this.select(this.memory.conversation(agent)); return; }
+    if (!said.length && !this.queue.length) { this.sessions = {}; await this.select(this.memory.conversation(agent)); return; }
     this.clearPromptCache();
-    const name = this.conversation?.title ?? this.handoff?.title ?? title(said[0]!.text);
-    const back = this.sessions[agent];
-    const since = back ? said.slice(said.findIndex(entry => entry.id === back.seen) + 1) : [];
-    if (back && (!back.seen || said.some(entry => entry.id === back.seen))) {
-      // Its own session already holds everything up to its last reply: send only the rest.
-      this.conversation = back.conversation; this.memory.remember(agent, back.conversation);
-      const others = [...new Set([from, ...Object.keys(this.sessions).filter(id => id !== agent && id !== leaving).map(id => this.agents[id as AgentId].label)])].join(' and ');
-      const brief = since.length ? handoffFor(others, since, this.entries, { returning: true }) : undefined;
-      this.handoff = brief ? { text: brief.text, title: name } : undefined;
-      this.add({ kind: 'divider', id: this.id(), text: `${this.agents[agent].label} resumes its session${brief ? ` · catching up on ${since.length} ${since.length === 1 ? 'message' : 'messages'} (≈${tokenCount(brief.tokens)} tokens)` : ''}` });
+    const name = this.customTitle?.text ?? this.conversation?.title ?? this.handoff?.title
+      ?? (said[0] ? title(said[0].text, said[0].kind === 'user' ? said[0].attachments : undefined)
+        : this.queue[0] ? title(this.queue[0].text, this.queue[0].attachments.map(a => a.label)) : 'New conversation');
+    if (this.queue.length) this.retargetQueued(this.queue, agent);
+    const moved = this.queue.length ? ` · ${this.queue.length} queued ${this.queue.length === 1 ? 'request' : 'requests'} moved` : '';
+    if (!said.length) {
+      this.conversation = undefined; this.handoff = undefined; this.sessions = {};
+      this.add({ kind: 'divider', id: this.id(), text: `${this.agents[agent].label} takes over${moved}` });
     } else {
-      const brief = handoffFor(from, said, [...this.earlier, ...this.entries]);
-      this.handoff = { text: brief.text, title: name };
-      this.conversation = undefined;
-      this.add({ kind: 'divider', id: this.id(), text: `${this.agents[agent].label} continues from here${briefNote(brief)}` });
+      const back = this.sessions[agent];
+      const since = back ? said.slice(said.findIndex(entry => entry.id === back.seen) + 1) : [];
+      if (back && (!back.seen || said.some(entry => entry.id === back.seen))) {
+        // Its own session already holds everything up to its last reply: send only the rest.
+        this.conversation = { ...back.conversation, title: name }; this.memory.remember(agent, this.conversation);
+        const others = [...new Set([from, ...Object.keys(this.sessions).filter(id => id !== agent && id !== leaving).map(id => this.agents[id as AgentId].label)])].join(' and ');
+        const brief = since.length ? handoffFor(others, since, this.entries, { returning: true }) : undefined;
+        this.handoff = brief ? { text: brief.text, title: name } : undefined;
+        this.add({ kind: 'divider', id: this.id(), text: `${this.agents[agent].label} resumes its session${moved}${brief ? ` · catching up on ${since.length} ${since.length === 1 ? 'message' : 'messages'} (≈${tokenCount(brief.tokens)} tokens)` : ''}` });
+      } else {
+        const brief = handoffFor(from, said, [...this.earlier, ...this.entries]);
+        this.handoff = { text: brief.text, title: name };
+        this.conversation = undefined;
+        this.add({ kind: 'divider', id: this.id(), text: `${this.agents[agent].label} continues from here${moved}${briefNote(brief)}` });
+      }
     }
+    if (this.queue.length) this.saveWork();
     this.changed();
+    if (options.resume && this.queue.length && !this.queue.some(item => item.interrupted || item.editing)) {
+      this.queuePaused = false; this.changed();
+      await this.drain();
+    }
+  }
+
+  /**
+   * Switches the active account for the current agent. Accounts that do not share sessions (such as Codex)
+   * get a compact handoff brief instead of attempting to resume another account's session ID.
+   */
+  async switchAccount(agent: AgentId, label: string, sameSession: boolean, options: { resume?: boolean | undefined; stopFirst?: boolean | undefined } = {}): Promise<void> {
+    if (agent !== this.agent) return;
+    if (this.busy) {
+      if (!options.stopFirst) return;
+      this.stop();
+      await this.turnSettled;
+      if (this.disposed || this.busy) return;
+    }
+    this.cancelLimitWait();
+    this.limitPaused = false;
+    delete this.usage[agent];
+    const said = this.saidForHandoff();
+    const moved = this.queue.length ? ` · ${this.queue.length} queued ${this.queue.length === 1 ? 'request' : 'requests'} moved` : '';
+    const name = this.customTitle?.text ?? this.conversation?.title ?? this.handoff?.title ?? (said[0] ? title(said[0].text) : 'New conversation');
+    if (!sameSession) {
+      this.clearPromptCache();
+      delete this.sessions[agent];
+      this.conversation = undefined;
+      if (said.length) {
+        const brief = handoffFor(this.agents[agent].label, said, [...this.earlier, ...this.entries]);
+        this.handoff = { text: brief.text, title: name };
+        this.add({ kind: 'divider', id: this.id(), text: `${label} continues from here${moved}${briefNote(brief)}` });
+      } else if (this.queue.length) {
+        this.handoff = undefined;
+        this.add({ kind: 'divider', id: this.id(), text: `${label} takes over${moved}` });
+      }
+    } else if (said.length || this.queue.length) {
+      this.add({ kind: 'divider', id: this.id(), text: `${label} continues from here${moved}` });
+    }
+    if (this.queue.length) this.saveWork();
+    this.changed();
+    if (options.resume && this.queue.length && !this.queue.some(item => item.interrupted || item.editing)) {
+      this.queuePaused = false; this.changed();
+      await this.drain();
+    }
   }
   setMode(mode: Mode) {
     this.mode = mode;
@@ -348,9 +473,11 @@ export class Chat {
   async select(conversation: ConversationRef | undefined): Promise<void> {
     this.idle();
     this.clearPromptCache();
+    this.limitPaused = false;
     this.handoff = undefined; this.sessions = {};
     this.archiveId = randomUUID(); this.historySource = 'jarvis';
     this.conversation = conversation;
+    this.customTitle = conversation?.title ? { text: conversation.title, manual: false } : undefined;
     this.memory.remember(this.agent, conversation);
     this.entries = []; this.earlier = []; this.visibleLimit = MAX_ENTRIES;
     this.publish({ type: 'entries', entries: this.entries });
@@ -454,7 +581,7 @@ export class Chat {
     if (this.steering?.id === id) return;
     this.queue = this.queue.filter(item => item.id !== id);
     this.saveWork();
-    if (!this.queue.length) this.cancelLimitWait();
+    if (!this.queue.length) { this.cancelLimitWait(); this.limitPaused = false; }
     this.changed();
   }
   /** Opens a queued request for editing. Until it is saved or cancelled the queue does not pass it, so order is kept. */
@@ -556,7 +683,7 @@ export class Chat {
   }
   async resumeQueue() {
     if (this.queue.some(item => item.interrupted)) throw new ActionFailure('Review interrupted requests and allow a retry or remove them before resuming.');
-    this.cancelLimitWait(); this.saveWork(); this.queuePaused = false; this.changed(); await this.drain();
+    this.cancelLimitWait(); this.limitPaused = false; this.saveWork(); this.queuePaused = false; this.changed(); await this.drain();
   }
   private async drain(): Promise<void> {
     if (this.draining || this.queuePaused) return;
@@ -589,7 +716,16 @@ export class Chat {
     // A login already known to be out would only refuse: move before sending, not after a wasted request.
     this.route(item);
     const { text, attachments, voice, mode, options, continuation = false, via } = item;
+    delete item.userEntryId;
     this.cancelLimitWait();
+    this.limitPaused = false;
+    let finishTurn!: () => void;
+    const settled = new Promise<void>(resolve => { finishTurn = resolve; });
+    this.turnSettled = settled;
+    if (!this.customTitle && !this.conversation?.title && !this.handoff?.title) {
+      const auto = title(text, attachments.map(file => file.label));
+      if (auto !== 'New conversation') this.customTitle = { text: auto, manual: false };
+    }
     const user: Extract<Entry, { kind: 'user' }> = { kind: 'user', id: this.id(), text: text.trim(), attachments: attachments.map(item => item.label), ...(via ? { via } : {}), ...(voice ? { voice: true } : {}) };
     const recent = this.recent();
     this.add(user);
@@ -657,13 +793,14 @@ export class Chat {
         if (sent !== undefined) item.request = sent;
         // Work the agent already did stays in the session; the retry picks it up rather than starting over.
         if (progressed) item.continuation = true;
+        else item.userEntryId = user.id;
         // Publish the failure while this turn is still busy, so observers and notifications see its real outcome.
         this.queue.unshift(item);
         if (!this.continueElsewhere(error, item)) this.waitForLimit(error);
       } else if (error instanceof SignInRequired && !progressed && this.signInElsewhere(error, item, sent)) {
         // Another signed-in account of this provider takes the request; the signed-out one waits for a sign-in in Accounts.
       } else {
-        if (!executionWork && !this.queue.includes(item) && !item.forced) this.queue.unshift(item);
+        if (!executionWork && !this.queue.includes(item) && !item.forced) { item.userEntryId = user.id; this.queue.unshift(item); }
         this.notice(error instanceof ActionFailure ? error.message : `Something went wrong: ${error instanceof Error ? error.message : String(error)}`, 'error');
       }
     } finally {
@@ -683,6 +820,8 @@ export class Chat {
       if (this.abort === abort) { this.abort = undefined; this.busy = false; this.runCeiling = undefined; this.runAllow = undefined; this.allowRunPermissions = false; this.status = undefined; this.enhancing = false; this.turnUser = undefined; this.background = []; }
       this.expireAsks();
       this.changed();
+      if (this.turnSettled === settled) this.turnSettled = undefined;
+      finishTurn();
     }
     return outcome;
   }
@@ -729,15 +868,15 @@ export class Chat {
     delete this.usage[from];
     if (choice.agent !== from || !choice.sameSession) {
       // A request being retried is sent again on its own, so the summary covers what came before it.
-      const said = saidOf([...this.earlier, ...this.entries]).filter(entry => entry.id !== this.turnUser);
+      const said = this.saidForHandoff();
       this.clearPromptCache();
-      this.handoff = said.length ? { text: handoffFor(fromLabel, said, this.entries).text, title: this.conversation?.title ?? title(said[0]!.text) } : undefined;
+      this.handoff = said.length ? { text: handoffFor(fromLabel, said, this.entries).text, title: this.customTitle?.text ?? this.conversation?.title ?? title(said[0]!.text) } : undefined;
       this.conversation = undefined; this.sessions = {};
     }
     if (choice.agent !== from) {
       this.agent = choice.agent;
-      // Model, effort and skills were chosen for the previous provider.
-      item.options = structuredClone({ ...this.execution?.() });
+      // Every queued model and instruction set belonged to the previous provider. File-backed skills can travel.
+      this.retargetQueued(new Set([item, ...this.queue]), choice.agent);
     }
     this.add({ kind: 'divider', id: this.id(), text: `${choice.label} continues from here` });
     this.notice(notice, 'info');
@@ -746,6 +885,7 @@ export class Chat {
   /** Pauses the queue until the limit resets. With a known reset time the queue resumes by itself shortly after it. */
   private waitForLimit(error: UsageLimitReached) {
     this.cancelLimitWait();
+    this.limitPaused = true;
     const at = error.resetsAt ?? limitResetsAt(this.usage[this.agent]);
     const others = this.queue.length - 1;
     const kept = others ? `This request and ${others} queued ${others === 1 ? 'request are' : 'requests are'} kept` : 'This request is kept in the queue';
@@ -831,11 +971,9 @@ export class Chat {
         break;
       }
       case 'session':
-        // The agent has the request, and with it any handoff.
-        if (this.conversation?.id === event.id && this.handoff) { this.handoff = undefined; this.changed(); }
         if (this.conversation?.id !== event.id) {
-          this.conversation = { id: event.id, title: this.conversation?.title ?? this.handoff?.title ?? title(first) };
-          this.handoff = undefined;
+          this.conversation = { id: event.id, title: this.customTitle?.text ?? this.conversation?.title ?? this.handoff?.title ?? title(first) };
+          // Session creation is not delivery: retain the brief until the run succeeds.
           this.memory.remember(this.agent, this.conversation);
           try { this.saveWork(); } catch (error) { this.stop(); throw error; }
           this.changed();

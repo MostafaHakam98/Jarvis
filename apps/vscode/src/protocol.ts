@@ -48,7 +48,7 @@ export type HostMessage =
   | { type: 'focus' }
   | { type: 'history'; items: { id: string; title: string; agent: AgentId; updatedAt: number; source: string; messages: number }[] }
   /** The conversation menu under the title: the active agent's sessions in this folder. loading: the list is still coming. */
-  | { type: 'conversations'; agent: AgentId; loading: boolean; items: { id: string; title: string; updatedAt: number; current?: boolean }[]; problem?: string }
+  | { type: 'conversations'; agent: AgentId; loading: boolean; items: { id: string; title: string; rawTitle?: string; manual?: boolean; updatedAt: number; current?: boolean }[]; problem?: string }
   | { type: 'usageBoard'; board: import('./usage-board.js').UsageBoard }
   | DesktopHostMessage;
 
@@ -251,7 +251,9 @@ export const ClientMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('account'), agent: z.enum(['claude', 'codex', 'antigravity']), action: z.enum(['login', 'logout', 'cancel', 'use', 'add', 'remove']),
     account: z.string().regex(/^(?:main|[a-f0-9]{8})$/).optional(), label: z.string().max(40).optional(),
     /** add: false when work is running, so the new account waits for its Sign in instead of starting one now. */
-    signIn: z.boolean().optional() }),
+    signIn: z.boolean().optional(),
+    /** use: resume a paused queue after switching to this login. */
+    resume: z.boolean().optional() }),
   z.object({ type: z.literal('failover'), accounts: z.boolean(), providers: z.boolean() }),
   z.object({ type: z.literal('ready') }),
   z.object({ type: z.literal('send'), text: z.string().max(100_000), voice: z.boolean().optional(), skill: z.string().max(4000).optional() }),
@@ -267,7 +269,11 @@ export const ClientMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('resumeQueue') }),
   z.object({ type: z.literal('allowRetry'), id: z.string().max(40), confirmed: z.literal(true), reviewKey: z.string().regex(/^[a-f0-9]{64}$/) }),
   z.object({ type: z.literal('answer'), id: z.string().max(40), answer: AnswerSchema }),
-  z.object({ type: z.literal('agent'), agent: z.enum(['claude', 'codex', 'antigravity']) }),
+  z.object({ type: z.literal('agent'), agent: z.enum(['claude', 'codex', 'antigravity']), resume: z.boolean().optional(), stopFirst: z.boolean().optional() }),
+  /** Switch this chat to a specific agent and optional account, carrying queued work over and optionally resuming. */
+  z.object({ type: z.literal('switchTarget'), agent: z.enum(['claude', 'codex', 'antigravity']), account: z.string().regex(/^(?:main|[a-f0-9]{8})$/).optional(), resume: z.boolean().optional(), stopFirst: z.boolean().optional() }),
+  /** Rename the current session (or a listed conversation id) in Jarvis. */
+  z.object({ type: z.literal('renameConversation'), title: z.string().max(120), id: z.string().min(1).max(400).optional() }),
   z.object({ type: z.literal('mode'), mode: z.enum(['ask', 'auto', 'full', 'plan']) }),
   z.object({ type: z.literal('refine'), mode: z.enum(['off', 'auto', 'review']) }),
   z.object({ type: z.literal('refreshCatalog') }),

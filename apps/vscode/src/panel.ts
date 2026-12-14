@@ -2,6 +2,7 @@ import { homedir } from 'node:os';
 import { emptyCatalog, selectedSkills, checkOptions, canonicalModel } from './composer-options.js';
 import { handoffInstalled, mergeSkills, readSharedSkills, sharedInstructions, skillFolders } from './shared-layer.js';
 import { UsageBoardReader } from './usage-board.js';
+import { SessionNameStore, cleanSessionTitle } from './session-names.js';
 import type { AgentCatalog, RunOptions, Effort } from './agents/types.js';
 import { HistoryStore, importHistory } from './history.js';
 import { RecoveryStore } from './recovery.js';
@@ -52,6 +53,7 @@ export class JarvisPanel {
   private hostAudio = false;
   private readonly refiner: AgentRefiner;
   private readonly history: HistoryStore;
+  private readonly sessionNames: SessionNameStore;
   private catalogs: Record<AgentId, AgentCatalog> = { claude: emptyCatalog(), codex: emptyCatalog(), antigravity: emptyCatalog() };
   private catalogLoading = false;
   private catalogWork: Promise<void> | undefined;
@@ -97,6 +99,7 @@ export class JarvisPanel {
       },
     });
     this.history = new HistoryStore(platform.storage, this.cwd, text => this.post({ type: 'toast', text }));
+    this.sessionNames = new SessionNameStore(platform.storage, this.cwd);
     this.agents = agents ?? {
       claude: new ClaudeAgent(() => config.get('claudePath', '') || 'claude', () => config.get('claudeModel', ''), undefined, () => this.accounts.env('claude')),
       antigravity: new AntigravityAgent(() => config.get('antigravityPath', '') || 'agy', () => config.get('antigravityModel', '')),
@@ -125,7 +128,12 @@ export class JarvisPanel {
             await run.finish(); await platform.workspaceState.update('jarvis.lastCheckpoint', run.id);
             this.post({ type: 'checkpointReady', id: run.id });
           } };
-        }, journal, () => config.get<string>('remoteModeCeiling', 'ask') === 'auto' ? 'auto' : 'ask', this.failover(), platform.turnContext);
+        }, journal, () => config.get<string>('remoteModeCeiling', 'ask') === 'auto' ? 'auto' : 'ask', this.failover(), platform.turnContext,
+        (skills, target) => skills.flatMap(skill => {
+          const match = this.catalogs[target].skills.find(item => item.name === skill.name);
+          if (match) return [match];
+          return skill.path ? [{ ...skill, shared: true }] : [];
+        }));
     }
     this.voice = new Voice(platform.secrets, config, new LocalSpeech(platform.storage, resource('speech-worker.py'), () => config.get('localSpeechModel', 'small')), {
       changed: () => this.update(),
@@ -330,7 +338,9 @@ export class JarvisPanel {
       case 'resumeQueue': return chat.resumeQueue();
       case 'allowRetry': return chat.allowRetry(message.id, message.reviewKey);
       case 'answer': return chat.answer(message.id, message.answer);
-      case 'agent': await chat.setAgent(message.agent); return this.platform.workspaceState.update('saycraft.agent', message.agent);
+      case 'agent': await chat.setAgent(message.agent, { resume: message.resume, stopFirst: message.stopFirst }); return this.platform.workspaceState.update('saycraft.agent', message.agent);
+      case 'switchTarget': return this.switchTarget(message);
+      case 'renameConversation': return this.renameConversation(message.title, message.id);
       case 'mode': await this.platform.globalState.update('saycraft.mode', message.mode); return chat.setMode(message.mode);
       case 'pickConversation': return this.pick();
       case 'openConversation': {
@@ -368,7 +378,8 @@ export class JarvisPanel {
         const value = this.history.get(message.id);
         if (!value) throw new ActionFailure('This chat archive could not be read.');
         if (value.conversation && !this.canOpen(value.agent, value.conversation.id)) return;
-        chat.restore(value);
+        const stored = this.sessionNames.getArchive(value.id);
+        chat.restore(stored ? { ...value, title: stored.title } : value);
         await this.platform.workspaceState.update('saycraft.agent', value.agent); return;
       }
       case 'exportHistory': {
@@ -394,9 +405,13 @@ export class JarvisPanel {
       await agent.check();
       const conversations = await agent.list(this.cwd);
       if (generation !== this.listGeneration || chat.state.agent !== id) return;
-      this.listed = new Map(conversations.map(item => [item.id, item.title]));
+      const mapped = conversations.map(item => {
+        const display = this.sessionNames.displayFor(id, item.id, item.title);
+        return { id: item.id, title: display.title, ...(display.title !== item.title ? { rawTitle: item.title } : {}), ...(display.manual ? { manual: true } : {}), updatedAt: item.updatedAt, ...(item.id === current ? { current: true } : {}) };
+      });
+      this.listed = new Map(mapped.map(item => [item.id, item.title]));
       this.listedAgent = id;
-      this.post({ type: 'conversations', agent: id, loading: false, items: conversations.map(item => ({ id: item.id, title: item.title, updatedAt: item.updatedAt, ...(item.id === current ? { current: true } : {}) })) });
+      this.post({ type: 'conversations', agent: id, loading: false, items: mapped });
     } catch (error) {
       if (generation !== this.listGeneration || chat.state.agent !== id) return;
       this.post({ type: 'conversations', agent: id, loading: false, items: [], problem: error instanceof Error ? error.message : 'Could not list conversations.' });
@@ -412,8 +427,15 @@ export class JarvisPanel {
     // Choosing, adding and removing stored accounts touch no running login: a running turn keeps its account until it ends.
     try {
       if (message.action === 'use') {
-        this.accounts.use(id, message.account ?? MAIN_ACCOUNT);
-        report({ action: 'use', message: `${name} now uses "${this.accounts.active(id).label}" for new requests.` });
+        const nextAccount = message.account ?? MAIN_ACCOUNT;
+        const previousAccount = this.accounts.active(id).id;
+        this.accounts.use(id, nextAccount);
+        const active = this.accounts.active(id);
+        const label = this.accounts.list(id).length > 1 ? `${name} (${active.label})` : name;
+        report({ action: 'use', message: `${name} now uses "${active.label}" for new requests.` });
+        if (this.chat && this.chat.state.agent === id && (nextAccount !== previousAccount || message.resume)) {
+          await this.chat.switchAccount(id, label, this.accounts.sharesSessions(id), { resume: message.resume });
+        }
       } else if (message.action === 'remove') {
         const removed = this.accounts.list(id).find(account => account.id === message.account);
         if (!removed) return;
@@ -492,15 +514,71 @@ export class JarvisPanel {
       content: `Selected code from ${path} (lines ${lines}):\n\`\`\`${editor.languageId}\n${selection.text}\n\`\`\`` });
   }
 
+  private async switchTarget(message: Extract<ClientMessage, { type: 'switchTarget' }>) {
+    const chat = this.chat!;
+    if (chat.state.busy && !message.stopFirst) throw new ActionFailure('Stop the current request first.');
+    const id = message.agent;
+    const targetAccount = message.account;
+    const previousAccount = this.accounts.active(id).id;
+    let accountChanged = false;
+    if (targetAccount && targetAccount !== previousAccount) {
+      this.accounts.use(id, targetAccount);
+      accountChanged = true;
+    }
+    const active = this.accounts.active(id);
+    const label = this.accounts.list(id).length > 1 ? `${this.agents[id].label} (${active.label})` : this.agents[id].label;
+    if (id !== chat.state.agent) {
+      await chat.setAgent(id, { resume: message.resume, stopFirst: message.stopFirst });
+      await this.platform.workspaceState.update('saycraft.agent', id);
+    } else if (accountChanged) {
+      await chat.switchAccount(id, label, this.accounts.sharesSessions(id), { resume: message.resume, stopFirst: message.stopFirst });
+    } else if (message.resume && chat.state.queue?.length) {
+      await chat.resumeQueue();
+    }
+    this.update();
+  }
+
+  private async renameConversation(rawTitle: string, id?: string) {
+    const chat = this.chat!;
+    const next = cleanSessionTitle(rawTitle);
+    if (!id || id === chat.state.conversation?.id) {
+      const renamed = chat.rename(next);
+      const keys = [`archive:${renamed.archiveId}`, ...renamed.sessions.map(session => `${session.agent}:${session.id}`)];
+      this.sessionNames.remember(keys, renamed.title, true);
+      this.saveHistory();
+      this.history.flush();
+      if (this.listedAgent === chat.state.agent && id && this.listed.has(id)) this.listed.set(id, renamed.title);
+      this.post({ type: 'toast', text: `Session renamed to "${renamed.title}".` });
+      return;
+    }
+    if (this.listedAgent !== chat.state.agent || !this.listed.has(id)) {
+      throw new ActionFailure('Open the conversation menu again to rename that session.');
+    }
+    this.sessionNames.remember([`${chat.state.agent}:${id}`], next, true);
+    this.listed.set(id, next);
+    this.post({ type: 'toast', text: `Session renamed to "${next}".` });
+    await this.pick();
+  }
+
   private saveHistory() {
     if (!this.chat) return;
+    const identity = this.chat.sessionIdentity;
+    if (identity.title) {
+      const keys = [`archive:${identity.archiveId}`, ...identity.sessions.map(session => `${session.agent}:${session.id}`)];
+      this.sessionNames.remember(keys, identity.title, identity.manual);
+    }
     const value = this.chat.snapshot;
     const activeId = value.entries.length ? value.id : undefined;
     if (activeId !== this.lastArchive) { this.lastArchive = activeId; void this.platform.workspaceState.update('saycraft.archive', activeId); }
     if (!value.entries.length) return;
     this.history.save(value);
   }
-  private showHistory() { this.post({ type: 'history', items: this.history.list() }); }
+  private showHistory() {
+    this.post({ type: 'history', items: this.history.list().map(item => {
+      const stored = this.sessionNames.getArchive(item.id);
+      return stored ? { ...item, title: stored.title } : item;
+    }) });
+  }
   private async importNative(agentId: AgentId) {
     const chat = this.chat!;
     if (chat.state.busy || chat.state.queue?.length) throw new ActionFailure('Finish or remove queued requests before importing history.');

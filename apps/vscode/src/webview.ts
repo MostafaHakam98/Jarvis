@@ -797,18 +797,146 @@ function renderAgentQuota() {
 // ---- Usage across agents and accounts ----------------------------------------------------
 let usageBoard: UsageBoard | undefined;
 let usageBoardBody: HTMLElement | undefined;
+interface SwitchCandidate { agent: AgentId; account?: string; label: string; worst?: number }
+/** Tightest reported quota window percentage for an agent's active login (using view or cached usage board). */
+function activeWorstPercent(id: AgentId): number | undefined {
+  if (!view) return undefined;
+  const activeAccount = view.accounts?.[id]?.items.find(item => item.active);
+  const fromBoard = usageBoard?.agents.find(item => item.agent === id)?.accounts.find(item => item.id === activeAccount?.id || item.active);
+  const windows = [...(id === view.chat.agent ? view.chat.usage?.windows ?? [] : []), ...(view.agents[id].usage?.windows ?? []), ...(fromBoard?.windows ?? [])];
+  return windows.length ? Math.max(...windows.map(window => window.usedPercent)) : undefined;
+}
+/** Ready alternative accounts (on the current agent) and other ready providers that are not known to be out of quota. */
+function switchCandidates(): SwitchCandidate[] {
+  if (!view) return [];
+  const current = view.chat.agent;
+  const list: SwitchCandidate[] = [];
+  const own = view.accounts?.[current];
+  const boardOwn = usageBoard?.agents.find(item => item.agent === current);
+  if (own?.multiple) {
+    for (const account of own.items) {
+      if (account.active || !account.signedIn || account.outUntil) continue;
+      const boardAccount = boardOwn?.accounts.find(item => item.id === account.id);
+      const worst = boardAccount?.windows.length ? Math.max(...boardAccount.windows.map(window => window.usedPercent)) : undefined;
+      if (worst !== undefined && worst >= 100) continue;
+      list.push({ agent: current, account: account.id, label: `${AGENT_NAMES[current]} · ${account.label}`, ...(worst !== undefined ? { worst } : {}) });
+    }
+  }
+  for (const id of AGENT_IDS) {
+    if (id === current || !view.agents[id].ready) continue;
+    const accounts = view.accounts?.[id];
+    const active = accounts?.items.find(item => item.active);
+    const activeOut = !!active?.outUntil || (activeWorstPercent(id) ?? 0) >= 100;
+    const alternate = activeOut && accounts?.multiple ? accounts.items.find(item => !item.active && item.signedIn && !item.outUntil) : undefined;
+    if (activeOut && !alternate) continue;
+    const chosen = alternate ?? active;
+    const boardAgent = usageBoard?.agents.find(item => item.agent === id);
+    const boardAccount = boardAgent?.accounts.find(item => item.id === chosen?.id);
+    const worst = boardAccount?.windows.length ? Math.max(...boardAccount.windows.map(window => window.usedPercent)) : !alternate ? activeWorstPercent(id) : undefined;
+    const multi = (accounts?.items.length ?? 0) > 1 && chosen;
+    list.push({ agent: id, ...(alternate ? { account: alternate.id } : {}), label: multi ? `${AGENT_NAMES[id]} · ${chosen.label}` : AGENT_NAMES[id], ...(worst !== undefined ? { worst } : {}) });
+  }
+  return list.sort((a, b) => (a.worst ?? 50) - (b.worst ?? 50));
+}
+let queueSwitchKey = '';
+let quotaBannerKey = '';
+/** Quick-switch pill for moving a chat or queued work to another account or provider. */
+function targetPill(candidate: SwitchCandidate, onClick: () => void, title: string): HTMLButtonElement {
+  const pill = element('button', 'queueTarget') as HTMLButtonElement;
+  pill.type = 'button'; pill.dataset.provider = candidate.agent;
+  if (candidate.account) pill.dataset.account = candidate.account;
+  pill.title = title;
+  pill.append(element('span', 'agentDot'), span('queueTargetLabel', candidate.label));
+  if (candidate.worst !== undefined) pill.append(ring(candidate.worst), span('queueTargetPct', `${Math.round(candidate.worst)}%`));
+  pill.addEventListener('click', onClick);
+  return pill;
+}
+function renderQueueSwitch(queued: NonNullable<ViewState['chat']['queue']>, interrupted: boolean) {
+  const container = $('queueSwitch');
+  if (!view || !queued.length) {
+    if (queueSwitchKey !== '') { queueSwitchKey = ''; container.hidden = true; container.replaceChildren(); }
+    return;
+  }
+  const candidates = switchCandidates();
+  const limit = !!view.chat.queueLimit || !!view.chat.queueResumesAt;
+  const busy = view.chat.busy;
+  const key = JSON.stringify([view.chat.agent, busy, limit, interrupted, candidates]);
+  if (key === queueSwitchKey) return;
+  queueSwitchKey = key;
+  container.hidden = !candidates.length && !limit;
+  if (container.hidden) { container.replaceChildren(); return; }
+  container.classList.toggle('isLimit', limit);
+  const caption = span('queueSwitchLabel', limit ? 'Quota full · continue on:' : busy ? 'Stop & switch to:' : 'Run queue on:');
+  const targets = element('div', 'queueTargets');
+  for (const candidate of candidates) {
+    const action = busy ? `Stop current request, switch to ${candidate.label}, and run queued work` : interrupted ? `Switch to ${candidate.label} and move queued work (review interrupted item first)` : `Switch to ${candidate.label} and run queued work now`;
+    targets.append(targetPill(candidate, () => post({
+      type: 'switchTarget', agent: candidate.agent, ...(candidate.account ? { account: candidate.account } : {}),
+      resume: !interrupted, ...(busy ? { stopFirst: true } : {}),
+    }), action));
+  }
+  const compare = element('button', 'queueUsageLink', `${icon('gauge')}<span>Compare usage</span>`) as HTMLButtonElement;
+  compare.type = 'button'; compare.title = 'Compare quota across all agents and accounts';
+  compare.addEventListener('click', showUsageBoard);
+  targets.append(compare);
+  container.replaceChildren(caption, targets);
+}
+function renderQuotaBanner() {
+  const banner = $('quotaBanner');
+  if (!view || view.chat.busy || view.chat.queue?.length || !view.workspace) {
+    if (quotaBannerKey !== '') { quotaBannerKey = ''; banner.hidden = true; banner.replaceChildren(); }
+    return;
+  }
+  const current = view.chat.agent;
+  const active = view.accounts?.[current]?.items.find(item => item.active);
+  const fullWindow = [...(view.chat.usage?.windows ?? []), ...(view.agents[current].usage?.windows ?? [])].find(window => window.usedPercent >= 100);
+  const limited = !!active?.outUntil || !!fullWindow;
+  const candidates = limited ? switchCandidates() : [];
+  const reset = active?.outUntil ? accountTime(active.outUntil) : fullWindow?.resetsAt ? resetTime(fullWindow.resetsAt) : '';
+  const key = JSON.stringify([current, limited, reset, candidates]);
+  if (key === quotaBannerKey) return;
+  quotaBannerKey = key;
+  banner.hidden = !limited || !candidates.length;
+  if (banner.hidden) { banner.replaceChildren(); return; }
+  const text = span('quotaBannerText', `${AGENT_NAMES[current]} quota is full${reset ? ` until ${reset}` : ''} · switch to:`);
+  const targets = element('div', 'queueTargets');
+  for (const candidate of candidates) {
+    targets.append(targetPill(candidate, () => post({ type: 'switchTarget', agent: candidate.agent, ...(candidate.account ? { account: candidate.account } : {}) }), `Switch this chat to ${candidate.label}`));
+  }
+  const compare = element('button', 'queueUsageLink', `${icon('gauge')}<span>Usage</span>`) as HTMLButtonElement;
+  compare.type = 'button'; compare.addEventListener('click', showUsageBoard);
+  targets.append(compare);
+  banner.replaceChildren(text, targets);
+}
 /** The login with the most room left: lowest tightest window among those that reported windows. */
-function headroom(board: UsageBoard): string | undefined {
-  const scored = board.agents.flatMap(agent => agent.accounts.filter(account => account.signedIn && !account.problem && account.windows.length && !account.outUntil)
-    .map(account => ({ key: `${agent.agent}:${account.id}`, worst: Math.max(...account.windows.map(window => window.usedPercent)) })));
+function headroom(board: UsageBoard): { key: string; agent: AgentId; account: string; label: string; worst: number } | undefined {
+  const scored = board.agents.flatMap(agent => agent.accounts.filter(account => account.signedIn && !account.problem && account.windows.length && !account.outUntil && agent.ready)
+    .map(account => ({ key: `${agent.agent}:${account.id}`, agent: agent.agent, account: account.id,
+      label: agent.accounts.length > 1 || !account.main ? `${AGENT_NAMES[agent.agent]} (${account.label})` : AGENT_NAMES[agent.agent],
+      worst: Math.max(...account.windows.map(window => window.usedPercent)) })));
   if (scored.length < 2) return undefined;
-  return scored.sort((a, b) => a.worst - b.worst)[0]!.key;
+  return scored.sort((a, b) => a.worst - b.worst)[0];
 }
 function renderUsageBoard() {
   if (!usageBoardBody || !view) return;
   const board = usageBoard;
   const best = board ? headroom(board) : undefined;
-  const busy = view.chat.busy || !!view.chat.queue?.length;
+  const chatBusy = view.chat.busy;
+  const queued = view.chat.queue ?? [];
+  const interrupted = queued.some(item => item.interrupted);
+  const activeAccountId = view.accounts?.[view.chat.agent]?.items.find(item => item.active)?.id;
+  const spotlight = best && `${view.chat.agent}:${activeAccountId ?? ''}` !== best.key ? (() => {
+    const bar = element('div', 'usageSpotlight'); bar.dataset.provider = best.agent;
+    const copy = element('div', 'usageSpotlightText');
+    copy.append(span('usageSpotlightTitle', `Most headroom: ${best.label}`), span('usageSpotlightSub', `${Math.round(best.worst)}% peak window used · switches chat${queued.length ? ` & carries ${queued.length} queued` : ''}`));
+    const go = element('button', 'primary usageSpotlightAction', queued.length ? (chatBusy ? 'Stop & continue here' : 'Continue queue here') : 'Switch chat here') as HTMLButtonElement;
+    go.addEventListener('click', () => {
+      closeSheet?.();
+      post({ type: 'switchTarget', agent: best.agent, account: best.account, ...(queued.length && !interrupted ? { resume: true } : {}), ...(chatBusy ? { stopFirst: true } : {}) });
+    });
+    bar.append(ring(best.worst, 'small'), copy, go);
+    return bar;
+  })() : undefined;
   const cards = (board?.agents ?? []).map(entry => {
     const card = element('section', `usageCard${entry.agent === view!.chat.agent ? ' current' : ''}`); card.dataset.provider = entry.agent;
     const head = element('header', 'usageCardHead');
@@ -816,24 +944,33 @@ function renderUsageBoard() {
     head.append(title);
     if (entry.agent === view!.chat.agent) head.append(span('usageBadge here', 'This chat'));
     else {
-      const go = element('button', 'secondary usageSwitch', `Switch chat to ${AGENT_NAMES[entry.agent]}`) as HTMLButtonElement;
-      go.disabled = busy || !entry.ready; go.title = busy ? 'Finish or stop the current work first.' : !entry.ready ? entry.problem ?? 'Not ready' : `Continue this chat with ${AGENT_NAMES[entry.agent]}`;
-      go.addEventListener('click', () => { closeSheet?.(); post({ type: 'agent', agent: entry.agent }); });
+      const actionLabel = chatBusy ? `Stop & switch to ${AGENT_NAMES[entry.agent]}` : queued.length ? `Continue on ${AGENT_NAMES[entry.agent]}` : `Switch chat to ${AGENT_NAMES[entry.agent]}`;
+      const go = element('button', 'secondary usageSwitch', actionLabel) as HTMLButtonElement;
+      go.disabled = !entry.ready; go.title = !entry.ready ? entry.problem ?? 'Not ready' : chatBusy ? `Stop the active run and move this chat to ${AGENT_NAMES[entry.agent]}` : queued.length ? `Move this chat and queued work to ${AGENT_NAMES[entry.agent]}` : `Continue this chat with ${AGENT_NAMES[entry.agent]}`;
+      go.addEventListener('click', () => {
+        closeSheet?.();
+        post({ type: 'switchTarget', agent: entry.agent, ...(queued.length && !interrupted ? { resume: true } : {}), ...(chatBusy ? { stopFirst: true } : {}) });
+      });
       head.append(go);
     }
     card.append(head);
     if (!entry.ready) card.append(element('p', 'usageProblem', escapeHtml(entry.problem ?? 'Not ready.')));
     for (const account of entry.accounts) {
-      const row = element('div', `usageAccount${account.active ? ' active' : ''}`);
+      const liveAccount = view!.accounts?.[entry.agent]?.items.find(item => item.id === account.id);
+      const isActive = liveAccount ? liveAccount.active : account.active;
+      const isSignedIn = liveAccount ? liveAccount.signedIn : account.signedIn;
+      const outUntil = liveAccount?.outUntil ?? account.outUntil;
+      const isHere = entry.agent === view!.chat.agent && isActive;
+      const row = element('div', `usageAccount${isActive ? ' active' : ''}`);
       const who = element('div', 'usageWho');
       const name = span('usageName', entry.accounts.length > 1 || !account.main ? account.label : account.connection ?? account.label);
       who.append(name);
-      const detail = [entry.accounts.length > 1 || !account.main ? account.connection : '', account.outUntil ? `out of quota until ${accountTime(account.outUntil)}` : '',
-        !account.signedIn && !account.active ? 'needs a sign-in' : '', account.problem ?? ''].filter(Boolean).join(' · ');
-      if (detail) who.append(span(`usageDetail${account.outUntil || account.problem ? ' problem' : ''}`, detail));
+      const detail = [entry.accounts.length > 1 || !account.main ? account.connection : '', outUntil ? `out of quota until ${accountTime(outUntil)}` : '',
+        !isSignedIn && !isActive ? 'needs a sign-in' : '', account.problem ?? '', account.checkedAt ? `checked ${since(account.checkedAt)}` : ''].filter(Boolean).join(' · ');
+      if (detail) who.append(span(`usageDetail${outUntil || account.problem ? ' problem' : ''}`, detail));
       const badges = element('div', 'usageBadges');
-      if (account.active) badges.append(span('usageBadge', 'In use'));
-      if (best === `${entry.agent}:${account.id}`) badges.append(span('usageBadge best', 'Most headroom'));
+      if (isActive) badges.append(span('usageBadge', 'In use'));
+      if (best?.key === `${entry.agent}:${account.id}`) badges.append(span('usageBadge best', 'Most headroom'));
       who.append(badges);
       const gauges = element('div', 'usageGauges');
       for (const window of account.windows) {
@@ -843,22 +980,37 @@ function renderUsageBoard() {
           span('usageGaugeReset', window.resetsAt ? `resets ${resetTime(window.resetsAt)}` : ''));
         gauge.append(ring(window.usedPercent, 'large'), text); gauges.append(gauge);
       }
-      if (!account.windows.length) gauges.append(span('usageNone', board?.loading && account.signedIn ? 'Reading…' : account.checkedAt ? 'No plan windows reported' : 'Not read yet'));
+      if (!account.windows.length) gauges.append(span('usageNone', board?.loading && isSignedIn ? 'Reading…' : account.checkedAt ? 'No plan windows reported' : 'Not read yet'));
       const actions = element('div', 'usageActions');
-      if (view!.accounts?.[entry.agent]?.multiple && !account.active && account.signedIn) {
-        const use = element('button', 'secondary', 'Use') as HTMLButtonElement;
+      if (view!.accounts?.[entry.agent]?.multiple && !isActive && isSignedIn) {
+        const use = element('button', 'secondary', queued.length && entry.agent === view!.chat.agent ? 'Use & continue' : 'Use') as HTMLButtonElement;
         use.title = `Use ${account.label} for new ${AGENT_NAMES[entry.agent]} requests`; use.setAttribute('aria-label', use.title);
-        use.addEventListener('click', () => post({ type: 'account', agent: entry.agent, action: 'use', account: account.id }));
+        use.addEventListener('click', () => {
+          if (entry.agent === view!.chat.agent && queued.length) {
+            closeSheet?.();
+            post({ type: 'switchTarget', agent: entry.agent, account: account.id, resume: !interrupted, ...(chatBusy ? { stopFirst: true } : {}) });
+          } else post({ type: 'account', agent: entry.agent, action: 'use', account: account.id });
+        });
         actions.append(use);
+      }
+      if (!isHere && entry.ready && isSignedIn && entry.agent !== view!.chat.agent && (!isActive || entry.accounts.length > 1)) {
+        const jump = element('button', 'secondary usageJump', queued.length ? 'Continue here' : 'Switch chat') as HTMLButtonElement;
+        jump.title = `Activate ${account.label} and move this chat to ${AGENT_NAMES[entry.agent]}`;
+        jump.setAttribute('aria-label', jump.title);
+        jump.addEventListener('click', () => {
+          closeSheet?.();
+          post({ type: 'switchTarget', agent: entry.agent, account: account.id, ...(queued.length && !interrupted ? { resume: true } : {}), ...(chatBusy ? { stopFirst: true } : {}) });
+        });
+        actions.append(jump);
       }
       row.append(who, gauges, actions); card.append(row);
     }
     return card;
   });
   const status = element('p', 'usageStatus');
-  status.textContent = !board ? 'Reading usage…' : board.loading ? 'Reading every signed-in account. Nothing is sent to a model.' : `Checked ${since(board.at)}. Readings are reused for a few minutes; Refresh reads every account again.`;
+  status.textContent = !board ? 'Reading usage…' : board.loading ? 'Reading every signed-in account. Nothing is sent to a model.' : 'Readings are reused for three minutes. Refresh all checks every signed-in account again.';
   const grid = element('div', 'usageGrid'); grid.append(...cards);
-  usageBoardBody.replaceChildren(status, grid, usageBoardBody.querySelector('.settingButtons') ?? element('div'));
+  usageBoardBody.replaceChildren(status, ...(spotlight ? [spotlight] : []), grid, usageBoardBody.querySelector('.settingButtons') ?? element('div'));
 }
 function showUsageBoard() {
   const body = element('div', 'usageBoard');
@@ -935,10 +1087,17 @@ function renderViewContent() {
   const agentReady = view.agents[chat.agent].ready && !accountState?.busy;
   const hasFolder = !!view.workspace;
   const hasWork = chat.busy || !!chat.queue?.length;
+  const queuedCount = chat.queue?.length ?? 0;
   document.querySelectorAll<HTMLButtonElement>('.agents [data-agent]').forEach(button => {
-    const active = button.dataset.agent === chat.agent;
+    const id = button.dataset.agent as AgentId;
+    const active = id === chat.agent;
     button.setAttribute('aria-checked', String(active)); button.classList.toggle('active', active);
-    button.disabled = hasWork && !active; button.tabIndex = active ? 0 : -1;
+    // Keep other agent tabs enabled when work is queued and not actively streaming so users can move queued items directly.
+    button.disabled = chat.busy && !active; button.tabIndex = active ? 0 : -1;
+    button.classList.toggle('canMoveQueue', !active && !chat.busy && queuedCount > 0);
+    if (!active && !chat.busy && queuedCount > 0) {
+      button.title = `Switch to ${AGENT_NAMES[id]} and carry ${queuedCount} queued ${queuedCount === 1 ? 'request' : 'requests'} over\n${button.title}`;
+    }
   });
   $('conversationTitle').textContent = chat.conversation?.title ?? 'New conversation';
   if (desktop) {
@@ -1001,9 +1160,11 @@ function renderViewContent() {
     ? resumes.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : resumes.toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }));
   const waitingForEdit = !chat.busy && !chat.queuePaused && !!queued[0]?.editing;
   const interrupted = queued.some(item => item.interrupted);
-  $('queueTitle').textContent = `${queued.length} queued${interrupted ? ' · interrupted work needs review' : resumeAt ? ` · usage limit, resumes ${resumeAt}` : chat.queuePaused ? ' · paused' : waitingForEdit ? ' · waiting for your edit' : ''}`;
+  $('queueTitle').textContent = `${queued.length} queued${interrupted ? ' · interrupted work needs review' : resumeAt ? ` · usage limit, resumes ${resumeAt}` : chat.queueLimit ? ' · usage limit reached' : chat.queuePaused ? ' · paused' : waitingForEdit ? ' · waiting for your edit' : ''}`;
   $('resumeQueue').hidden = !chat.queuePaused || chat.busy;
   ($('resumeQueue') as HTMLButtonElement).disabled = interrupted;
+  renderQueueSwitch(queued, interrupted);
+  renderQuotaBanner();
   // Re-rendering a row replaces it; keep the caret in the queue editor across state updates.
   const focused = document.activeElement instanceof HTMLTextAreaElement && document.activeElement.closest('.queueEditor')
     ? { key: document.activeElement.closest<HTMLElement>('.queueItem')?.dataset.key, start: document.activeElement.selectionStart, end: document.activeElement.selectionEnd } : undefined;
@@ -1171,7 +1332,10 @@ $('autoSend').addEventListener('click', () => { if (view) post({ type: 'autoSend
 // ---- Conversation menu: the active agent's conversations, opening under the title inside the chat ----
 const conversationMenu = $('conversationMenu');
 const conversationFilter = $<HTMLInputElement>('conversationFilter');
+const conversationRenameForm = $<HTMLFormElement>('conversationRenameForm');
+const conversationRenameInput = $<HTMLInputElement>('conversationRenameInput');
 let conversationList: Extract<HostMessage, { type: 'conversations' }> | undefined;
+let renamingId: string | undefined;
 const since = (at: number) => {
   if (!at) return '';
   const minutes = Math.round((Date.now() - at) / 60_000);
@@ -1182,9 +1346,22 @@ const since = (at: number) => {
   if (minutes < 7 * 24 * 60) return `${Math.round(minutes / 1440)} days ago`;
   return new Date(at).toLocaleDateString([], { month: 'short', day: 'numeric' });
 };
+function openRenameForm(currentTitle: string, id?: string) {
+  renamingId = id;
+  conversationRenameForm.hidden = false;
+  conversationRenameInput.value = currentTitle === 'New conversation' ? '' : currentTitle;
+  conversationRenameInput.placeholder = id ? 'Rename session' : 'Name this session';
+  conversationRenameInput.focus();
+  conversationRenameInput.select();
+}
+function closeRenameForm(refocusFilter = false) {
+  renamingId = undefined;
+  conversationRenameForm.hidden = true;
+  if (refocusFilter && !conversationMenu.hidden) conversationFilter.focus();
+}
 function openConversationMenu() {
   if (!conversationMenu.hidden) { renderConversationMenu(); return; }
-  closeMenus(); conversationFilter.value = '';
+  closeMenus(); conversationFilter.value = ''; closeRenameForm();
   visible(conversationMenu, true); $('conversation').setAttribute('aria-expanded', 'true');
   renderConversationMenu(); positionConversationMenu(); conversationFilter.focus();
 }
@@ -1197,6 +1374,7 @@ function positionConversationMenu() {
 window.addEventListener('resize', () => { if (!conversationMenu.hidden) positionConversationMenu(); });
 function closeConversationMenu(focusTitle = false) {
   if (conversationMenu.hidden) return;
+  closeRenameForm();
   visible(conversationMenu, false); $('conversation').setAttribute('aria-expanded', 'false');
   if (focusTitle) $('conversation').focus();
 }
@@ -1204,15 +1382,20 @@ function renderConversationMenu() {
   const agent = conversationList?.agent ?? view?.chat.agent ?? 'claude';
   $('conversationMenuTitle').textContent = `${AGENT_NAMES[agent]} · ${view?.workspace ?? 'this folder'}`;
   const query = conversationFilter.value.trim().toLowerCase();
-  const items = (conversationList?.items ?? []).filter(item => !query || item.title.toLowerCase().includes(query));
+  const items = (conversationList?.items ?? []).filter(item => !query || `${item.title} ${item.rawTitle ?? ''}`.toLowerCase().includes(query));
   conversationMenu.style.setProperty('--menu-agent', `var(--${agent})`);
   $('conversationItems').replaceChildren(...items.map(item => {
+    const row = element('div', `conversationRow${item.current ? ' current' : ''}`);
     const button = element('button', `conversationItem${item.current ? ' current' : ''}`) as HTMLButtonElement;
     button.type = 'button'; button.dataset.id = item.id; button.setAttribute('role', 'option'); button.setAttribute('aria-selected', String(!!item.current));
     button.append(element('span', 'conversationItemDot'), span('conversationItemTitle', item.title), span('conversationItemMeta', item.current ? 'open now' : since(item.updatedAt)));
-    button.title = item.title;
+    button.title = item.rawTitle ? `${item.title}\nOriginal prompt: ${item.rawTitle}` : item.title;
     button.addEventListener('click', () => { closeConversationMenu(); if (!item.current) post({ type: 'openConversation', id: item.id }); });
-    return button;
+    const rename = element('button', 'icon small conversationItemRename', icon('pencil')) as HTMLButtonElement;
+    rename.type = 'button'; rename.title = `Rename "${item.title}"`; rename.setAttribute('aria-label', `Rename ${item.title}`);
+    rename.addEventListener('click', event => { event.stopPropagation(); openRenameForm(item.title, item.id); });
+    row.append(button, rename);
+    return row;
   }));
   $('conversationEmpty').textContent = conversationList?.loading ? `Loading ${AGENT_NAMES[agent]} conversations…` : conversationList?.problem
     ?? (items.length ? '' : query ? 'No conversation matches your search.' : `No ${AGENT_NAMES[agent]} conversations in this folder yet.`);
@@ -1225,11 +1408,27 @@ $('conversation').addEventListener('click', event => {
   conversationList = { type: 'conversations', agent: view?.chat.agent ?? 'claude', loading: true, items: [] };
   openConversationMenu(); post({ type: 'pickConversation' });
 });
+$('conversationRename').addEventListener('click', () => {
+  if (!conversationRenameForm.hidden && !renamingId) { closeRenameForm(true); return; }
+  openRenameForm(view?.chat.conversation?.title ?? '');
+});
+$('conversationRenameCancel').addEventListener('click', () => closeRenameForm(true));
+conversationRenameForm.addEventListener('submit', event => {
+  event.preventDefault();
+  const title = conversationRenameInput.value.replace(/\s+/g, ' ').trim();
+  if (!title) { conversationRenameInput.focus(); return; }
+  post({ type: 'renameConversation', title, ...(renamingId ? { id: renamingId } : {}) });
+  closeRenameForm(true);
+});
 conversationFilter.addEventListener('input', renderConversationMenu);
 $('conversationNew').addEventListener('click', () => { closeConversationMenu(); post({ type: 'newConversation' }); input.focus(); });
 $('conversationHistory').addEventListener('click', () => { closeConversationMenu(); post({ type: 'history' }); });
 conversationMenu.addEventListener('click', event => event.stopPropagation());
 conversationMenu.addEventListener('keydown', event => {
+  if (!conversationRenameForm.hidden && conversationRenameForm.contains(event.target as Node)) {
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeRenameForm(true); }
+    return;
+  }
   if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeConversationMenu(true); return; }
   const options = [$('conversationNew'), ...conversationMenu.querySelectorAll<HTMLElement>('#conversationItems .conversationItem')];
   const at = options.indexOf(document.activeElement as HTMLElement);
@@ -1755,7 +1954,7 @@ function renderComposerOptions() {
   $('enhancerModelLabel').textContent = view?.refine.by ? `Now: ${view.refine.by}` : 'Who rewrites your prompt before sending.';
   renderSkillSuggestions(); renderSkillBrowser();
 }
-/** GPT models offered on the Antigravity tab run on Codex: Antigravity's own plan lists none and rejects GPT model ids. */
+/** GPT models offered on the Antigravity tab run on Codex when its CLI catalog lists none. */
 const VIA_CODEX = 'codex:';
 /** Model options, in sections when the CLI reports several families (Gemini, Claude, GPT; Latest and Pinned versions). */
 function fillModels(control: HTMLSelectElement, items: (Pick<ModelChoice, 'id' | 'label'> & { group?: string })[], extra?: { label: string; items: { id: string; label: string }[] }) {
@@ -1805,10 +2004,11 @@ function showModelOptions(enhancer = false, focusEffort = false) {
   const effort = enhancer ? undefined : select('Reasoning effort', 'optionEffort');
   const note = element('p', 'optionNote'); body.append(note);
   const effectiveAgent = () => (agent.value === 'same' ? view!.chat.agent : agent.value) as AgentId;
+  const routesToCodex = () => !enhancer && !useCustom && effectiveAgent() === 'antigravity' && selectedModel().startsWith(VIA_CODEX);
   /** The agent and model a choice really runs on: a GPT entry on the Antigravity tab runs on Codex. */
-  const target = (): { agent: AgentId; model: string } => selectedModel().startsWith(VIA_CODEX) ? { agent: 'codex', model: selectedModel().slice(VIA_CODEX.length) } : { agent: effectiveAgent(), model: selectedModel() };
+  const target = (): { agent: AgentId; model: string } => routesToCodex() ? { agent: 'codex', model: selectedModel().slice(VIA_CODEX.length) } : { agent: effectiveAgent(), model: selectedModel() };
   const catalogOf = (id: AgentId) => view?.composer?.catalogs[id] ?? blankCatalog();
-  const viaCodex = () => !enhancer && effectiveAgent() === 'antigravity' && !catalogOf('antigravity').models.some(item => item.group === 'GPT')
+  const viaCodex = () => !enhancer && !view!.chat.busy && effectiveAgent() === 'antigravity' && !catalogOf('antigravity').models.some(item => item.group === 'GPT')
     ? { label: 'GPT · runs on Codex', items: catalogOf('codex').models.map(item => ({ id: VIA_CODEX + item.id, label: `${item.label} · via Codex` })) } : undefined;
   const updateModelChoices = () => {
     const catalog = catalogOf(effectiveAgent());
@@ -1821,7 +2021,7 @@ function showModelOptions(enhancer = false, focusEffort = false) {
     const chosen = target(); const catalog = catalogOf(chosen.agent);
     const found = findModel(catalog, chosen.model || catalog.defaultModel || '');
     const parts: string[] = [];
-    if (selectedModel().startsWith(VIA_CODEX)) parts.push('Your Antigravity CLI reports no GPT models. This runs on Codex with your ChatGPT login. Saving switches this chat to Codex and carries the conversation over.');
+    if (routesToCodex()) parts.push('Your Antigravity CLI reports no GPT models. This runs on Codex with your ChatGPT login. Saving switches this chat to Codex and carries the conversation over.');
     if (found?.quota) {
       const windows = (view?.agents[chosen.agent].usage?.windows ?? []).filter(window => window.label.toLowerCase().startsWith(found.quota!.toLowerCase()));
       parts.push(`Uses the “${found.quota}” limit${windows.length ? ': ' + windows.map(window => `${window.label.slice(found.quota!.length).replace(/^\s*·\s*/, '')} ${Math.round(window.usedPercent)}% used`).join(', ') : ''}.`);
@@ -1832,7 +2032,7 @@ function showModelOptions(enhancer = false, focusEffort = false) {
   const updateEffort = (value = '') => {
     if (!effort) { updateHint(); return; }
     const chosen = target(); const catalog = catalogOf(chosen.agent);
-    const values = !selectedModel().startsWith(VIA_CODEX) && provider.value && provider.value !== catalog.defaultProvider ? [] : modelEfforts(catalog, chosen.model);
+    const values = !routesToCodex() && provider.value && provider.value !== catalog.defaultProvider ? [] : modelEfforts(catalog, chosen.model);
     const fallback = findModel(catalog, chosen.model || catalog.defaultModel || '')?.defaultEffort;
     fill(effort, [{ id: '', label: fallback ? `Default (${effortLabel(fallback)})` : 'Default' }, ...values.map(id => ({ id, label: effortLabel(id) }))]);
     effort.value = values.includes(value as Effort) ? value : ''; effort.disabled = !values.length;
