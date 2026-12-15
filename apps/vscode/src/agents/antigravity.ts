@@ -142,14 +142,16 @@ export function antigravityModels(session: Json, groups: { name: string; models:
     bases.set(base, entry); baseOf.set(id, { base, ...(effort ? { effort } : {}) });
   }
   const thought = (session.configOptions ?? []).find((option: Json) => option.id === 'thought_level' || option.category === 'thought_level')?.currentValue;
-  const current = session.models?.currentModelId ? baseOf.get(String(session.models.currentModelId)) : undefined;
+  const currentId = typeof session.models?.currentModelId === 'string' ? session.models.currentModelId.trim() : '';
+  const current = currentId ? baseOf.get(currentId) : undefined;
   const models = [...bases.values()].map(model => {
     const quota = groups.find(group => group.models.includes(model.label.toLowerCase()))?.name;
     const efforts = sortEfforts(model.efforts);
     const defaultEffort = model.id === current?.base ? current.effort ?? (efforts.includes(thought) ? thought as Effort : undefined) : undefined;
     return { ...model, efforts, ...(quota ? { quota } : {}), ...(defaultEffort ? { defaultEffort } : {}) };
   });
-  return { models, ...(current ? { defaultModel: current.base } : {}) };
+  const defaultModel = current?.base ?? (currentId || undefined);
+  return { models, ...(defaultModel ? { defaultModel } : {}) };
 }
 /**
  * The ACP call that selects a model at an effort. available: the session's model ids. A model with levels and no effort
