@@ -1383,6 +1383,15 @@ async function unifiedAgentChecks(page: Page, app: string, theme: string) {
   await page.press('#conversationFilter', 'Escape');
   assert.equal(await page.locator('#conversation').getAttribute('aria-expanded'), 'false');
   await page.click('#runModelButton');
+  assert.equal(await page.locator('#runModelLabel').innerText(), 'Model: CLI default (Gemini 4 Neon)');
+  assert.equal(await page.locator('#optionModel option[value=""]').textContent(), 'CLI default (Gemini 4 Neon)');
+  await page.selectOption('#optionAgent', 'claude');
+  assert.equal(await page.locator('#optionModel option[value=""]').textContent(), 'CLI default (Sonnet)');
+  await page.selectOption('#optionAgent', 'codex');
+  assert.equal(await page.locator('#optionModel option[value=""]').textContent(), 'CLI default (Codex test model)');
+  await page.selectOption('#optionProvider', 'proxy');
+  assert.equal(await page.locator('#optionModel option[value=""]').textContent(), 'CLI default', 'alternate Codex provider falls back cleanly without inventing a default model');
+  await page.selectOption('#optionAgent', 'antigravity');
   assert.deepEqual(await page.locator('#optionEffort option').allTextContents(), ['Default (High)', 'Low', 'High']);
   assert.ok((await page.locator('#optionModel option').evaluateAll(nodes => nodes.map(node => (node as HTMLOptionElement).value))).includes('codex:codex-test'), await page.locator('#optionModel').innerHTML());
   await page.selectOption('#optionModel', 'codex:codex-test');

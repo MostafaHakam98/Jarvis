@@ -4,9 +4,10 @@ import type { AgentCatalog, Effort, ModelChoice, SkillChoice } from './agents/ty
 export const emptyCatalog = (): AgentCatalog => ({ skills: [], models: [], providers: [] });
 
 /** Keep saved aliases selectable even when the CLI catalog changes or is unavailable. */
-export function modelChoices(catalog: AgentCatalog, saved: string, provider = '', defaultLabel = 'CLI default') {
+export function modelChoices(catalog: AgentCatalog, saved: string, provider = '', defaultLabel?: string) {
   const reported = provider && provider !== catalog.defaultProvider ? [] : catalog.models;
-  return [{ id: '', label: defaultLabel }, ...reported,
+  const label = !defaultLabel || defaultLabel === 'CLI default' ? cliDefaultLabel(catalog, provider) : defaultLabel;
+  return [{ id: '', label }, ...reported,
     ...(saved && !reported.some(item => item.id === saved) ? [{ id: saved, label: `${saved} (saved model)` }] : [])];
 }
 
@@ -25,9 +26,46 @@ const EFFORT_NAMES: Record<Effort, string> = { none: 'None', minimal: 'Minimal',
 export const effortLabel = (effort: Effort | '' | undefined) => effort ? EFFORT_NAMES[effort] ?? effort : 'Default';
 export const sortEfforts = (efforts: Iterable<Effort>): Effort[] => [...new Set(efforts)].sort((a, b) => EFFORT_ORDER.indexOf(a) - EFFORT_ORDER.indexOf(b));
 
+const CONTEXT_SUFFIX = /(\[[^\]]+\])$/;
+
+function matchModel(catalog: AgentCatalog, id: string, skipDefaultAlias = false): ModelChoice | undefined {
+  if (!id) return undefined;
+  const pool = skipDefaultAlias ? catalog.models.filter(item => item.id !== 'default') : catalog.models;
+  return pool.find(item => item.id === id)
+    ?? pool.find(item => item.id !== 'default' && item.aliases?.includes(id))
+    ?? pool.find(item => item.aliases?.includes(id));
+}
+
 /** The catalog entry a saved model id names: its own id, or one of its aliases (including per-effort variant ids). */
 export function findModel(catalog: AgentCatalog, model: string) {
   return catalog.models.find(item => item.id === model || item.aliases?.includes(model));
+}
+
+/**
+ * The concrete model name that the CLI's default resolves to (for example "Opus 5.5", "GPT-6.1-Sol" or "Gemini 4 Neon"),
+ * or undefined when the CLI does not expose its default or another provider is selected.
+ */
+export function defaultModelLabel(catalog: AgentCatalog, provider = ''): string | undefined {
+  if (provider && provider !== catalog.defaultProvider) return undefined;
+  const raw = catalog.defaultModel?.trim();
+  if (!raw) return undefined;
+  if (raw.toLowerCase() === 'default') {
+    const entry = catalog.models.find(item => item.id === 'default');
+    const resolved = entry?.aliases?.find(alias => alias && alias.toLowerCase() !== 'default');
+    if (!resolved) return undefined;
+    return matchModel(catalog, resolved, true)?.label ?? resolved;
+  }
+  const suffix = CONTEXT_SUFFIX.exec(raw)?.[1] ?? '';
+  const base = suffix ? raw.slice(0, -suffix.length) : raw;
+  const found = matchModel(catalog, base, true);
+  if (found) return suffix ? `${found.label} ${suffix}` : found.label;
+  return raw;
+}
+
+/** Label for the CLI default choice, showing the concrete resolved model beside it when known. */
+export function cliDefaultLabel(catalog: AgentCatalog, provider = '', baseLabel = 'CLI default'): string {
+  const resolved = defaultModelLabel(catalog, provider);
+  return resolved ? `${baseLabel} (${resolved})` : baseLabel;
 }
 /**
  * A saved model and effort as one catalog model plus an effort. Settings saved before Jarvis grouped Antigravity's

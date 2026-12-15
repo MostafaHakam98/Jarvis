@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough, Writable } from 'node:stream';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
-import { ClaudeAgent, claudeAuthStatus, claudeFailure, claudeUsage, describeClaudeTool, friendlyClaudeError, type ClaudeSdk } from './claude.js';
+import { ClaudeAgent, claudeAuthStatus, claudeDefaultModel, claudeFailure, claudeUsage, describeClaudeTool, friendlyClaudeError, type ClaudeSdk } from './claude.js';
 import { SignInRequired, tidyCommand, UsageLimitReached } from './types.js';
 import { ActionFailure } from '@jarvis/audio/errors';
 import { CodexAgent, PLAN_PREFIX, codexFailure, codexPolicy, codexItemEvent, friendlyCodexError, unwrapCommand, codexUsage } from './codex.js';
@@ -568,6 +568,37 @@ test('Claude discovers installed skills and model capabilities without sending a
   assert.deepEqual(catalog.models[0]?.efforts, ['low', 'high']);
   assert.equal(seen.persistSession, false);
   assert.deepEqual(seen.settingSources, ['user', 'project', 'local']);
+});
+test('claudeDefaultModel follows ANTHROPIC_MODEL, settings precedence and SDK resolvedModel without inventing a model', async t => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
+  const root = mkdtempSync(join(tmpdir(), 'jarvis-claude-default-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cwd = join(root, 'repo'); const home = join(root, 'home');
+  mkdirSync(join(cwd, '.claude'), { recursive: true }); mkdirSync(join(home, '.claude'), { recursive: true });
+  const sdkModels = [{ value: 'default', resolvedModel: 'claude-opus-5-5' }, { value: 'opus', resolvedModel: 'claude-opus-5-5' }];
+  // No env or settings files: uses SDK resolvedModel.
+  assert.equal(claudeDefaultModel(cwd, {}, sdkModels, home), 'claude-opus-5-5');
+  // Without resolvedModel or default row: returns undefined so UI falls back to "CLI default".
+  assert.equal(claudeDefaultModel(cwd, {}, [{ value: 'sonnet' }], home), undefined);
+  // User settings.json overrides SDK default.
+  writeFileSync(join(home, '.claude', 'settings.json'), JSON.stringify({ model: 'opus[1m]' }));
+  assert.equal(claudeDefaultModel(cwd, {}, sdkModels, home), 'opus[1m]');
+  // Project settings.json overrides user settings.
+  writeFileSync(join(cwd, '.claude', 'settings.json'), JSON.stringify({ model: 'sonnet' }));
+  assert.equal(claudeDefaultModel(cwd, {}, sdkModels, home), 'sonnet');
+  // Project settings.local.json overrides project settings.
+  writeFileSync(join(cwd, '.claude', 'settings.local.json'), JSON.stringify({ model: 'haiku' }));
+  assert.equal(claudeDefaultModel(cwd, {}, sdkModels, home), 'haiku');
+  // ANTHROPIC_MODEL overrides all settings files.
+  assert.equal(claudeDefaultModel(cwd, { ANTHROPIC_MODEL: 'claude-sonnet-5' }, sdkModels, home), 'claude-sonnet-5');
+  assert.equal(claudeDefaultModel(cwd, { ANTHROPIC_MODEL: 'default' }, sdkModels, home), 'claude-opus-5-5', 'explicit environment default overrides configured models');
+  // Explicit "default" in settings falls through to SDK resolvedModel.
+  writeFileSync(join(cwd, '.claude', 'settings.local.json'), JSON.stringify({ model: 'default' }));
+  assert.equal(claudeDefaultModel(cwd, {}, sdkModels, home), 'claude-opus-5-5', 'explicit local default overrides lower-precedence models');
+  writeFileSync(join(cwd, '.claude', 'settings.json'), JSON.stringify({ model: 'default' }));
+  writeFileSync(join(home, '.claude', 'settings.json'), JSON.stringify({ model: 'default' }));
+  assert.equal(claudeDefaultModel(cwd, {}, sdkModels, home), 'claude-opus-5-5');
 });
 test('Claude forwards the per-turn model and supported effort rather than later setting changes', async () => {
   const sdk: ClaudeSdk = {

@@ -2,7 +2,8 @@ import { APP_VERSION } from '../version.js';
 import { childEnv } from './env.js';
 import { claudeModels } from '../composer-options.js';
 import type { AgentCatalog, AgentEvent, SteerResult } from './types.js';
-import { relative, isAbsolute } from 'node:path';
+import { relative, isAbsolute, join } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { homedir } from 'node:os';
@@ -113,6 +114,31 @@ export async function claudeAuthStatus(run: () => Promise<{ stdout: string }>): 
   return JSON.parse(stdout);
 }
 
+/**
+ * Resolves the concrete model Claude Code runs when Jarvis leaves the model on CLI default:
+ * ANTHROPIC_MODEL env, then local/project/user settings.json (`model`), then the SDK's `default` row (`resolvedModel`).
+ */
+export function claudeDefaultModel(cwd: string, env: NodeJS.ProcessEnv, models: { value: string; resolvedModel?: string }[], home = homedir()): string | undefined {
+  const sdkDefault = () => models.find(model => model.value === 'default')?.resolvedModel?.trim()
+    || (models.some(model => model.value === 'default') ? 'default' : undefined);
+  const resolve = (configured: string) => configured.toLowerCase() === 'default' ? sdkDefault() : configured;
+  const fromEnv = env.ANTHROPIC_MODEL?.trim();
+  if (fromEnv) return resolve(fromEnv);
+  const userDir = env.CLAUDE_CONFIG_DIR?.trim() || join(home, '.claude');
+  const files = [
+    ...(cwd ? [join(cwd, '.claude', 'settings.local.json'), join(cwd, '.claude', 'settings.json')] : []),
+    join(userDir, 'settings.json'),
+  ];
+  for (const file of files) {
+    try {
+      const parsed = JSON.parse(readFileSync(file, 'utf8')) as { model?: unknown };
+      const configured = typeof parsed?.model === 'string' ? parsed.model.trim() : '';
+      if (configured) return resolve(configured);
+    } catch { /* Missing or unreadable settings file: keep checking lower-precedence sources. */ }
+  }
+  return sdkDefault();
+}
+
 export class ClaudeAgent implements Agent {
   readonly id = 'claude' as const;
   readonly label = 'Claude';
@@ -199,8 +225,9 @@ export class ClaudeAgent implements Agent {
     try {
       if (!query.supportedCommands || !query.supportedModels) throw new ActionFailure('Update Claude Code and the Agent SDK to discover skills and models.');
       const [commands, models] = await Promise.all([query.supportedCommands(), query.supportedModels()]);
+      const defaultModel = claudeDefaultModel(cwd, env, models);
       return { skills: commands.filter(command => !command.builtin).map(command => ({ id: command.name, name: command.name,
-        description: command.description, scope: 'Claude CLI' })), models: claudeModels(models), providers: [], defaultModel: 'default' };
+        description: command.description, scope: 'Claude CLI' })), models: claudeModels(models), providers: [], ...(defaultModel ? { defaultModel } : {}) };
     } finally { clearTimeout(timer); release(); abortController.abort(); await drained; }
   }
 

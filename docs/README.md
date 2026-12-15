@@ -21,6 +21,7 @@ Start with the [product vision](product/vision.md) and [ordered roadmap](product
 | Understand the current engine and planned boundaries | [Architecture](development/architecture.md) |
 | Check what renaming the remaining Saycraft identifiers would detach | [Compatibility identifiers](development/identifiers.md) |
 | Inspect competitor evidence and decisions | [Research](research/competitors.md) |
+| Pick the next task from the remaining work | [Backlog](product/backlog.md) |
 | Explore ideas outside the current roadmap | [Unscheduled idea catalog](product/ideas.md) |
 | Test the phone, background behavior or recovery | [Verification register](verification/README.md) |
 

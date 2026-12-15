@@ -8,7 +8,7 @@ import { applyTheme, themeId, type ThemeId } from './themes.js';
 import { enhanceTables } from './table-columns.js';
 import { agentTree, visibleEntries } from './transcript-view.js';
 import { AGENT_IDS, AGENT_NAMES } from './agents/types.js';
-import { effortLabel, findModel, modelChoices, modelEfforts } from './composer-options.js';
+import { cliDefaultLabel, effortLabel, findModel, modelChoices, modelEfforts } from './composer-options.js';
 import { MicrophoneRecorder, captureErrorReason } from '@jarvis/audio';
 import type { AccountState, CatchupRequest, ClientMessage, DesktopClientMessage, DesktopHostMessage, HostMessage, RemoteSheet, SettingField, ViewState } from './protocol.js';
 import type { Entry } from './chat.js';
@@ -1942,7 +1942,7 @@ function renderComposerOptions() {
   $('skillsLabel').textContent = `Skills${view?.composer ? ` (${activeCatalog().skills.length})` : ''}`;
   const chosen = execution?.model ? findModel(activeCatalog(), execution.model) : undefined;
   // The effort reads as part of the model ("Gemini 4 Neon · High"), the way people say it.
-  const modelName = `${chosen?.label || execution?.model || 'CLI default'}${execution?.effort ? ` · ${effortLabel(execution.effort)}` : ''}`;
+  const modelName = `${chosen?.label || execution?.model || cliDefaultLabel(activeCatalog(), execution?.provider)}${execution?.effort ? ` · ${effortLabel(execution.effort)}` : ''}`;
   $('runModelLabel').textContent = `Model: ${modelName}`;
   $('runModelButton').title = `Change ${label()} model for this chat: ${modelName}`;
   $('runModelButton').setAttribute('aria-label', `Change ${label()} model: ${modelName}`);
@@ -2010,10 +2010,15 @@ function showModelOptions(enhancer = false, focusEffort = false) {
   const catalogOf = (id: AgentId) => view?.composer?.catalogs[id] ?? blankCatalog();
   const viaCodex = () => !enhancer && !view!.chat.busy && effectiveAgent() === 'antigravity' && !catalogOf('antigravity').models.some(item => item.group === 'GPT')
     ? { label: 'GPT · runs on Codex', items: catalogOf('codex').models.map(item => ({ id: VIA_CODEX + item.id, label: `${item.label} · via Codex` })) } : undefined;
+  const enhancerDefault = (id: AgentId, catalog: AgentCatalog) => {
+    if (id !== 'claude') return cliDefaultLabel(catalog, provider.value);
+    const sonnet = findModel(catalog, 'sonnet')?.label;
+    return `Default (${sonnet || 'Sonnet'})`;
+  };
   const updateModelChoices = () => {
     const catalog = catalogOf(effectiveAgent());
     const savedModel = model.value;
-    fillModels(model, modelChoices(catalog, savedModel.startsWith(VIA_CODEX) ? '' : savedModel, provider.value, enhancer && effectiveAgent() === 'claude' ? 'Default (Sonnet)' : 'CLI default'), viaCodex());
+    fillModels(model, modelChoices(catalog, savedModel.startsWith(VIA_CODEX) ? '' : savedModel, provider.value, enhancer ? enhancerDefault(effectiveAgent(), catalog) : undefined), viaCodex());
     model.value = savedModel;
   };
   /** One line under the model: which plan limit it draws on and how much is left, or why GPT runs on Codex. */
@@ -2048,7 +2053,7 @@ function showModelOptions(enhancer = false, focusEffort = false) {
     providerBlock.hidden = id !== 'codex' || !catalog.providers.length && !provider.value;
     useCustom = false; customBlock.hidden = true; model.disabled = false;
     customToggle.textContent = 'Use a configured model ID'; customToggle.setAttribute('aria-expanded', 'false');
-    fillModels(model, modelChoices(catalog, restore ? config?.model ?? '' : '', provider.value, enhancer && id === 'claude' ? 'Default (Sonnet)' : 'CLI default'), viaCodex());
+    fillModels(model, modelChoices(catalog, restore ? config?.model ?? '' : '', provider.value, enhancer ? enhancerDefault(id, catalog) : undefined), viaCodex());
     model.value = restore ? config?.model ?? '' : '';
     updateModelChoices();
     note.textContent = enhancer ? 'Choose a model reported by the selected CLI. Previously saved model IDs remain selectable. Same as execution agent follows the agent while keeping these enhancement settings.'

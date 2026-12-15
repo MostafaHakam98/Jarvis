@@ -283,4 +283,6 @@ test('Antigravity groups effort variants without inventing GPT models or splitti
   assert.deepEqual(antigravitySelection('gemini-demo-high', 'low', available), { modelId: 'gemini-demo-low' });
   assert.deepEqual(antigravitySelection('gemini-demo', undefined, available), { base: 'gemini-demo' });
   assert.deepEqual(antigravitySelection('', 'high', available), { thought: 'high' });
+  assert.equal(antigravityModels({ models: { currentModelId: 'custom-model-id', availableModels: [] } }).defaultModel, 'custom-model-id');
+  assert.equal(antigravityModels({ models: { availableModels: [{ modelId: 'gemini-demo-low', name: 'Gemini Demo (Low)' }] } }).defaultModel, undefined);
 });
