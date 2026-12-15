@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { selectedSkills, checkOptions, modelChoices, modelEfforts, claudeModels, defaultModelLabel, cliDefaultLabel } from './composer-options.js';
+import { selectedSkills, checkOptions, modelChoices, modelEfforts, claudeModels, defaultModelLabel, cliDefaultLabel, canonicalModel } from './composer-options.js';
 import type { AgentCatalog } from './agents/types.js';
 
 const skills = [{ id: '/project/debug/SKILL.md', name: 'debug', description: 'Project debug', path: '/project/debug/SKILL.md' },
@@ -51,7 +51,7 @@ test('CLI default label resolves the concrete model for Claude, Codex and Antigr
   assert.equal(cliDefaultLabel(claude), 'CLI default (Opus 5.5)');
   assert.equal(modelChoices(claude, '')[0]?.label, 'CLI default (Opus 5.5)');
   assert.equal(cliDefaultLabel({ ...claude, defaultModel: 'opus[1m]' }), 'CLI default (Opus 5.5 [1m])');
-  assert.deepEqual(modelEfforts({ ...claude, defaultModel: 'opus[1m]' }, ''), ['low', 'high']);
+  assert.deepEqual(canonicalModel(claude, 'opus[1m]', 'high'), { model: 'opus[1m]', effort: 'high' }, 'display resolution must preserve a saved context suffix');
   // Legacy "default" pointer still resolves through the default row's alias, never displaying "Default (recommended)".
   assert.equal(cliDefaultLabel({ ...claude, defaultModel: 'default' }), 'CLI default (Opus 5.5)');
   // When no resolved model is reported, fall back gracefully without inventing one.

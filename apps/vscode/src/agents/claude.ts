@@ -119,8 +119,11 @@ export async function claudeAuthStatus(run: () => Promise<{ stdout: string }>): 
  * ANTHROPIC_MODEL env, then local/project/user settings.json (`model`), then the SDK's `default` row (`resolvedModel`).
  */
 export function claudeDefaultModel(cwd: string, env: NodeJS.ProcessEnv, models: { value: string; resolvedModel?: string }[], home = homedir()): string | undefined {
+  const sdkDefault = () => models.find(model => model.value === 'default')?.resolvedModel?.trim()
+    || (models.some(model => model.value === 'default') ? 'default' : undefined);
+  const resolve = (configured: string) => configured.toLowerCase() === 'default' ? sdkDefault() : configured;
   const fromEnv = env.ANTHROPIC_MODEL?.trim();
-  if (fromEnv && fromEnv.toLowerCase() !== 'default') return fromEnv;
+  if (fromEnv) return resolve(fromEnv);
   const userDir = env.CLAUDE_CONFIG_DIR?.trim() || join(home, '.claude');
   const files = [
     ...(cwd ? [join(cwd, '.claude', 'settings.local.json'), join(cwd, '.claude', 'settings.json')] : []),
@@ -130,12 +133,10 @@ export function claudeDefaultModel(cwd: string, env: NodeJS.ProcessEnv, models: 
     try {
       const parsed = JSON.parse(readFileSync(file, 'utf8')) as { model?: unknown };
       const configured = typeof parsed?.model === 'string' ? parsed.model.trim() : '';
-      if (configured && configured.toLowerCase() !== 'default') return configured;
+      if (configured) return resolve(configured);
     } catch { /* Missing or unreadable settings file: keep checking lower-precedence sources. */ }
   }
-  const resolved = models.find(model => model.value === 'default')?.resolvedModel?.trim();
-  if (resolved) return resolved;
-  return models.some(model => model.value === 'default') ? 'default' : undefined;
+  return sdkDefault();
 }
 
 export class ClaudeAgent implements Agent {

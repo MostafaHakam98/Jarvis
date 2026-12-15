@@ -592,8 +592,10 @@ test('claudeDefaultModel follows ANTHROPIC_MODEL, settings precedence and SDK re
   assert.equal(claudeDefaultModel(cwd, {}, sdkModels, home), 'haiku');
   // ANTHROPIC_MODEL overrides all settings files.
   assert.equal(claudeDefaultModel(cwd, { ANTHROPIC_MODEL: 'claude-sonnet-5' }, sdkModels, home), 'claude-sonnet-5');
+  assert.equal(claudeDefaultModel(cwd, { ANTHROPIC_MODEL: 'default' }, sdkModels, home), 'claude-opus-5-5', 'explicit environment default overrides configured models');
   // Explicit "default" in settings falls through to SDK resolvedModel.
   writeFileSync(join(cwd, '.claude', 'settings.local.json'), JSON.stringify({ model: 'default' }));
+  assert.equal(claudeDefaultModel(cwd, {}, sdkModels, home), 'claude-opus-5-5', 'explicit local default overrides lower-precedence models');
   writeFileSync(join(cwd, '.claude', 'settings.json'), JSON.stringify({ model: 'default' }));
   writeFileSync(join(home, '.claude', 'settings.json'), JSON.stringify({ model: 'default' }));
   assert.equal(claudeDefaultModel(cwd, {}, sdkModels, home), 'claude-opus-5-5');

@@ -38,10 +38,7 @@ function matchModel(catalog: AgentCatalog, id: string, skipDefaultAlias = false)
 
 /** The catalog entry a saved model id names: its own id, or one of its aliases (including per-effort variant ids). */
 export function findModel(catalog: AgentCatalog, model: string) {
-  const exact = matchModel(catalog, model);
-  if (exact) return exact;
-  const base = model.replace(CONTEXT_SUFFIX, '');
-  return base !== model ? matchModel(catalog, base) : undefined;
+  return catalog.models.find(item => item.id === model || item.aliases?.includes(model));
 }
 
 /**
