@@ -37,6 +37,35 @@ After the user enabled HTTPS Certificates in the tailnet console, local configur
 
 Local HTTPS integration checks used Python's default certificate trust and hostname verification: TLS 1.3 succeeded; `/dispatch` returned 200; unauthenticated thread listing and an incorrect pairing code returned 401; an incorrect pairing origin returned 403; correct pairing returned 204 with Secure/HttpOnly/SameSite=Strict cookie flags; authenticated thread listing returned 200. Private file ownership and modes passed. The pairing cookie remained in the Python client's memory only. Sanitized results are in `.tmp/yonder-https-verification.json`.
 
+## Enhanced turns for each provider through the hub
+
+Observed on 14 and 15 December 2026 on this laptop with Yonder `1.30.0` (`28eefd7449`), the hub service at `100.83.195.54:7766` (machine `loq`) and the installed bridge `~/.local/lib/jarvis-acp/acp.cjs` (SHA-256 `41377b9bf07a5e007e8dffbe0e3d6f59c5d775580db20e0b52e10a2b7090fe48`, installed 12 December 2026). Provider CLIs: Claude Code 2.1.332, Codex 0.165.0, Antigravity `agy` 1.5.31. The Jarvis server started with `--agent claude --enhance auto`, so enhancement used Claude (sonnet) for all three turns. These are the first live turns for every provider with enhancement on; the 3 December Codex and Gemini checks ran with enhancement off.
+
+Each turn opened a new Jarvis thread through the hub. For Codex and Antigravity, the thread was first switched with `/agent`, then sent the marker request:
+
+```bash
+Y=/usr/lib/yonder/libexec/yonder-editor; H=100.83.195.54:7766
+CWD=/home/mostafahakam/Desktop/Personal/Jarvis
+# Claude (the default provider):
+$Y hub run --hub $H --machine loq --agent jarvis --cwd "$CWD" "please reply with only the exact token JARVIS_CLAUDE_OK and do not run any tools or read any files"
+# Codex or Antigravity:
+$Y hub run --hub $H --machine loq --agent jarvis --cwd "$CWD" "/agent codex"   # or "/agent antigravity"
+$Y hub send --hub $H <session> "please reply with only the exact token JARVIS_CODEX_OK and do not run any tools or read any files"
+$Y hub list --hub $H
+```
+
+| Provider | Date | Hub session | Result |
+| --- | --- | --- | --- |
+| Claude | 14 December 2026 | `f6433fdd` | Enhanced by Claude (sonnet); replied `JARVIS_CLAUDE_OK`; thread idle. |
+| Antigravity | 14 December 2026 | `76c2e166` | Switched with `/agent antigravity`; enhanced by Claude (sonnet); replied `JARVIS_ANTIGRAVITY_OK`; thread idle. |
+| Codex | 15 December 2026 | `f8b89c31` | Switched with `/agent codex`; enhanced by Claude (sonnet); streamed `JARVIS_CODEX_OK`; `hub list` showed the title and idle state. |
+
+Each hub session log (`~/.local/share/yonder/hub/logs/<session>.jsonl`) shows a `Jarvis enhanced the request (Claude · sonnet)` thought, followed by the reply and an idle state update. Session state is in `~/.local/share/jarvis-acp/sessions.json`.
+
+A later Claude thread on 14 December (`3c91344c`) ran into the account's five-hour limit. Enhancement reported `Could not enhance the request, so it was sent as written`, and the turn ended idle with the provider's limit message. This confirms the documented fallback. It also means that when Claude's quota is exhausted, Codex and Antigravity turns still run but without enhancement, unless `--enhance-with same` or `/enhance off` is used.
+
+These checks used marker prompts only: no tools, approvals or file edits. Account switching, shared history and permission levels in the desktop integration remain open.
+
 ## Remaining boundaries
 
 HTTPS and HTTP pairing are verified from the laptop. Actual phone-browser pairing, microphone/voice and phone-to-laptop network-policy acceptance remain unverified. Renew the certificate before expiry and restart the hub when idle, following the [Yonder HTTPS guide](../guides/yonder.md#enable-https-for-phone-dispatch). No SSH machines or shared tailnet policy were changed.
