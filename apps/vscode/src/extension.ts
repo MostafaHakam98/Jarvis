@@ -8,6 +8,8 @@ import { MAX_IMAGE_BYTES, readSelectedFiles } from './attachments.js';
 import { repositoryIdentity } from './repository-identity.js';
 import { createStoreGate, forgetDeclines, prepareWorkspaceStores, type MoveAnswer } from './workspace-stores.js';
 import type { EditorContext, Platform, PickItem, Secrets } from './platform.js';
+import { EditorContext as EditorContextSource } from './editor-context.js';
+import type { ContextRef } from './context-format.js';
 
 /** How long the Jarvis view waits for the store check before it opens anyway (unless a move offer is on screen). */
 const STORE_WAIT_MS = 15_000;
@@ -101,7 +103,7 @@ function editorContext(editor: vscode.TextEditor | undefined): EditorContext | u
 }
 
 /** Jarvis inside a VS Code webview view. */
-function vscodePlatform(context: vscode.ExtensionContext, view: vscode.WebviewView, editor: () => vscode.TextEditor | undefined): Platform {
+function vscodePlatform(context: vscode.ExtensionContext, view: vscode.WebviewView, editor: () => vscode.TextEditor | undefined, source: EditorContextSource): Platform {
   const config = () => vscode.workspace.getConfiguration('jarvis');
   const folder = vscode.workspace.workspaceFolders?.[0];
   view.webview.options = { enableScripts: true, localResourceRoots: [vscode.Uri.joinPath(context.extensionUri, 'dist')] };
@@ -173,13 +175,16 @@ function vscodePlatform(context: vscode.ExtensionContext, view: vscode.WebviewVi
       if (uri) await vscode.workspace.fs.writeFile(uri, bytes);
     },
     async chooseFiles(purpose = 'attachments') {
-      const files = await vscode.window.showOpenDialog({ canSelectMany: true, openLabel: purpose === 'history' ? 'Import chat' : 'Attach', filters: purpose === 'history' ? { 'Chat history': ['json', 'jsonl'] } : { 'Images and text': ['png', 'jpg', 'jpeg', 'webp', 'gif', 'txt', 'md', 'ts', 'tsx', 'js', 'json', 'py', 'log', 'css', 'html'] } });
-      return readSelectedFiles((files ?? []).map(uri => ({ name: uri.path.split('/').at(-1) || 'Attachment',
+      // Attachments accept any file: the validator decides (images, UTF-8 text). The extension list only orders the picker.
+      const files = await vscode.window.showOpenDialog({ canSelectMany: true, openLabel: purpose === 'history' ? 'Import chat' : 'Attach', ...(vscode.workspace.workspaceFolders?.[0] ? { defaultUri: vscode.workspace.workspaceFolders[0].uri } : {}),
+        filters: purpose === 'history' ? { 'Chat history': ['json', 'jsonl'] } : { 'All files': ['*'], 'Images': ['png', 'jpg', 'jpeg', 'webp', 'gif'] } });
+      return readSelectedFiles((files ?? []).map(uri => ({ name: purpose === 'history' ? uri.path.split('/').at(-1) || 'Attachment' : vscode.workspace.asRelativePath(uri, false).slice(-200),
         size: async () => (await vscode.workspace.fs.stat(uri)).size, read: async () => vscode.workspace.fs.readFile(uri) })),
       purpose === 'history' ? 20 * 1024 * 1024 : MAX_IMAGE_BYTES,
       purpose === 'history' ? 'Chat imports must be 20 MB or smaller.' : 'Attachments must be 5 MB or smaller.');
     },
     editor: () => editorContext(editor()),
+    context: source,
     workspaceFolders: () => (vscode.workspace.workspaceFolders ?? []).filter(item => item.uri.scheme === 'file').map(item => item.uri.fsPath),
     openSettings: async () => { await vscode.commands.executeCommand('workbench.action.openSettings', 'jarvis'); },
     voiceKey: async () => { await setVoiceKey(context.secrets); },
@@ -217,8 +222,55 @@ export async function activate(context: vscode.ExtensionContext): Promise<{ pane
     await ready;
     return panel;
   };
+  // One source of editor context for every chat in this window. It reads nothing until the user attaches something.
+  const editorSource = new EditorContextSource(() => vscode.window.activeTextEditor ?? sourceEditor, vscode.workspace.workspaceFolders?.[0]?.uri.fsPath);
+  /** Attaches to the chat in front and focuses its composer; draft adds words to the composer without sending. */
+  const attachContext = async (refs: ContextRef[], draft?: string) => {
+    const workspace = await open();
+    if (!workspace) return;
+    workspace.attachContext(refs);
+    if (draft) workspace.draft(draft); else workspace.focusComposer();
+  };
   context.subscriptions.push(
     status,
+    editorSource,
+    vscode.commands.registerCommand('jarvis.addToChat', async (uri?: unknown, uris?: unknown) => {
+      const editor = vscode.window.activeTextEditor;
+      if (editor) sourceEditor = editor;
+      // Explorer passes the clicked file and the whole selection; editor tabs and the editor menu pass the file.
+      const targets = (Array.isArray(uris) && uris.length ? uris : [uri]).filter((item): item is vscode.Uri => item instanceof vscode.Uri);
+      const selected = editor && editor.selections.some(selection => !selection.isEmpty);
+      if (selected && (!targets.length || (targets.length === 1 && targets[0]!.toString() === editor.document.uri.toString()))) return attachContext([{ kind: 'selection' }]);
+      if (targets.length) return attachContext(targets.map(item => ({ kind: 'uri', uri: item.toString() })));
+      if (editor) return attachContext([{ kind: 'uri', uri: editor.document.uri.toString() }]);
+      void vscode.window.showInformationMessage('Open a file or select code, or right-click files in the Explorer, to add them to Jarvis.');
+    }),
+    vscode.commands.registerCommand('jarvis.addProblems', () => attachContext([{ kind: 'problems', scope: 'workspace' }])),
+    vscode.commands.registerCommand('jarvis.addFileProblems', (uri?: unknown) => {
+      const target = uri instanceof vscode.Uri ? uri : vscode.window.activeTextEditor?.document.uri;
+      return attachContext([{ kind: 'problems', scope: 'file', ...(target ? { uri: target.toString() } : {}) }]);
+    }),
+    vscode.commands.registerCommand('jarvis.addGitChanges', () => attachContext([{ kind: 'git' }])),
+    vscode.commands.registerCommand('jarvis.addTerminalOutput', () => attachContext([{ kind: 'terminal' }])),
+    vscode.commands.registerCommand('jarvis.addOpenTabs', () => attachContext([{ kind: 'tabs' }])),
+    vscode.commands.registerCommand('jarvis.fixWithJarvis', (uri?: unknown, line?: unknown) => {
+      const target = uri instanceof vscode.Uri ? uri : vscode.window.activeTextEditor?.document.uri;
+      const at = typeof line === 'number' ? line : vscode.window.activeTextEditor?.selection.active.line;
+      if (!target) return;
+      return attachContext([{ kind: 'problems', scope: 'file', uri: target.toString(), ...(at !== undefined ? { line: at } : {}) }], 'Fix this problem.');
+    }),
+    // A quick fix on errors and warnings, like other assistants offer. Off with jarvis.problemQuickFix.
+    vscode.languages.registerCodeActionsProvider([{ scheme: 'file' }, { scheme: 'untitled' }, { scheme: 'vscode-remote' }], {
+      provideCodeActions(document, _range, codeContext) {
+        if (!vscode.workspace.getConfiguration('jarvis').get('problemQuickFix', true)) return [];
+        const diagnostic = codeContext.diagnostics.find(item => item.severity <= vscode.DiagnosticSeverity.Warning);
+        if (!diagnostic) return [];
+        const action = new vscode.CodeAction('Fix with Jarvis', vscode.CodeActionKind.QuickFix);
+        action.diagnostics = [diagnostic];
+        action.command = { command: 'jarvis.fixWithJarvis', title: 'Fix with Jarvis', arguments: [document.uri, diagnostic.range.start.line] };
+        return [action];
+      },
+    }, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }),
     vscode.window.onDidChangeActiveTextEditor(editor => { if (editor?.document.uri.scheme === 'file') sourceEditor = editor; }),
     vscode.window.registerWebviewViewProvider('saycraft.voice', {
       async resolveWebviewView(view) {
@@ -229,7 +281,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<{ pane
         closed.dispose();
         if (disposed) return;
         telegram?.dispose(); panel?.dispose();
-        const platform = vscodePlatform(context, view, () => vscode.window.activeTextEditor ?? sourceEditor);
+        const platform = vscodePlatform(context, view, () => vscode.window.activeTextEditor ?? sourceEditor, editorSource);
         platform.connections = { connect: async pane => { await telegram?.connect(pane); }, show: async () => { await telegram?.show(); } };
         const created = new ChatWorkspace(platform, message => { void view.webview.postMessage(message); }, (busy, recording) => {
           if (recording) { status.text = '$(record) Listening…'; status.tooltip = 'Click to stop'; }

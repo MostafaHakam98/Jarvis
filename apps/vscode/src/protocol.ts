@@ -4,6 +4,7 @@ import type { ChatPatch, ChatState } from './chat.js';
 import type { AgentId, Usage, AgentCatalog, RunOptions } from './agents/types.js';
 import type { CaptureFailure } from '@jarvis/audio';
 import type { RefineMode } from './refine.js';
+import type { ContextRef, EditorSuggestions, MentionItem } from './context-format.js';
 
 export type VoicePhase = 'idle' | 'preparing' | 'recording' | 'transcribing';
 /** An account change and its outcome. account: the stored account it concerns. message: what happened, for the sheet's status line. */
@@ -35,6 +36,9 @@ export type HostMessage =
   | { type: 'account'; state: AccountState }
   | { type: 'view'; state: ViewState }
   | { type: 'attaching'; active: boolean }
+  /** What the editor offers as context (VS Code only). Suggestions only: nothing is attached until the user picks it. */
+  | { type: 'editorContext'; context: EditorSuggestions }
+  | { type: 'mentions'; seq: number; items: MentionItem[] }
   | ChatPatch
   | { type: 'transcript'; text: string; send: boolean }
   | { type: 'capture'; action: 'start' | 'stop' | 'cancel' }
@@ -242,7 +246,23 @@ export const McpRequestSchema = z.object({
   confirmed: z.literal(true).optional(), callback: z.string().min(1).max(16000).optional(),
 });
 export type McpRequest = z.infer<typeof McpRequestSchema>;
+const ContextUriSchema = z.string().min(1).max(4000);
+/** Editor context to attach (see context-format.ts). The host decides what each reference may read. */
+export const ContextRefSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('uri'), uri: ContextUriSchema }),
+  z.object({ kind: z.literal('selection') }),
+  z.object({ kind: z.literal('symbol'), uri: ContextUriSchema, name: z.string().min(1).max(400), line: z.number().int().min(0).max(10_000_000) }),
+  z.object({ kind: z.literal('problems'), scope: z.enum(['file', 'workspace']), uri: ContextUriSchema.optional(), line: z.number().int().min(0).max(10_000_000).optional() }),
+  z.object({ kind: z.literal('tabs') }),
+  z.object({ kind: z.literal('git') }),
+  z.object({ kind: z.literal('terminal') }),
+]) satisfies z.ZodType<ContextRef>;
+
 export const ClientMessageSchema = z.discriminatedUnion('type', [
+  /** Attach editor context: dropped VS Code files and folders, @-mentions and suggestions. queued: the queued request being edited. */
+  z.object({ type: z.literal('attachContext'), refs: z.array(ContextRefSchema).min(1).max(50), queued: z.string().max(40).optional() }),
+  /** @-mention search; the reply echoes seq so a slow answer never replaces a newer one. */
+  z.object({ type: z.literal('mention'), query: z.string().max(200), seq: z.number().int().min(0) }),
   z.object({ type: z.literal('mcp'), request: McpRequestSchema }),
   z.object({ type: z.literal('browserPreview'), action: z.enum(['open', 'close']), url: z.string().max(4000).optional() }),
   z.object({ type: z.literal('checkpoints'), id: z.string().uuid().optional() }),

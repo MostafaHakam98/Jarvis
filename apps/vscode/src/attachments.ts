@@ -1,6 +1,7 @@
 import { ActionFailure } from '@jarvis/audio/errors';
 import type { ImageInput } from './agents/types.js';
 import type { Attachment } from './chat.js';
+import { fileReference } from './context-format.js';
 
 /** A picker can return readable files alongside individual read failures. */
 export type PickedFile = { name: string; bytes: Uint8Array } | { name: string; error: string };
@@ -62,6 +63,34 @@ export function fileAttachment(name: string, bytes: Uint8Array): import('./chat.
   try { text = new TextDecoder('utf-8', { fatal: true }).decode(data); }
   catch { throw new ActionFailure('Text attachments must use UTF-8 encoding.'); }
   return { id, label: name, content: `Attached file ${name}:\n${text}` };
+}
+
+const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp']);
+export const isImageName = (name: string) => IMAGE_EXTENSIONS.has(name.split('.').at(-1)?.toLowerCase() ?? '');
+/**
+ * Whether a workspace file of this size is read at all: images up to the image limit, text up to the text limit.
+ * Anything else becomes a reference without reading the file.
+ */
+export const readsContents = (name: string, size: number) => size <= (isImageName(name) ? MAX_IMAGE_BYTES : MAX_TEXT_BYTES);
+
+/**
+ * A file from the editor or Explorer. Contents when they pass the same validation as picked and dropped files;
+ * otherwise (too large, binary, not UTF-8) a reference the agent can open itself, since it works in the same folder.
+ * note: why the contents were left out, for the user.
+ */
+export function workspaceFileAttachment(label: string, size: number, bytes?: Uint8Array): { attachment: Attachment; note?: string } {
+  const reference = (reason: string) => ({ attachment: { id: crypto.randomUUID().slice(0, 8), label, content: fileReference(label, size, reason) },
+    note: `${label}: ${reason}, so Jarvis attached its path for the agent to open.` });
+  if (isImageName(label)) {
+    if (!bytes) return reference('image larger than 5 MB');
+    return { attachment: fileAttachment(label, bytes) };
+  }
+  if (!bytes) return reference('larger than 32 KB');
+  try { return { attachment: fileAttachment(label, bytes) }; }
+  catch (error) {
+    if (error instanceof ActionFailure && /file name/.test(error.message)) throw error;
+    return reference(/UTF-8/.test(error instanceof Error ? error.message : '') ? 'not UTF-8 text' : 'binary or larger than 32 KB');
+  }
 }
 
 export function attachmentBytes(base64: string): Uint8Array {

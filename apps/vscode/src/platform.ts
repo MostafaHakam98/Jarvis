@@ -1,6 +1,8 @@
 import type { LocalTarget } from './links.js';
 import type { HostMessage } from './protocol.js';
 import type { PickedFile } from './attachments.js';
+import type { Attachment } from './chat.js';
+import type { ContextRef, EditorSuggestions, MentionItem } from './context-format.js';
 
 /**
  * What the Jarvis host needs from the app it runs in. VS Code (extension.ts) and the desktop app
@@ -35,6 +37,18 @@ export interface PickOptions<T> {
 }
 /** Text the user selected or the file they are looking at, where the app has an editor. */
 export interface EditorContext { path: string; languageId: string; selection?: { text: string; startLine: number; endLine: number } }
+
+/**
+ * The editor as a source of context. One instance serves every chat of a window. Reading happens only when the
+ * user attaches something; snapshot() and search() return names, never contents.
+ */
+export interface ContextSource {
+  snapshot(): EditorSuggestions;
+  onDidChange(listener: () => void): Disposable;
+  search(query: string): Promise<MentionItem[]>;
+  /** attachments: ready to show and send. notes: what was attached differently than asked (a path instead of contents). */
+  resolve(refs: ContextRef[]): Promise<{ attachments: Attachment[]; errors: string[]; notes: string[] }>;
+}
 
 export interface Platform {
   /** Live background-work context for the foreground chat. Never grants additional permissions. */
@@ -78,6 +92,8 @@ export interface Platform {
   saveFile(name: string, bytes: Uint8Array): Promise<void>;
   /** Undefined when there is no editor (the desktop app). */
   editor?(): EditorContext | undefined;
+  /** Tabs, files, symbols, problems and terminal output as attachable context. Undefined when there is no editor. */
+  context?: ContextSource;
   openSettings(): Promise<void>;
   /** Asks for, replaces or removes the optional OpenAI voice key. */
   voiceKey(): Promise<void>;

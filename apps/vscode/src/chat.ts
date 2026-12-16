@@ -44,7 +44,7 @@ export interface ChatState {
   agent: AgentId; mode: Mode; busy: boolean; status?: string; enhancing?: boolean;
   /** editing: open in the queue editor, which then also gets each attachment's preview (images) or content (text). */
   queue?: { id: string; text: string; attachments: string[]; mode: Mode; interrupted?: boolean; reviewKey?: string; editing?: boolean; files?: QueuedFile[] }[]; queuePaused?: boolean;
-  conversation?: ConversationRef; attachments: { id: string; label: string; preview?: string }[]; usage?: Usage;
+  conversation?: ConversationRef; attachments: { id: string; label: string; preview?: string; detail?: string }[]; usage?: Usage;
 }
 export type ChatPatch =
   | { type: 'state'; state: ChatState }
@@ -231,7 +231,7 @@ export class Chat {
       ...(this.limitPaused ? { queueLimit: true } : {}),
       ...(this.steering ? { queueSending: this.steering.id } : {}), ...(this.limitWait ? { queueResumesAt: this.limitWait.at } : {}),
       ...(this.background.length ? { background: this.background } : {}),
-      attachments: this.attachments.map(({ id, label, image }) => ({ id, label, ...(image ? { preview: imageUrl(image) } : {}) })) };
+      attachments: this.attachments.map(({ id, label, image, content }) => ({ id, label, ...(image ? { preview: imageUrl(image) } : { detail: clip(content, 4000) }) })) };
   }
   /** All native session IDs linked to this chat, plus its archive ID and current Jarvis title. */
   get sessionIdentity(): { archiveId: string; title?: string; manual: boolean; sessions: { agent: AgentId; id: string }[] } {

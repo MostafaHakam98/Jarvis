@@ -31,6 +31,26 @@ test('picked and dropped text files use the same validator and prompt content', 
   assert.equal(fileAttachment('empty.txt', attachmentBytes('')).content, 'Attached file empty.txt:\n');
 });
 
+test('editor and Explorer files inline contents that fit, and otherwise attach a path the agent can open', async () => {
+  const { workspaceFileAttachment, readsContents, MAX_TEXT_BYTES } = await import('./attachments.js');
+  const text = Buffer.from('export const a = 1;\n');
+  const small = workspaceFileAttachment('src/a.ts', text.length, text);
+  assert.equal(small.note, undefined);
+  assert.equal(small.attachment.content, 'Attached file src/a.ts:\nexport const a = 1;\n', 'the same format as picked and dropped files');
+  const large = workspaceFileAttachment('src/big.ts', 120_000);
+  assert.match(large.attachment.content, /^Attached file reference: src\/big\.ts \(117 KB; larger than 32 KB\)\. Its contents are not included/);
+  assert.match(large.note!, /^src\/big\.ts: larger than 32 KB, so Jarvis attached its path/);
+  assert.match(workspaceFileAttachment('bin/tool', 3, Buffer.from([0, 1, 2])).attachment.content, /binary or larger than 32 KB/);
+  assert.match(workspaceFileAttachment('latin1.txt', 1, Buffer.from([255])).attachment.content, /not UTF-8 text/);
+  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  assert.equal(workspaceFileAttachment('logo.png', png.length, png).attachment.image?.mimeType, 'image/png');
+  assert.match(workspaceFileAttachment('huge.png', MAX_IMAGE_BYTES + 1).attachment.content, /image larger than 5 MB/);
+  assert.throws(() => workspaceFileAttachment('fake.png', 4, Buffer.from('nope')), /PNG/, 'a broken image is an error, not a reference');
+  assert.throws(() => workspaceFileAttachment('bad\nname.ts', text.length, text), /file name/);
+  assert.equal(readsContents('a.ts', MAX_TEXT_BYTES), true); assert.equal(readsContents('a.ts', MAX_TEXT_BYTES + 1), false);
+  assert.equal(readsContents('a.PNG', MAX_IMAGE_BYTES), true, 'image names ignore case'); assert.equal(readsContents('a.png', MAX_IMAGE_BYTES + 1), false);
+});
+
 test('a mixed selection validates each file and keeps valid files before and after failures', async () => {
   const { attachPickedFiles } = await import('./attachments.js');
   const attached: import('./chat.js').Attachment[] = [];

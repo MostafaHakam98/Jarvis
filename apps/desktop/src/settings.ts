@@ -14,7 +14,7 @@ const desktopOnly: Record<string, Property> = {
     description: 'Shows a system notification when a chat finishes, fails or waits for your approval while the Jarvis window is not in front.' },
 
 };
-export const VSCODE_ONLY_SETTINGS = ['inlineCompletionMode', 'inlineCompletionModel', 'inlineCompletionDebounceMs'];
+export const VSCODE_ONLY_SETTINGS = ['inlineCompletionMode', 'inlineCompletionModel', 'inlineCompletionDebounceMs', 'terminalCapture', 'problemQuickFix'];
 export const DESKTOP_ONLY_SETTINGS = Object.keys(desktopOnly);
 /** Reuse shared extension settings, excluding editor-only features, and add desktop-specific settings. */
 const properties: Record<string, Property> = { ...Object.fromEntries(Object.entries(extension.contributes.configuration.properties as Record<string, Property>)

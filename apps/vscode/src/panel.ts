@@ -28,6 +28,7 @@ import { SystemSpeech } from './system-speech.js';
 import { NaturalVoice, Speaker, type ReplyVoice } from './speaker.js';
 import { AgentRefiner, type RefineMode, type RefineSettings } from './refine.js';
 import type { Disposable, Platform } from './platform.js';
+import { selectionContext, type ContextRef } from './context-format.js';
 import { linkRoots, localTarget, transcriptTexts } from './links.js';
 import type { Attachment } from './chat.js';
 
@@ -156,6 +157,7 @@ export class JarvisPanel {
       platform.secrets.onDidChange(() => void this.voice.refreshKey()),
       // An account chosen here, in another chat or by failover: show it, and let idle adapters restart under it.
       this.accounts.onDidChange(() => void this.checkAgents()),
+      ...(platform.context ? [platform.context.onDidChange(() => this.postContext())] : []),
     );
     void this.checkAgents();
     if (this.folder) void this.refreshCatalog();
@@ -264,6 +266,7 @@ export class JarvisPanel {
         this.ready = true;
         { const id = this.platform.workspaceState.get<string>('jarvis.lastCheckpoint'); if (id) this.post({ type: 'checkpointReady', id }); }
         this.post({ type: 'view', state: this.state() });
+        this.postContext();
         if (chat) this.post({ type: 'entries', entries: chat.transcript });
         for (const queued of this.queue.splice(0)) this.platform.post(queued);
         return;
@@ -327,9 +330,15 @@ export class JarvisPanel {
         return;
       case 'cancelSpeech': return this.speaker.stop();
       case 'warmVoice': this.voice.warm(); void this.speaker.warm(); return;
+      case 'mention': {
+        let items: Awaited<ReturnType<NonNullable<Platform['context']>['search']>> = [];
+        try { items = await this.platform.context?.search(message.query) ?? []; } catch { /* An empty list says "no matches"; search problems are not worth a toast per keystroke. */ }
+        this.post({ type: 'mentions', seq: message.seq, items }); return;
+      }
     }
     if (!chat) throw new ActionFailure('Open a folder first. Jarvis works inside a workspace folder.');
     switch (message.type) {
+      case 'attachContext': return this.attachContext(message.refs, message.queued);
       case 'send': return chat.send(message.text, message.voice, { skills: selectedSkills(message.text, this.catalogs[chat.state.agent].skills, message.skill) });
       case 'stop': return chat.stop();
       case 'removeQueued': return chat.removeQueued(message.id);
@@ -491,6 +500,25 @@ export class JarvisPanel {
     const chat = this.chat!;
     return queued ? attachment => chat.attachQueued(queued, attachment) : attachment => chat.attach(attachment);
   }
+  /**
+   * Editor context (files and folders dropped from VS Code, @-mentions, suggestions, editor commands): resolved by the
+   * host's context source into ordinary attachments, which the chat validates and shows like any other.
+   */
+  async attachContext(refs: ContextRef[], queued?: string) {
+    if (!this.chat) throw new ActionFailure('Open a folder first.');
+    const source = this.platform.context;
+    if (!source) throw new ActionFailure('Drop files from your file manager, or use the paperclip to attach files.');
+    this.attaching++; this.post({ type: 'attaching', active: true });
+    try {
+      const { attachments, errors, notes } = await source.resolve(refs);
+      const attach = this.attacher(queued);
+      for (const attachment of attachments) {
+        try { attach(attachment); } catch (error) { errors.push(`${attachment.label}: ${error instanceof Error ? error.message : String(error)}`); }
+      }
+      const messages = [...errors, ...notes];
+      if (messages.length) this.post({ type: 'toast', text: messages.join('\n'), attachment: true });
+    } finally { this.attaching--; this.post({ type: 'attaching', active: this.attaching > 0 }); }
+  }
   private async attachFrom(kind: 'selection' | 'file' | 'browse', queued?: string) {
     if (!this.chat) throw new ActionFailure('Open a folder first.');
     if (kind === 'browse') {
@@ -506,15 +534,15 @@ export class JarvisPanel {
     if (!editor) throw new ActionFailure('Open a file in the editor first.');
     const { path } = editor;
     if (kind === 'file') {
+      // The context source inlines contents that fit, like a drop from the Explorer; otherwise the path.
+      const active = this.platform.context?.snapshot().active;
+      if (active) return this.attachContext([{ kind: 'uri', uri: active.uri }], queued);
       this.attacher(queued)({ id: crypto.randomUUID().slice(0, 8), label: path, content: `Attached file: ${path}` });
       return;
     }
     const selection = editor.selection;
     if (!selection) throw new ActionFailure('Select some code in the editor first.');
-    if (selection.text.length > 32_000) throw new ActionFailure('That selection is too large. Attach the file instead.');
-    const lines = `${selection.startLine}-${selection.endLine}`;
-    this.attacher(queued)({ id: crypto.randomUUID().slice(0, 8), label: `${path}:${lines}`,
-      content: `Selected code from ${path} (lines ${lines}):\n\`\`\`${editor.languageId}\n${selection.text}\n\`\`\`` });
+    this.attacher(queued)({ id: crypto.randomUUID().slice(0, 8), ...selectionContext(path, editor.languageId, selection) });
   }
 
   private async switchTarget(message: Extract<ClientMessage, { type: 'switchTarget' }>) {
@@ -745,6 +773,10 @@ export class JarvisPanel {
     const chat = this.chat;
     if (!chat) throw new ActionFailure('No project folder is open on the desktop.');
     return chat.send(text, remote.voice === true, { skills: selectedSkills(text, this.catalogs[chat.state.agent].skills) }, remote);
+  }
+  /** Names of what the editor offers, never contents. Not queued: only the latest snapshot matters. */
+  private postContext() {
+    if (this.ready && this.platform.context) this.platform.post({ type: 'editorContext', context: this.platform.context.snapshot() });
   }
   private post(message: HostMessage) {
     if (message.type === 'toast') this.observed(message);

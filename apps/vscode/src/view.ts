@@ -66,7 +66,13 @@ const optionItem = (id: string, glyph: keyof typeof icons, title: string, detail
  */
 export interface WebviewOptions { script: string; style: string; nonce: string; cspSource: string; app?: 'vscode' | 'desktop'; theme?: string;
   /** Desktop only: the OS, which decides who draws the window controls, and the app icon for the title bar. */
-  platform?: string; icon?: string }
+  platform?: string; icon?: string;
+  /**
+   * For pages that may not run inline scripts (the Chrome extension): scripts that provide the host API before the view
+   * runs, one for the workspace page and one for each chat pane. Chat panes then load the view script and styles from
+   * their URLs instead of inlining them. Such a page has no window of its own, so it gets no title bar.
+   */
+  bridge?: { workspace: string; pane: string } }
 
 /** Thin, pixel-aligned glyphs like VS Code's window controls. */
 const windowGlyph = (path: string) => `<svg viewBox="0 0 10 10" aria-hidden="true">${path}</svg>`;
@@ -90,7 +96,7 @@ export function renderWorkspace(options: WebviewOptions): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${options.nonce}'; style-src ${options.cspSource} 'nonce-${options.nonce}'; connect-src ${options.cspSource}; img-src ${options.cspSource} data:; media-src blob: data:; frame-src 'self' about:;">
 ${options.theme ? `<link rel="stylesheet" href="${options.theme}">` : ''}<link rel="stylesheet" href="${options.style}"><title>Jarvis</title></head>
-<body data-surface="workspace" data-host="${options.app ?? 'vscode'}" data-nonce="${options.nonce}"${options.app === 'desktop' && options.platform ? ` data-platform="${options.platform}"` : ''}>${options.app === 'desktop' ? titleBar(options) : ''}
+<body data-surface="workspace" data-host="${options.app ?? 'vscode'}" data-nonce="${options.nonce}"${options.app === 'desktop' && options.platform ? ` data-platform="${options.platform}"` : ''}${options.bridge ? ` data-pane-bridge="${options.bridge.pane}"` : ''}>${options.app === 'desktop' && !options.bridge ? titleBar(options) : ''}
 <div class="workspaceLayout">
 <header class="chatWorkspaceBar" aria-label="Chat workspace">
 <div class="workspaceBrand"><span class="workspaceMonogram">${icon('wave')}</span><div><strong>Jarvis</strong><small>Your engineering workspace</small></div></div>
@@ -108,7 +114,7 @@ ${options.theme ? `<link rel="stylesheet" href="${options.theme}">` : ''}<link r
 <div id="workspaceNotice" class="workspaceNotice" role="status" hidden></div>
 <div id="workspaceBody" class="workspaceBody"><main id="chatPanes" class="chatPanes"></main><aside id="catchupPane" class="catchupPane" aria-label="Catch-up" hidden><header class="catchupPaneHead"><span class="catchupPaneTitle">${icon('sunrise')}<strong>Catch-up</strong></span><button id="catchupClose" class="icon" type="button" aria-label="Hide Catch-up" title="Hide Catch-up (it keeps your place)">${icon('x')}</button></header></aside><aside id="autopilotPane" class="autopilotPane" aria-label="Autopilot" hidden><header class="catchupPaneHead"><span class="catchupPaneTitle autopilotPaneTitle">${icon('autopilot')}<strong>Autopilot</strong></span><button id="autopilotClose" class="icon" type="button" aria-label="Hide Autopilot" title="Hide Autopilot (work continues)">${icon('x')}</button></header></aside></div>
 </div>
-<template id="chatTemplate">${escaped}</template><script nonce="${options.nonce}" src="${options.script}"></script></body></html>`;
+<template id="chatTemplate">${escaped}</template>${options.bridge ? `<script nonce="${options.nonce}" src="${options.bridge.workspace}"></script>` : ''}<script nonce="${options.nonce}" src="${options.script}"></script></body></html>`;
 }
 
 export function renderWebview(options: WebviewOptions): string {
@@ -202,17 +208,24 @@ ${theme ? `<link rel="stylesheet" href="${theme}">` : ''}<link rel="stylesheet" 
       <ol id="queueItems"></ol>
     </section>
     <div id="attachments" class="chips"></div>
+    <div id="contextSuggestions" class="contextSuggestions" role="group" aria-label="Suggested context" hidden></div>
     <div class="box">
       <div id="skillSuggestions" class="skillSuggestions" role="listbox" aria-label="Available skills" hidden></div>
+      <div id="mentionSuggestions" class="skillSuggestions mentionSuggestions" role="listbox" aria-label="Context to mention" hidden></div>
       <textarea id="input" rows="2" placeholder="Ask Claude…" aria-label="Request" aria-autocomplete="list" aria-controls="skillSuggestions" aria-expanded="false" dir="auto"></textarea>
       <div class="row">
         <button id="mic" class="mic" title="Speak (Ctrl+Alt+Space)" aria-label="Speak">${icon('mic')}</button>
         <div class="menuWrap">
-          <button id="attach" class="icon" title="Add code context" aria-label="Add code context" aria-haspopup="menu" aria-expanded="false">${icon('clip')}</button>
+          <button id="attach" class="icon" title="${desktop ? 'Attach files' : 'Add context: files, code, problems, Git changes, terminal output. Or type @, or drop files here.'}" aria-label="Add context" aria-haspopup="menu" aria-expanded="false">${icon('clip')}</button>
           <div id="attachMenu" class="menu" role="menu" hidden>
             ${desktop ? '' : `<button role="menuitem" data-attach="selection">${icon('diff')}<span>Selected code</span></button>
-            <button role="menuitem" data-attach="file">${icon('file')}<span>Current file</span></button>`}
-            <button role="menuitem" data-attach="browse">${icon('clip')}<span>Images or text files…</span></button>
+            <button role="menuitem" data-attach="file">${icon('file')}<span>Current file</span></button>
+            <button role="menuitem" data-context="problems">${icon('alert')}<span>Problems in this file</span></button>
+            <button role="menuitem" data-context="tabs">${icon('layers')}<span>Open tabs</span></button>
+            <button role="menuitem" data-context="git">${icon('diff')}<span>Git changes</span></button>
+            <button role="menuitem" data-context="terminal">${icon('terminal')}<span>Last terminal command</span></button>`}
+            <button role="menuitem" data-attach="browse">${icon('clip')}<span>Files or images…</span></button>
+            <p class="menuHint">${desktop ? 'You can also drop or paste files here.' : 'Type <kbd>@</kbd> to mention files, symbols and tabs. Drop files from your file manager, or hold <kbd>Shift</kbd> while dragging from the Explorer or a tab.'}</p>
           </div>
         </div>
         <div class="menuWrap">

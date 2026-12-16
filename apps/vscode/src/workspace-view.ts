@@ -4,6 +4,7 @@ import { chatPicker } from './chat-picker.js';
 import { applyTheme, themeId, type ThemeId } from './themes.js';
 import { CatchupView } from './catchup-view.js';
 import { AutopilotView } from './autopilot-view.js';
+import { acceptsDrop, readDrop, type DropPayload } from './drop.js';
 
 type Saved = { panes?: Record<string, unknown>; columnWeights?: Record<string, number[]>; theme?: ThemeId; catchup?: boolean; autopilot?: boolean; [key: string]: unknown };
 interface ViewApi { postMessage(message: unknown): void; getState(): Saved | undefined; setState(state: Saved): void }
@@ -35,6 +36,7 @@ export async function startWorkspace() {
     const index = waitingChats.indexOf(active); const id = waitingChats[(index + 1) % waitingChats.length];
     if (id) { toChats(); post({ type: 'activateChat', id }); }
   });
+  watchDrops(() => frames.get(active));
   const remote = document.getElementById('remoteIndicator');
   const connectionsButton = document.getElementById('connections') as HTMLButtonElement;
   let remoteSheet: RemoteSheet | undefined;
@@ -57,15 +59,20 @@ export async function startWorkspace() {
     remote.setAttribute('aria-label', sheet.connected ? 'Telegram online' : 'Telegram offline');
     remote.title = `Phone remote: ${[sheet.status, sheet.paired ? `Paired with ${sheet.paired}.` : 'No phone paired.'].filter(Boolean).join(' ')}`;
   };
-  // VS Code's resource service worker serves the outer webview, but not its srcdoc descendants.
-  // Read the trusted build assets in the outer page and embed them using the existing CSP nonce.
   let template = (document.getElementById('chatTemplate') as HTMLTemplateElement).content.textContent!;
-  const assets = new DOMParser().parseFromString(template, 'text/html');
-  const script = assets.querySelector('script[src]')!;
-  const read = async (url: string) => { const response = await fetch(url); if (!response.ok) throw new Error(`Could not load chat assets (${response.status}).`); return response.text(); };
-  const [code, styles] = await Promise.all([read(script.getAttribute('src')!), Promise.all([...assets.querySelectorAll('link[rel="stylesheet"]')].map(async link => ({ html: link.outerHTML, css: await read(link.getAttribute('href')!) }))) ]);
-  template = template.replace(script.outerHTML, `<script nonce="${document.body.dataset.nonce}">${code.replace(/<\/script/gi, '<\\/script')}<\/script>`);
-  for (const style of styles) template = template.replace(style.html, `<style nonce="${document.body.dataset.nonce}">${style.css.replace(/<\/style/gi, '<\\/style')}</style>`);
+  // A page that may not run inline scripts (the Chrome extension) names an external pane bridge, and its chat panes
+  // load the view script and styles from their own URLs, which it serves to srcdoc documents too.
+  const paneBridge = document.body.dataset.paneBridge;
+  if (!paneBridge) {
+    // VS Code's resource service worker serves the outer webview, but not its srcdoc descendants.
+    // Read the trusted build assets in the outer page and embed them using the existing CSP nonce.
+    const assets = new DOMParser().parseFromString(template, 'text/html');
+    const script = assets.querySelector('script[src]')!;
+    const read = async (url: string) => { const response = await fetch(url); if (!response.ok) throw new Error(`Could not load chat assets (${response.status}).`); return response.text(); };
+    const [code, styles] = await Promise.all([read(script.getAttribute('src')!), Promise.all([...assets.querySelectorAll('link[rel="stylesheet"]')].map(async link => ({ html: link.outerHTML, css: await read(link.getAttribute('href')!) }))) ]);
+    template = template.replace(script.outerHTML, `<script nonce="${document.body.dataset.nonce}">${code.replace(/<\/script/gi, '<\\/script')}<\/script>`);
+    for (const style of styles) template = template.replace(style.html, `<style nonce="${document.body.dataset.nonce}">${style.css.replace(/<\/style/gi, '<\\/style')}</style>`);
+  }
   let active = 'main';
   let layoutKey = '';
   let gridKey = '';
@@ -325,7 +332,8 @@ export async function startWorkspace() {
         frame = document.createElement('iframe'); frame.dataset.chat = chat.id;
         frame.allow = 'microphone; autoplay';
         const id = JSON.stringify(chat.id);
-        const bridge = `<script nonce="${document.body.dataset.nonce}">window.acquireVsCodeApi = () => window.parent.jarvisPanes.acquire(${id}); document.addEventListener('pointerdown', () => window.parent.jarvisPanes.acquire(${id}).activate(), true); document.addEventListener('focusin', () => window.parent.jarvisPanes.acquire(${id}).activate());<\/script>`;
+        // The external bridge reads the pane id from the frame's data-chat attribute.
+        const bridge = paneBridge ? `<script nonce="${document.body.dataset.nonce}" src="${paneBridge}"></script>` : `<script nonce="${document.body.dataset.nonce}">window.acquireVsCodeApi = () => window.parent.jarvisPanes.acquire(${id}); document.addEventListener('pointerdown', () => window.parent.jarvisPanes.acquire(${id}).activate(), true); document.addEventListener('focusin', () => window.parent.jarvisPanes.acquire(${id}).activate());<\/script>`;
         frame.srcdoc = template.replace('</head>', `${bridge}</head>`);
         frames.set(chat.id, frame); container.append(frame);
       }
@@ -350,6 +358,33 @@ export async function startWorkspace() {
   post({ type: 'autopilot', action: 'status' });
   if (saved.catchup === true) showCatchup(true);
   else if (saved.autopilot === true) showAutopilot(true);
+}
+
+/**
+ * VS Code's webview shell listens for drags on this page (not inside the chat frames). On the first file `dragenter`
+ * that no page handler called preventDefault() on, it turns the whole webview's pointer events off so the workbench can
+ * take the drop, and the chats never see it. So this page accepts supported drags in the capture phase, before the
+ * shell's listener runs, and hands drops that land on its own chrome (bar, gutters, edges) to the chat in front.
+ */
+function watchDrops(activeFrame: () => HTMLIFrameElement | undefined) {
+  const body = document.body;
+  const accept = (event: DragEvent) => {
+    const types = [...(event.dataTransfer?.types ?? [])];
+    if (!event.dataTransfer || !acceptsDrop(types)) return false;
+    event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; return true;
+  };
+  for (const type of ['dragenter', 'dragover'] as const) window.addEventListener(type, event => { if (accept(event)) body.classList.add('dropTarget'); }, true);
+  // Moving into a chat frame leaves this document (relatedTarget null); the chat then shows its own drop overlay.
+  window.addEventListener('dragleave', event => { if (!event.relatedTarget) body.classList.remove('dropTarget'); }, true);
+  window.addEventListener('dragend', () => body.classList.remove('dropTarget'), true);
+  window.addEventListener('drop', event => {
+    if (!accept(event)) return;
+    body.classList.remove('dropTarget');
+    // Read now: the data is only available during the event. Chat frames are same-origin srcdoc documents.
+    const payload = readDrop(event.dataTransfer!);
+    const target = activeFrame()?.contentWindow as (Window & { jarvisDrop?: (payload: DropPayload) => void }) | null | undefined;
+    target?.jarvisDrop?.(payload);
+  }, true);
 }
 
 interface WindowState { maximized: boolean; fullScreen: boolean; focused: boolean; folder: string }

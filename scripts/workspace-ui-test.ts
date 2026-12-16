@@ -43,6 +43,7 @@ try {
               if (action.activate) window.state(id).chat.agent = action.agent;
               window.emit({ type: 'pane', id, message: { type: 'view', state: window.state(id) } });
             }
+            if (action.type === 'mention') window.emit({ type: 'pane', id, message: { type: 'mentions', seq: action.seq, items: [{ kind: 'symbol', label: 'readTotal', detail: 'Function · src/checkout.ts:12', ref: { kind: 'symbol', uri: 'file:///repo/src/checkout.ts', name: 'readTotal', line: 11 } }] } });
             if (action.type === 'image') {
               window.state(id).chat.attachments.push({ id: id + window.state(id).chat.attachments.length, label: action.name, preview: 'data:' + action.mimeType + ';base64,' + action.base64 });
               window.emit({ type: 'pane', id, message: { type: 'view', state: window.state(id) } });
@@ -112,6 +113,88 @@ try {
     await first.locator('#attachments img').nth(1).waitFor();
     await page.waitForFunction(() => [...document.querySelector('iframe')!.contentDocument!.querySelectorAll('img')].every(image => image.naturalWidth > 0));
     assert.equal(await first.locator('body').evaluate(node => getComputedStyle(node).color), theme === 'dark' ? 'rgb(204, 204, 204)' : 'rgb(51, 51, 51)');
+    if (app === 'vscode') {
+      const contextPosts = () => page.evaluate(() => (window as any).posted.filter((message: any) => message.type === 'pane' && message.message.type === 'attachContext').map((message: any) => message.message));
+      // The root cause of broken drops: VS Code's webview shell turns the whole webview's pointer events off on the first
+      // file dragenter on the workspace page that nothing accepted. The page must accept it first.
+      const accepted = await page.evaluate(() => {
+        const data = new DataTransfer(); data.items.add(new File(['notes'], 'notes.md', { type: 'text/markdown' }));
+        const event = new DragEvent('dragenter', { dataTransfer: data, bubbles: true, cancelable: true });
+        document.querySelector('.chatWorkspaceBar')!.dispatchEvent(event);
+        return event.defaultPrevented && document.body.classList.contains('dropTarget');
+      });
+      assert.ok(accepted, 'the workspace page accepts a file dragenter before VS Code takes the drag');
+      // A drag from the Explorer (Shift held) carries URIs only; dropped on the workspace bar, it goes to the chat in front.
+      await page.evaluate(() => {
+        const data = new DataTransfer();
+        data.setData('ResourceURLs', JSON.stringify(['file:///repo/src/checkout.ts', 'file:///repo/src']));
+        data.setData('text/uri-list', 'file:///repo/src/checkout.ts');
+        document.querySelector('.chatWorkspaceBar')!.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }));
+      });
+      await page.waitForFunction(() => (window as any).posted.some((message: any) => message.type === 'pane' && message.message.type === 'attachContext'));
+      assert.deepEqual((await contextPosts()).at(-1), { type: 'attachContext', refs: [{ kind: 'uri', uri: 'file:///repo/src/checkout.ts' }, { kind: 'uri', uri: 'file:///repo/src' }] });
+      assert.equal(await page.evaluate(() => document.body.classList.contains('dropTarget')), false);
+      // Inside a chat: an editor tab drag shows the overlay (without dimming the chat) and attaches by URI.
+      const overlay = await first.locator('body').evaluate(() => {
+        const data = new DataTransfer(); data.setData('CodeEditors', JSON.stringify([{ resource: { $mid: 1, scheme: 'untitled', path: 'Untitled-1' } }]));
+        const event = new DragEvent('dragenter', { dataTransfer: data, bubbles: true, cancelable: true });
+        document.getElementById('log')!.dispatchEvent(event);
+        const app = document.querySelector<HTMLElement>('.app')!;
+        const result = { prevented: event.defaultPrevented, text: app.dataset.drop, shown: app.classList.contains('dropTarget'), opacity: getComputedStyle(app).opacity };
+        document.getElementById('log')!.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }));
+        return { ...result, after: app.classList.contains('dropTarget') };
+      });
+      assert.deepEqual(overlay, { prevented: true, text: 'Drop to attach from VS Code', shown: true, opacity: '1', after: false }, 'tab drags are accepted, labelled, and do not dim the chat');
+      await page.waitForFunction(() => (window as any).posted.filter((message: any) => message.type === 'pane' && message.message.type === 'attachContext').length === 2);
+      assert.deepEqual((await contextPosts()).at(-1), { type: 'attachContext', refs: [{ kind: 'uri', uri: 'untitled:Untitled-1' }] });
+      // A file from the OS carries its contents, read in the view and validated by the host like a picked file.
+      await first.locator('#input').evaluate(node => {
+        const data = new DataTransfer(); data.items.add(new File(['# Notes'], 'notes.md', { type: 'text/markdown' }));
+        node.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }));
+      });
+      await page.waitForFunction(() => (window as any).posted.some((message: any) => message.type === 'pane' && message.message.type === 'file' && message.message.name === 'notes.md'));
+      assert.equal(await page.evaluate(() => atob((window as any).posted.find((message: any) => message.message?.type === 'file').message.base64)), '# Notes');
+      // Dragging plain text is left to the textarea.
+      assert.equal(await first.locator('#input').evaluate(node => {
+        const data = new DataTransfer(); data.setData('text/plain', 'words');
+        const event = new DragEvent('dragover', { dataTransfer: data, bubbles: true, cancelable: true }); node.dispatchEvent(event); return event.defaultPrevented;
+      }), false);
+
+      // Suggestions name what the editor shows; nothing is attached until one is clicked.
+      await page.evaluate(() => (window as any).emit({ type: 'pane', id: 'main', message: { type: 'editorContext', context: {
+        active: { uri: 'file:///repo/src/checkout.ts', label: 'src/checkout.ts' }, selection: { label: 'checkout.ts:4-9' },
+        tabs: [{ uri: 'file:///repo/README.md', label: 'README.md' }], problems: { file: 2, workspace: 5 }, git: true, terminal: { label: 'npm test' } } } }));
+      await first.locator('#input').focus();
+      await first.locator('#contextSuggestions .contextChip').nth(2).waitFor();
+      assert.deepEqual(await first.locator('#contextSuggestions .contextChip').allInnerTexts(), ['checkout.ts', 'checkout.ts:4-9', '2 problems']);
+      const before = (await contextPosts()).length;
+      await first.locator('#contextSuggestions .contextChip').first().click();
+      await page.waitForFunction(count => (window as any).posted.filter((message: any) => message.type === 'pane' && message.message.type === 'attachContext').length > count, before);
+      assert.deepEqual((await contextPosts()).at(-1), { type: 'attachContext', refs: [{ kind: 'uri', uri: 'file:///repo/src/checkout.ts' }] });
+      // @-mentions: open tabs and context by name at once, files and symbols from the host.
+      await first.locator('#input').fill('Compare @REA');
+      await first.locator('#mentionSuggestions .mentionOption').first().waitFor();
+      assert.equal(await first.locator('#input').getAttribute('aria-controls'), 'mentionSuggestions');
+      assert.match(await first.locator('#mentionSuggestions .mentionOption').first().innerText(), /@README\.md/);
+      await page.screenshot({ path: `.tmp/ui/${app}-${theme}-mentions.png`, animations: 'disabled' });
+      await first.locator('#input').press('Enter');
+      assert.equal(await first.locator('#input').inputValue(), 'Compare @README.md ', 'Enter picks the mention instead of sending');
+      assert.equal(await first.locator('#mentionSuggestions').isVisible(), false);
+      assert.deepEqual((await contextPosts()).at(-1), { type: 'attachContext', refs: [{ kind: 'uri', uri: 'file:///repo/README.md' }] });
+      await first.locator('#input').press('End'); await first.locator('#input').pressSequentially('@readT');
+      await first.locator('#mentionSuggestions .mentionOption', { hasText: '@readTotal' }).waitFor();
+      await first.locator('#input').press('Tab');
+      assert.deepEqual((await contextPosts()).at(-1), { type: 'attachContext', refs: [{ kind: 'symbol', uri: 'file:///repo/src/checkout.ts', name: 'readTotal', line: 11 }] });
+      await first.locator('#input').fill('@ter');
+      await first.locator('#mentionSuggestions .mentionOption', { hasText: '@terminal' }).waitFor();
+      await first.locator('#input').press('Escape');
+      assert.equal(await first.locator('#mentionSuggestions').isVisible(), false, 'Escape closes the list without stopping work');
+      await first.locator('#attach').click();
+      assert.ok(await first.locator('#attachMenu [data-context="git"]').isVisible() && await first.locator('#attachMenu .menuHint').isVisible());
+      await first.locator('#attachMenu [data-context="git"]').click();
+      assert.deepEqual((await contextPosts()).at(-1), { type: 'attachContext', refs: [{ kind: 'git' }] });
+      await first.locator('#input').fill('Draft for first chat');
+    }
     assert.equal(await page.isVisible('#remoteIndicator'), false, 'no phone remote indicator until the desktop reports one');
     {
       assert.equal(await page.locator('#connectSession').count(), 0, 'connecting a chat lives in the Connections dialog');

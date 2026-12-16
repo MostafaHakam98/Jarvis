@@ -6,6 +6,7 @@ import { CatchupService } from './catchup/service.js';
 import type { AgentId } from './agents/types.js';
 import type { Disposable, Memento, Platform, Settings } from './platform.js';
 import type { RemoteRequest, TurnContext } from './chat.js';
+import type { ContextRef } from './context-format.js';
 import { ActionFailure } from '@jarvis/audio/errors';
 import { PANE_ID } from './workspace-stores.js';
 import { smartSessionTitle } from './session-names.js';
@@ -453,6 +454,10 @@ export class ChatWorkspace {
 
   toggleVoice() { void this.handle({ type: 'mic' }); }
   attach(kind: 'selection' | 'file') { void this.handle({ type: 'attach', kind }); }
+  /** Editor commands (Add to Jarvis chat, Fix with Jarvis, ...) attach to the chat in front. */
+  attachContext(refs: ContextRef[]) { if (refs.length) void this.handle({ type: 'attachContext', refs: refs.slice(0, 50) }); }
+  /** Adds words to the active chat's composer without sending them. */
+  draft(text: string) { this.publish(this.current, { type: 'transcript', text, send: false }); }
   newConversation() { void this.receive({ type: 'createChat' }); }
   pickConversation() { void this.handle({ type: 'pickConversation' }); }
   focusComposer() { this.publish(this.current, { type: 'focus' }); }

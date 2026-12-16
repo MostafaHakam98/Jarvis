@@ -73,6 +73,43 @@
         "title": "Jarvis: Add current file to the request"
       },
       {
+        "command": "jarvis.addToChat",
+        "title": "Add to Jarvis Chat",
+        "category": "Jarvis",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "jarvis.addFileProblems",
+        "title": "Add Problems in This File to Jarvis Chat",
+        "category": "Jarvis"
+      },
+      {
+        "command": "jarvis.addProblems",
+        "title": "Add All Problems to Jarvis Chat",
+        "category": "Jarvis"
+      },
+      {
+        "command": "jarvis.addGitChanges",
+        "title": "Add Git Changes to Jarvis Chat",
+        "category": "Jarvis",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "jarvis.addTerminalOutput",
+        "title": "Add Last Terminal Command to Jarvis Chat",
+        "category": "Jarvis"
+      },
+      {
+        "command": "jarvis.addOpenTabs",
+        "title": "Add Open Tabs to Jarvis Chat",
+        "category": "Jarvis"
+      },
+      {
+        "command": "jarvis.fixWithJarvis",
+        "title": "Fix with Jarvis",
+        "category": "Jarvis"
+      },
+      {
         "command": "jarvis.newConversation",
         "title": "Jarvis: New conversation"
       },
@@ -103,6 +140,12 @@
         "key": "ctrl+alt+space",
         "mac": "cmd+alt+space",
         "when": "!terminalFocus"
+      },
+      {
+        "command": "jarvis.addToChat",
+        "key": "ctrl+alt+j",
+        "mac": "cmd+alt+j",
+        "when": "editorTextFocus"
       }
     ],
     "menus": {
@@ -111,6 +154,43 @@
           "command": "jarvis.askSelection",
           "when": "editorHasSelection && resourceScheme == file",
           "group": "navigation@12"
+        },
+        {
+          "command": "jarvis.addToChat",
+          "when": "resourceScheme =~ /^(file|untitled|vscode-remote)$/",
+          "group": "navigation@13"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "jarvis.addToChat",
+          "group": "navigation@20"
+        }
+      ],
+      "editor/title/context": [
+        {
+          "command": "jarvis.addToChat",
+          "when": "resourceScheme =~ /^(file|untitled|vscode-remote)$/",
+          "group": "1_jarvis@1"
+        }
+      ],
+      "scm/title": [
+        {
+          "command": "jarvis.addGitChanges",
+          "when": "scmProvider == git",
+          "group": "9_jarvis@1"
+        }
+      ],
+      "terminal/context": [
+        {
+          "command": "jarvis.addTerminalOutput",
+          "group": "navigation@100"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "jarvis.fixWithJarvis",
+          "when": "editorTextFocus"
         }
       ]
     },
@@ -452,6 +532,18 @@
           "maximum": 3000,
           "scope": "application",
           "description": "Pause before automatic VS Code suggestions, in milliseconds. At most one automatic request starts every three seconds."
+        },
+        "jarvis.terminalCapture": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "Keep the last command of each VS Code terminal and its output (the last 64 KB) in memory, so you can attach it with @terminal or \"Add Last Terminal Command to Jarvis Chat\". It never leaves VS Code unless you attach it, and needs terminal shell integration (on by default)."
+        },
+        "jarvis.problemQuickFix": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "Offer \"Fix with Jarvis\" as a quick fix on errors and warnings. It attaches the problem and the code around it to the chat and drafts a request; nothing is sent until you send it."
         }
       }
     }

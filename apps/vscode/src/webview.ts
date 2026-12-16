@@ -22,6 +22,8 @@ import { answerLanguage, readAloudText, spokenPart } from './speech-text.js';
 import { Orb, type OrbState } from './orb.js';
 import { doing, summarize } from './activity.js';
 import { enter, exit, rows, visible } from './motion.js';
+import { acceptsDrop, bundleFolder, fromEditor, readDrop, type DropPayload } from './drop.js';
+import type { ContextRef, EditorSuggestions, MentionItem } from './context-format.js';
 
 type SavedView = { draft?: string; skill?: string; theme?: ThemeId; sections?: Record<string, boolean>; tableWidths?: Record<string, number[]>; display?: { thinking: boolean; compact: boolean; follow: boolean; wide?: boolean; finalOnly?: boolean } };
 declare function acquireVsCodeApi(): { postMessage(message: unknown): void; getState(): SavedView | undefined; setState(state: SavedView): void; getTheme?(): ThemeId; setTheme?(theme: ThemeId): void; onThemeChanged?(listener: (theme: ThemeId) => void): void };
@@ -86,6 +88,16 @@ let voiceGeneration = 0;
 let pendingAttachments = 0;
 let hostAttaching = false;
 let uploads = Promise.resolve();
+/** What the editor offers as context (VS Code only); names, never contents. */
+let editorContext: EditorSuggestions | undefined;
+/** @-mention popup: host results answer the query with the matching sequence number. */
+let mentionIndex = 0;
+let mentionDismissed = false;
+let mentionSeq = 0;
+let mentionQuery = '';
+let mentionTimer: ReturnType<typeof setTimeout> | undefined;
+let mentionHost: { query: string; items: MentionItem[] } = { query: '', items: [] };
+let mentionMatches: MentionItem[] = [];
 const speech = new SpeechOutput(post);
 const orb = new Orb($<HTMLCanvasElement>('orb'));
 speech.onPart = (text, envelope) => {
@@ -1185,10 +1197,17 @@ function renderViewContent() {
 
   const chips = $('attachments');
   rows(chips, chat.attachments, item => {
-    const chip = element('span', 'chip removable', `${item.preview ? `<img src="${escapeHtml(item.preview)}" alt="${escapeHtml(item.label)}">` : ''}<span>${escapeHtml(item.label)}</span><button aria-label="Remove ${escapeHtml(item.label)}">${icon('x')}</button>`);
-    chip.querySelector('button')!.addEventListener('click', () => post({ type: 'detach', id: item.id }));
+    // Every attachment can be opened to see exactly what will be sent, and removed.
+    const chip = element('span', 'chip removable');
+    const open = element('button', 'chipOpen', `${item.preview ? `<img src="${escapeHtml(item.preview)}" alt="">` : icon('file')}<span>${escapeHtml(item.label)}</span>`);
+    open.title = `View what will be sent: ${item.label}`; open.setAttribute('aria-label', `View attachment ${item.label}`);
+    open.addEventListener('click', () => viewAttachment(item));
+    const remove = element('button', '', icon('x')); remove.setAttribute('aria-label', `Remove ${item.label}`); remove.title = 'Remove';
+    remove.addEventListener('click', () => post({ type: 'detach', id: item.id }));
+    chip.append(open, remove);
     return chip;
-  }, (before, after) => before.label === after.label && before.preview === after.preview);
+  }, (before, after) => before.label === after.label && before.preview === after.preview && before.detail === after.detail);
+  renderContextSuggestions();
   $('autoSend').setAttribute('aria-checked', String(view.autoSend));
   $('liveLabel').textContent = live ? 'End voice chat' : 'Voice chat';
   $('live').title = live ? 'End the voice conversation (Esc)' : 'Talk back and forth: replies are read aloud and the mic reopens';
@@ -1249,9 +1268,14 @@ function send(voice = false) {
 function resize() { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 220)}px`; }
 input.value = saved?.draft ?? '';
 resize();
-input.addEventListener('input', () => { slashDismissed = false; skillIndex = 0; if (!matchesSelectedSkill(input.value)) selectedSkill = undefined; resize(); renderSkillSuggestions(); persist(); });
+input.addEventListener('input', () => { slashDismissed = false; skillIndex = 0; mentionDismissed = false; mentionIndex = 0; if (!matchesSelectedSkill(input.value)) selectedSkill = undefined; resize(); renderSkillSuggestions(); searchMentions(); renderMentions(); persist(); });
 input.addEventListener('keydown', event => {
   if (event.isComposing) return;
+  if (!$('mentionSuggestions').hidden) {
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); mentionDismissed = true; renderMentions(); return; }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); mentionIndex = Math.max(0, Math.min(mentionMatches.length - 1, mentionIndex + (event.key === 'ArrowDown' ? 1 : -1))); renderMentions(); return; }
+    if ((event.key === 'Enter' && !event.shiftKey || event.key === 'Tab') && mentionMatches[mentionIndex]) { event.preventDefault(); useMention(mentionMatches[mentionIndex]!); return; }
+  }
   if (!$('skillSuggestions').hidden) {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); slashDismissed = true; renderSkillSuggestions(); return; }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); skillIndex = Math.max(0, Math.min(matches.length - 1, skillIndex + (event.key === 'ArrowDown' ? 1 : -1))); renderSkillSuggestions(); return; }
@@ -1461,6 +1485,12 @@ menus.options.querySelectorAll<HTMLButtonElement>('[data-display]').forEach(butt
   persist(); renderView(); if (key === 'follow' && display.follow && nearBottom()) followPaused = false;
 })));
 menus.attach.querySelectorAll<HTMLButtonElement>('[data-attach]').forEach(button => button.addEventListener('click', () => { closeMenus(); if (button.dataset.attach === 'browse' && view?.workspace) { hostAttaching = true; renderView(); } post({ type: 'attach', kind: button.dataset.attach as 'selection' | 'file' | 'browse' }); }));
+const contextRefs: Record<string, () => ContextRef> = {
+  problems: () => ({ kind: 'problems', scope: 'file' }), tabs: () => ({ kind: 'tabs' }), git: () => ({ kind: 'git' }), terminal: () => ({ kind: 'terminal' }),
+};
+menus.attach.querySelectorAll<HTMLButtonElement>('[data-context]').forEach(button => button.addEventListener('click', () => {
+  closeMenus(); const ref = contextRefs[button.dataset.context!]; if (ref) attachContext(ref());
+}));
 menus.mode.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach(button => button.addEventListener('click', () => { closeMenus(); post({ type: 'mode', mode: button.dataset.mode as Mode }); }));
 menus.refine.querySelectorAll<HTMLButtonElement>('[data-refine]').forEach(button => button.addEventListener('click', () => { closeMenus(); post({ type: 'refine', mode: button.dataset.refine as RefineMode }); }));
 input.addEventListener('paste', event => {
@@ -1519,7 +1549,7 @@ function queueRow(item: QueueRow): HTMLElement {
   row.append(now, edit, remove); return row;
 }
 /** Shows an attachment of a queued request: the image itself, or the text that will be sent. */
-function viewAttachment(file: NonNullable<QueueRow['files']>[number]) {
+function viewAttachment(file: { label: string; preview?: string | undefined; detail?: string | undefined }) {
   const body = file.preview
     ? Object.assign(document.createElement('img'), { src: file.preview, alt: file.label, className: 'attachmentView' })
     : element('pre', 'attachmentText', escapeHtml(file.detail || 'No preview for this attachment.'));
@@ -1551,12 +1581,16 @@ function queueEditor(item: QueueRow): HTMLElement {
     if (text) { area.setRangeText(text, area.selectionStart, area.selectionEnd, 'end'); queueDrafts.set(item.id, area.value); }
     queueFiles(images, true, item.id);
   });
-  box.addEventListener('dragover', event => { if (event.dataTransfer?.types.includes('Files')) { event.preventDefault(); event.stopPropagation(); box.classList.add('dragging'); } });
-  box.addEventListener('dragleave', event => { if (!box.contains(event.relatedTarget as Node | null)) box.classList.remove('dragging'); });
+  // Drops here go to this queued request rather than the composer.
+  for (const type of ['dragenter', 'dragover'] as const) box.addEventListener(type, event => {
+    if (!event.dataTransfer || !acceptsDrop([...event.dataTransfer.types])) return;
+    event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = 'copy'; box.classList.add('dropTarget'); endDrag();
+  });
+  box.addEventListener('dragleave', event => { if (!box.contains(event.relatedTarget as Node | null)) box.classList.remove('dropTarget'); });
   box.addEventListener('drop', event => {
-    event.preventDefault(); event.stopPropagation(); box.classList.remove('dragging'); dropArea.classList.remove('dragging');
-    const files = [...(event.dataTransfer?.files ?? [])];
-    if (files.length) queueFiles(files, false, item.id);
+    if (!event.dataTransfer || !acceptsDrop([...event.dataTransfer.types])) return;
+    event.preventDefault(); event.stopPropagation(); box.classList.remove('dropTarget'); endDrag();
+    acceptDrop(readDrop(event.dataTransfer), item.id);
   });
   const chips = element('div', 'chips');
   for (const file of item.files ?? []) {
@@ -1570,7 +1604,7 @@ function queueEditor(item: QueueRow): HTMLElement {
   }
   const actions = element('div', 'queueEditorActions');
   const add = element('button', 'chipButton', `${icon('clip')}<span>Add files</span>`);
-  add.title = 'Attach images or text files. You can also paste or drop images here.';
+  add.title = 'Attach files or images. You can also paste images or drop files here.';
   add.addEventListener('click', () => post({ type: 'attach', kind: 'browse', queued: item.id }));
   const cancelButton = element('button', 'secondary', 'Cancel'); cancelButton.title = 'Discard changes (Esc)';
   cancelButton.addEventListener('click', cancel);
@@ -1603,23 +1637,63 @@ function queueFiles(files: File[], imagesOnly = false, queued?: string) {
     }
   });
 }
+/** A folder from the OS: its small text files as one attachment (the view cannot know its path). */
+function queueFolder(entry: FileSystemEntry, queued?: string) {
+  pendingAttachments++; renderView();
+  uploads = uploads.then(async () => {
+    try {
+      const bundle = await bundleFolder(entry);
+      if (!bundle.included) { showToast(`${entry.name}: no text files small enough to include. Drop the files you need, or drag the folder from the VS Code Explorer (hold Shift) to attach a listing.`, true); return; }
+      post({ type: 'file', name: bundle.name, base64: await toBase64(new Blob([bundle.text])), ...(queued ? { queued } : {}) });
+    } catch { showToast(`Could not read the folder ${entry.name}.`, true); }
+    finally { pendingAttachments--; renderView(); }
+  });
+}
+/**
+ * Attaches what a drop holds. Drags from VS Code carry URIs, which the host reads (workspace labels, unsaved editors,
+ * folders, remote files). OS drops carry contents, read here and validated by the host like picked files.
+ */
+function acceptDrop(payload: DropPayload, queued?: string) {
+  const files = payload.uris.filter(uri => !/^https?:/i.test(uri));
+  if (files.length && (payload.editor || !payload.files.length)) {
+    if (desktop) { showToast('Drop files from your file manager, or use the paperclip.'); return; }
+    if (files.length > 50) showToast(`Jarvis attaches up to 50 dropped items at a time; the first 50 of ${files.length} were added.`, true);
+    post({ type: 'attachContext', refs: files.slice(0, 50).map(uri => ({ kind: 'uri' as const, uri })), ...(queued ? { queued } : {}) });
+    return;
+  }
+  if (payload.files.length) {
+    const plain = payload.files.flatMap(item => item.file && !item.entry ? [item.file] : []);
+    // The host enforces the existing count limit per file, so duplicates and valid files still get a chance.
+    if (plain.length) queueFiles(plain, false, queued);
+    for (const item of payload.files) if (item.entry) queueFolder(item.entry, queued);
+    return;
+  }
+  // A dragged web link: put it in the request rather than attaching it.
+  const links = payload.uris.filter(uri => /^https?:/i.test(uri));
+  if (links.length && !queued) { input.setRangeText(`${links.join(' ')} `, input.selectionStart, input.selectionEnd, 'end'); resize(); persist(); input.focus(); return; }
+  showToast('Nothing to attach in this drop. Drop files or folders, or use the paperclip.');
+}
+/** The workspace page forwards drops that land outside every chat to the chat in front. */
+(window as unknown as { jarvisDrop?: (payload: DropPayload) => void }).jarvisDrop = payload => acceptDrop(payload);
 const dropArea = document.querySelector<HTMLElement>('.app')!;
-dropArea.addEventListener('dragover', event => {
-  if (!event.dataTransfer?.types.includes('Files')) return;
-  event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; dropArea.classList.add('dragging');
+const endDrag = () => dropArea.classList.remove('dropTarget');
+/**
+ * Supported drags are accepted on dragenter as well as dragover, anywhere in the document, so a drag never reaches
+ * the browser default (inserting a path into the textarea) and the overlay shows wherever it enters.
+ */
+for (const type of ['dragenter', 'dragover'] as const) document.addEventListener(type, event => {
+  const types = [...(event.dataTransfer?.types ?? [])];
+  if (!event.dataTransfer || !acceptsDrop(types)) return;
+  event.preventDefault(); event.dataTransfer.dropEffect = 'copy';
+  if (type === 'dragenter') dropArea.dataset.drop = fromEditor(types) ? 'Drop to attach from VS Code' : 'Drop to attach files, folders or images';
+  dropArea.classList.add('dropTarget');
 });
-dropArea.addEventListener('dragleave', event => { if (!dropArea.contains(event.relatedTarget as Node | null)) dropArea.classList.remove('dragging'); });
-dropArea.addEventListener('drop', event => {
-  event.preventDefault(); dropArea.classList.remove('dragging');
-  const items = [...(event.dataTransfer?.items ?? [])].filter(item => item.kind === 'file');
-  const files = items.length ? items.flatMap(item => {
-    const entry = item.webkitGetAsEntry?.();
-    if (entry?.isDirectory) { showToast(`${entry.name}: Drop individual files rather than folders.`, true); return []; }
-    const file = item.getAsFile(); return file ? [file] : [];
-  }) : [...(event.dataTransfer?.files ?? [])];
-  if (!files.length) { showToast('Drop file contents here, or attach files with the paperclip.'); return; }
-  // The host enforces the existing count limit per file, so duplicates and valid files still get a chance.
-  queueFiles(files);
+document.addEventListener('dragleave', event => { if (!event.relatedTarget || !document.documentElement.contains(event.relatedTarget as Node)) endDrag(); });
+document.addEventListener('dragend', endDrag);
+document.addEventListener('drop', event => {
+  if (!event.dataTransfer || !acceptsDrop([...event.dataTransfer.types])) return;
+  event.preventDefault(); endDrag();
+  acceptDrop(readDrop(event.dataTransfer));
 });
 document.addEventListener('click', event => {
   const link = (event.target as Element).closest<HTMLAnchorElement>('a[href]');
@@ -1630,6 +1704,7 @@ document.addEventListener('click', event => {
     else if (/^https?:\/\//.test(link.href)) post({ type: 'openExternal', url: link.href });
   }
   closeMenus(); if (event.target !== input && !(event.target as HTMLElement).closest('#skillSuggestions')) { slashDismissed = true; renderSkillSuggestions(); }
+  if (event.target !== input && !(event.target as HTMLElement).closest('#mentionSuggestions') && !$('mentionSuggestions').hidden) { mentionDismissed = true; renderMentions(); }
 });
 document.addEventListener('keydown', event => {
   if (event.key !== 'Escape') return;
@@ -1911,6 +1986,104 @@ function useSkill(skill: SkillChoice) {
   selectedSkill = skill.id; slashDismissed = true; closeSheet?.(); input.focus();
   input.setSelectionRange(input.value.length, input.value.length); resize(); renderSkillSuggestions(); persist();
 }
+// ---- Editor context: suggestions and @-mentions (VS Code only) -----------------------------------------------------
+// Only names travel to the view. The host reads a file, a diff or terminal output only once the user attaches it, and
+// every attachment shows as a chip that can be opened and removed before sending.
+
+const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1) || path;
+function attachContext(ref: ContextRef) { post({ type: 'attachContext', refs: [ref] }); }
+
+/** Ghost chips for what the editor shows right now: the file, the selection, its problems. Clicking one attaches it. */
+function renderContextSuggestions() {
+  const row = $('contextSuggestions');
+  const context = editorContext;
+  const attached = view?.chat.attachments.map(item => item.label) ?? [];
+  const items: { label: string; title: string; glyph: keyof typeof icons; ref: ContextRef }[] = [];
+  if (context && view?.workspace) {
+    if (context.active && !attached.includes(context.active.label)) items.push({ label: baseName(context.active.label), title: `Add ${context.active.label}`, glyph: 'file', ref: { kind: 'uri', uri: context.active.uri } });
+    if (context.selection && !attached.some(label => label.endsWith(context.selection!.label))) items.push({ label: context.selection.label, title: `Add the selected code (${context.selection.label})`, glyph: 'diff', ref: { kind: 'selection' } });
+    if (context.problems.file) items.push({ label: `${context.problems.file} ${context.problems.file === 1 ? 'problem' : 'problems'}`, title: 'Add the errors and warnings VS Code reports in this file', glyph: 'alert', ref: { kind: 'problems', scope: 'file' } });
+  }
+  const key = JSON.stringify(items.map(item => [item.label, item.title]));
+  if (row.dataset.key === key) return;
+  row.dataset.key = key;
+  visible(row, items.length > 0, false);
+  row.replaceChildren(...items.map(item => {
+    const button = element('button', 'contextChip', `${icon('plus')}<span>${escapeHtml(item.label)}</span>`);
+    button.title = `${item.title}. Nothing is sent until you add it.`; button.setAttribute('aria-label', item.title);
+    button.addEventListener('mousedown', event => event.preventDefault()); // Keeps the caret in the composer.
+    button.addEventListener('click', () => attachContext(item.ref));
+    return button;
+  }));
+}
+
+/** The @word being typed at the caret, if any. */
+const mentionToken = () => /(?:^|\s)@([^\s@]*)$/.exec(input.value.slice(0, input.selectionStart ?? input.value.length));
+const contextGlyph: Record<ContextRef['kind'], keyof typeof icons> = { uri: 'file', selection: 'diff', symbol: 'list', problems: 'alert', tabs: 'layers', git: 'diff', terminal: 'terminal' };
+/** Context offered by name, matched like any other item. */
+function mentionCategories(context: EditorSuggestions): MentionItem[] {
+  const count = (value: number) => value ? ` · ${value}` : '';
+  return [
+    ...(context.selection ? [{ kind: 'context' as const, label: 'selection', detail: `Selected code · ${context.selection.label}`, ref: { kind: 'selection' as const } }] : []),
+    ...(context.active ? [{ kind: 'context' as const, label: 'problems', detail: `Problems in ${context.active.label}${count(context.problems.file)}`, ref: { kind: 'problems' as const, scope: 'file' as const } }] : []),
+    { kind: 'context', label: 'workspace-problems', detail: `All errors and warnings${count(context.problems.workspace)}`, ref: { kind: 'problems', scope: 'workspace' } },
+    { kind: 'context', label: 'tabs', detail: 'The list of open editor tabs', ref: { kind: 'tabs' } },
+    ...(context.git ? [{ kind: 'context' as const, label: 'git', detail: 'Uncommitted changes (git diff)', ref: { kind: 'git' as const } }] : []),
+    ...(context.terminal ? [{ kind: 'context' as const, label: 'terminal', detail: `Last terminal command · ${context.terminal.label}`, ref: { kind: 'terminal' as const } }] : []),
+  ];
+}
+let mentionPosted = { seq: 0, query: '' };
+/** Asks the host for files, folders and symbols matching the query, once typing pauses. */
+function searchMentions() {
+  const query = editorContext ? mentionToken()?.[1] ?? '' : '';
+  if (query === mentionQuery) return;
+  mentionQuery = query; clearTimeout(mentionTimer);
+  if (query) mentionTimer = setTimeout(() => { mentionPosted = { seq: ++mentionSeq, query }; post({ type: 'mention', query, seq: mentionPosted.seq }); }, 120);
+}
+function renderMentions() {
+  const popup = $('mentionSuggestions');
+  const token = editorContext && view?.workspace ? mentionToken() : null;
+  const open = !!token && !mentionDismissed;
+  visible(popup, open);
+  input.removeAttribute('aria-activedescendant');
+  if (!open) {
+    popup.replaceChildren(); mentionMatches = [];
+    input.setAttribute('aria-controls', 'skillSuggestions'); input.setAttribute('aria-expanded', String(!$('skillSuggestions').hidden)); return;
+  }
+  input.setAttribute('aria-controls', 'mentionSuggestions'); input.setAttribute('aria-expanded', 'true');
+  const query = token[1] ?? '';
+  const context = editorContext!;
+  const tabs: MentionItem[] = [...(context.active ? [context.active] : []), ...context.tabs]
+    .map(tab => ({ kind: 'tab', label: baseName(tab.label), detail: `Open tab · ${tab.label}`, ref: { kind: 'uri', uri: tab.uri } }));
+  const local = [...mentionCategories(context), ...tabs].filter(item => `${item.label} ${item.detail ?? ''}`.toLowerCase().includes(query.toLowerCase()));
+  const shown = new Set(local.flatMap(item => item.ref.kind === 'uri' ? [item.ref.uri] : []));
+  const host = query && mentionHost.query === query ? mentionHost.items.filter(item => item.ref.kind !== 'uri' || !shown.has(item.ref.uri)) : [];
+  mentionMatches = [...local.slice(0, query ? 8 : 14), ...host].slice(0, 30);
+  mentionIndex = Math.max(0, Math.min(mentionIndex, mentionMatches.length - 1));
+  popup.replaceChildren(...mentionMatches.map((item, index) => {
+    const glyph = item.kind === 'folder' ? 'folder' : item.kind === 'symbol' ? 'list' : contextGlyph[item.ref.kind];
+    const button = element('button', 'skillOption mentionOption', `<strong>${icon(glyph)}<span>@${escapeHtml(item.label)}</span></strong>${item.detail ? `<small>${escapeHtml(item.detail)}</small>` : ''}`);
+    button.id = `mention-option-${index}`; button.setAttribute('role', 'option'); button.setAttribute('aria-selected', String(index === mentionIndex));
+    button.addEventListener('mousedown', event => event.preventDefault());
+    button.addEventListener('click', () => useMention(item)); return button;
+  }));
+  if (query && mentionHost.query !== query) popup.append(element('p', 'pickEmpty', 'Searching files and symbols…'));
+  else if (!mentionMatches.length) popup.append(element('p', 'pickEmpty', 'No matching files, symbols or tabs.'));
+  if (mentionMatches[mentionIndex]) {
+    input.setAttribute('aria-activedescendant', `mention-option-${mentionIndex}`);
+    popup.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+  }
+}
+/** Replaces the typed @word with the chosen name, and attaches it as a visible, removable chip. */
+function useMention(item: MentionItem) {
+  const token = mentionToken();
+  if (!token) return;
+  const end = input.selectionStart ?? input.value.length;
+  input.setRangeText(`@${item.label.replace(/\s+/g, '-')} `, end - (token[1] ?? '').length - 1, end, 'end');
+  mentionDismissed = true; mentionQuery = ''; resize(); persist(); renderMentions(); input.focus();
+  attachContext(item.ref);
+}
+
 let skillBrowser: { filter: HTMLInputElement; list: HTMLElement; status: HTMLElement; key?: string } | undefined;
 function renderSkillBrowser() {
   if (!skillBrowser) return;
@@ -2331,6 +2504,10 @@ window.addEventListener('message', (event: MessageEvent<HostMessage>) => {
     case 'browserPreviewState': previewOpen=message.open; if(message.url)previewUrl=message.url; if(previewStatus)previewStatus.textContent=message.open?'Preview open: '+message.url:'Preview closed.'; break;
     case 'checkpointReady': lastCheckpoint = message.id; $('reviewChanges').hidden = false; break;
     case 'attaching': hostAttaching = message.active; renderView(); break;
+    case 'editorContext': editorContext = message.context; renderContextSuggestions(); renderMentions(); break;
+    case 'mentions':
+      if (message.seq === mentionPosted.seq) { mentionHost = { query: mentionPosted.query, items: message.items }; renderMentions(); }
+      break;
     case 'account': accountState = message.state; paintAccounts(); renderView(); break;
     case 'view': view = message.state; renderView(); break;
     case 'state': if (view) { view.chat = message.state; renderView(); } break;

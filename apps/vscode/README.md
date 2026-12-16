@@ -194,9 +194,31 @@ File imports copy user/assistant prose, excluding system instructions, tools and
 
 ## Add code context
 
-Click the paperclip to attach the **selected code** or the **current file**, or right-click a selection and choose **Ask Jarvis about selection**.
+Everything you add appears as a chip above the message box. Click a chip to see exactly what will be sent, or its × to remove it. Nothing from the editor reaches an agent until you add it.
 
-Drag images or UTF-8 text/code files anywhere into the chat, paste one or several images into the message box, or choose **Images or text files…** from the paperclip. Select several files at once, drop a mixed batch, or add more in later actions before sending. Dropped and picked files follow the same validation and attachment path. Invalid files are reported by name; valid files in the same batch stay attached. Each pending file has its own remove button. Images accumulate even when the clipboard reuses the same filename. Adding a text file with an existing name replaces that text attachment; an invalid replacement leaves the original intact. Folders and unsupported binary files are rejected. PNG, JPEG, WebP and GIF images are sent as native vision inputs to either agent. The same images are passed to prompt enhancement and execution, including when enhancement fails or you choose your original words. Image previews can be removed before sending. Limits: ten attachments, 5 MB per image, 32 KB per uploaded text file. Current-file context continues to reference its workspace path.
+**Drag and drop.** Drop files, folders or images anywhere on Jarvis:
+
+- From your file manager, just drop. Each file is read and checked like a picked file. A folder becomes one attachment holding its small UTF-8 files (hidden, dependency and build folders are skipped) and a list of what was left out.
+- From the VS Code Explorer or an editor tab, **hold Shift while you drop**. VS Code only lets a drag reach an extension's view while Shift is held. Jarvis then reads the files itself: workspace files are labelled by their workspace path, unsaved editors are attached as shown, and a folder becomes a listing of its files (contents not included, so the agent opens what it needs). This also works in remote windows.
+
+**Type `@`** in the message box to mention context. Open tabs and the items below appear at once; files, folders and symbols from the whole workspace appear as you type. Choose with the arrow keys and Enter or Tab, or press Escape to close the list.
+
+| Mention | Adds |
+|---|---|
+| a file or open tab | its contents (or its path when too large, see below) |
+| a folder | a listing of its files |
+| a symbol | its whole definition, found through the language server |
+| `@selection` | the code selected in the editor |
+| `@problems`, `@workspace-problems` | errors and warnings VS Code reports, in this file or everywhere |
+| `@tabs` | the list of open editor tabs |
+| `@git` | uncommitted changes: `git status`, the diff against HEAD, untracked file names |
+| `@terminal` | the last command in the active terminal and its output (needs terminal shell integration, which is on by default) |
+
+**Suggestions.** While you write, Jarvis suggests the current file, the selection and the file's problems as dashed chips above the message box. Click one to add it.
+
+**From the editor.** **Add to Jarvis Chat** (<kbd>Ctrl+Alt+J</kbd>, <kbd>Cmd+Alt+J</kbd> on macOS) adds the selection, or the current file when nothing is selected. It is also in the editor, editor tab and Explorer context menus (several Explorer files at once work too). **Fix with Jarvis** appears as a quick fix on errors and warnings: it adds the problem and the code around it, and drafts a request for you to send. The Source Control **…** menu has **Add Git Changes to Jarvis Chat**, and the terminal context menu has **Add Last Terminal Command to Jarvis Chat**. The paperclip offers the same, plus **Files or images…** for a file picker.
+
+**Limits.** Ten attachments per message, 5 MB per image, 32 KB per text file. PNG, JPEG, WebP and GIF images are sent as native vision inputs. A workspace file that is larger than 32 KB, binary or not UTF-8 is attached as its path instead, and Jarvis tells you so: the agent works in the same folder and can open it. A file from your file manager has no such fallback (its path is not available to the view), so it is refused with a reason. Invalid files are reported by name, and valid files in the same batch stay attached. Adding a text file with an existing name replaces that attachment.
 
 ## Settings
 
@@ -223,6 +245,8 @@ Local-chat Telegram pings are optional (`jarvis.remoteNotifyLocal`). Approval re
 - With local speech, recordings stay in memory on the extension host and are transcribed there. Initial setup downloads Python packages/model weights. Local spoken replies are rendered on the host and played in the view. Browser voices may be provided by your operating system or its speech service.
 - With optional OpenAI speech selected, recordings are sent to OpenAI after you stop speaking. The optional key is kept in VS Code's secret storage.
 - Attached code is sent only when you attach it.
+- Suggestions and @-mention lists show names only. File contents, diffs and terminal output are read when you add them, and each one stays visible and removable until you send.
+- To offer `@terminal`, Jarvis keeps the last command of each terminal and the end of its output (up to 64 KB) in memory. It is never written to disk or sent unless you add it. Turn it off with `jarvis.terminalCapture`; turn off the **Fix with Jarvis** quick fix with `jarvis.problemQuickFix`.
 - Prompt enhancement sends your request, attachments and the last few messages to the enhancing agent (Claude Code or Codex, under your own login) before the main request.
 
 

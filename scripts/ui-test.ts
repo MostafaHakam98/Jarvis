@@ -578,7 +578,7 @@ async function multipleAttachments(page: Page) {
     await page.waitForFunction(() => document.querySelectorAll('#attachments .chip').length === 6 && !(document.querySelector('#send') as HTMLButtonElement).disabled);
     assert.match((await page.textContent('#toast'))!, /bad.bin/);
     assert.match((await page.textContent('#toast'))!, /bad-utf8.txt/, 'multiple failed drops remain listed together');
-    await page.click('#attachments .chip:has-text("first.ts") button');
+    await page.click('#attachments .chip:has-text("first.ts") button[aria-label^="Remove"]');
     await page.waitForFunction(() => document.querySelectorAll('#attachments .chip').length === 5);
     await page.press('#input', 'Enter');
     await page.waitForFunction(() => document.querySelectorAll('#attachments .chip').length === 0 && document.querySelectorAll('#entries .user .chip').length === 5);
@@ -1767,7 +1767,11 @@ try {
     assert.match((await page.textContent('#usage'))!, /5h: 43% used/);
     assert.match((await page.textContent('#usage'))!, /Context: 12%/);
     await page.screenshot({ path: `.tmp/ui/${app}-${theme}-4b-usage.png` });
-    await page.click('#attachments button');
+    // Each chip opens what will be sent, and removes it.
+    await page.click('#attachments .chipOpen');
+    await page.locator('#modal img.attachmentView').waitFor();
+    await page.keyboard.press('Escape');
+    await page.click('#attachments button[aria-label="Remove clipboard.png"]');
     assert.deepEqual((await posted(page)).at(-1), { type: 'detach', id: 'img' });
 
     // Dropping mixed files anywhere in chat uses the shared file-attachment message in order.
