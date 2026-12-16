@@ -58,6 +58,8 @@ Open chats and layout reopen per workspace, along with each chat's saved history
 
 Model and enhancement controls apply to their chat. New chats inherit the configured defaults; VS Code's Settings editor sets defaults for new chats. CLI paths, voice configuration and credentials remain shared. Voice workers start on demand. All chats work in the same selected folder, so their file edits use the same working tree. Compatibility IDs, legacy session keys for the original pane, and the Jarvis archive format are unchanged.
 
+**Dashboard** in the workspace bar shows plan usage for every login, the open chats, and this folder's chat activity, beside the chats or in their place in a narrow panel. It is the same as in the desktop app; see [Dashboard](https://github.com/MostafaHakam98/Jarvis/blob/devel/apps/desktop/README.md#dashboard).
+
 ## Agent views and reading options
 
 **More options** groups controls under **This chat**, **Display**, **Appearance** and **Voice**. Click a heading (or focus it and press Enter/Space) to expand or collapse that category. Each chat remembers its expanded categories.

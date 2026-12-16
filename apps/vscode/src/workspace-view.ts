@@ -4,9 +4,10 @@ import { chatPicker } from './chat-picker.js';
 import { applyTheme, themeId, type ThemeId } from './themes.js';
 import { CatchupView } from './catchup-view.js';
 import { AutopilotView } from './autopilot-view.js';
+import { DashboardView } from './dashboard-view.js';
 import { acceptsDrop, readDrop, type DropPayload } from './drop.js';
 
-type Saved = { panes?: Record<string, unknown>; columnWeights?: Record<string, number[]>; theme?: ThemeId; catchup?: boolean; autopilot?: boolean; [key: string]: unknown };
+type Saved = { panes?: Record<string, unknown>; columnWeights?: Record<string, number[]>; theme?: ThemeId; catchup?: boolean; autopilot?: boolean; dashboard?: boolean; [key: string]: unknown };
 interface ViewApi { postMessage(message: unknown): void; getState(): Saved | undefined; setState(state: Saved): void }
 declare function acquireVsCodeApi(): ViewApi;
 
@@ -20,7 +21,8 @@ export async function startWorkspace() {
   const themeListeners = new Map<string, (theme: ThemeId) => void>();
   let catchupOpen = false;
   let autopilotOpen = false;
-  const persist = () => api.setState({ panes: states, columnWeights, theme, catchup: catchupOpen, autopilot: autopilotOpen });
+  let dashboardOpen = false;
+  const persist = () => api.setState({ panes: states, columnWeights, theme, catchup: catchupOpen, autopilot: autopilotOpen, dashboard: dashboardOpen });
   const frames = new Map<string, HTMLIFrameElement>();
   const pending = new Map<string, (HostMessage | DesktopHostMessage)[]>();
   const connected = new Set<string>();
@@ -74,6 +76,7 @@ export async function startWorkspace() {
     for (const style of styles) template = template.replace(style.html, `<style nonce="${document.body.dataset.nonce}">${style.css.replace(/<\/style/gi, '<\\/style')}</style>`);
   }
   let active = 'main';
+  let lastWork = '';
   let layoutKey = '';
   let gridKey = '';
   let divided = false;
@@ -152,6 +155,7 @@ export async function startWorkspace() {
   catchupPane.tabIndex = -1;
   function showCatchup(open: boolean, collect = true) {
     if (open && autopilotOpen) showAutopilot(false);
+    if (open && dashboardOpen) showDashboard(false);
     const changed = open !== catchupOpen;
     catchupOpen = open;
     catchupPane.hidden = !open;
@@ -173,6 +177,7 @@ export async function startWorkspace() {
   autopilotPane.append(autopilot.body); autopilotPane.tabIndex = -1;
   function showAutopilot(open: boolean) {
     if (open && catchupOpen) showCatchup(false);
+    if (open && dashboardOpen) showDashboard(false);
     const changed = open !== autopilotOpen;
     autopilotOpen = open; autopilotPane.hidden = !open;
     workspaceBody.classList.toggle('autopilotOn', open);
@@ -196,8 +201,42 @@ export async function startWorkspace() {
     autopilotButton.classList.toggle('connected', running > 0);
     autopilotButton.title = waiting ? `Autopilot: ${waiting} waiting for you` : running ? `Autopilot: ${running} running` : 'Autopilot: carry a project through its roadmap to an endpoint while you are away';
   }
-  /** Going to a chat from a narrow view leaves Catch-up or Autopilot (they stay as they were for next time). */
-  function toChats() { if (catchupOpen && narrow()) showCatchup(false); if (autopilotOpen && narrow()) showAutopilot(false); }
+  // ---- Dashboard: the same docked place (one at a time). It reads saved chats and usage each time it opens.
+  const dashboardButton = document.getElementById('dashboardButton') as HTMLButtonElement;
+  const dashboardPane = document.getElementById('dashboardPane')!;
+  let followUp: ReturnType<typeof setTimeout> | undefined;
+  /** Recount soon after something changed the numbers (a switch, a chat finishing), at most once per burst. */
+  const recount = (delay: number) => { clearTimeout(followUp); followUp = setTimeout(() => { if (dashboardOpen) dashboard.open(); }, delay); };
+  const dashboard = new DashboardView({
+    post,
+    activate: id => { toChats(); post({ type: 'activateChat', id }); },
+    openSaved: id => { toChats(); post({ type: 'pane', id: active, message: { type: 'openHistory', id } }); },
+    switchTo: (agent, account) => { post({ type: 'pane', id: active, message: { type: 'switchTarget', agent, account } }); recount(1500); },
+    openAutopilot: () => showAutopilot(true),
+  });
+  dashboardPane.append(dashboard.body); dashboardPane.tabIndex = -1;
+  function showDashboard(open: boolean) {
+    if (open && catchupOpen) showCatchup(false);
+    if (open && autopilotOpen) showAutopilot(false);
+    const changed = open !== dashboardOpen;
+    dashboardOpen = open; dashboardPane.hidden = !open;
+    workspaceBody.classList.toggle('dashboardOn', open);
+    dashboardButton.setAttribute('aria-pressed', String(open));
+    dashboardButton.title = open ? 'Hide Dashboard' : 'Dashboard: plan usage across logins, open chats and activity';
+    if (open) { if (changed) { dashboard.open(); enter(dashboardPane); dashboardPane.focus({ preventScroll: true }); } }
+    else { clearTimeout(followUp); if (dashboardPane.contains(document.activeElement)) dashboardButton.focus(); }
+    gridKey = ''; layoutColumns(); persist();
+  }
+  dashboardButton.addEventListener('click', () => showDashboard(!dashboardOpen));
+  document.getElementById('dashboardClose')!.addEventListener('click', () => showDashboard(false));
+  dashboardPane.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.defaultPrevented || (event.target as HTMLElement).closest('textarea, input, details[open]')) return;
+    event.preventDefault(); showDashboard(false);
+  });
+  /** Going to a chat from a narrow view leaves Catch-up, Autopilot or the Dashboard (they stay as they were for next time). */
+  function toChats() {
+    if (catchupOpen && narrow()) showCatchup(false); if (autopilotOpen && narrow()) showAutopilot(false); if (dashboardOpen && narrow()) showDashboard(false);
+  }
   catchupButton.addEventListener('click', () => showCatchup(!catchupOpen));
   document.getElementById('catchupClose')!.addEventListener('click', () => showCatchup(false));
   catchupPane.addEventListener('keydown', event => {
@@ -276,7 +315,9 @@ export async function startWorkspace() {
     }
     if (message.type === 'routinesStatus') { for (const id of frames.keys()) deliver(id, message); return; }
     switch (message.type) {
-      case 'autopilot': autopilot.receive(message); paintAutopilotButton(message.snapshot); if (message.done === 'chat' && !message.problem) toChats(); return;
+      case 'dashboard': dashboard.receive(message.snapshot); return;
+      case 'dashboardFailed': dashboard.failed(message.text); return;
+      case 'autopilot': autopilot.receive(message); paintAutopilotButton(message.snapshot); dashboard.autopilotState(message.snapshot); if (message.done === 'chat' && !message.problem) toChats(); return;
       case 'catchupPanel': showCatchup(message.open, false); return;
       case 'catchupBusy': catchup.loading(message.text); return;
       case 'catchup':
@@ -303,6 +344,11 @@ export async function startWorkspace() {
     const previous = new Map(changed ? [...frames].filter(([, frame]) => !frame.hidden).map(([id, frame]) => [id, frame.getBoundingClientRect()] as const) : []);
     layoutKey = nextKey;
     active = message.active;
+    dashboard.focusChat(active);
+    // A chat starting, finishing or asking changes the dashboard's live numbers: recount while it is open.
+    const workKey = JSON.stringify(message.chats.map(chat => [chat.id, chat.busy, chat.waiting]));
+    if (dashboardOpen && workKey !== lastWork) recount(800);
+    lastWork = workKey;
     waitingChats = message.chats.filter(chat => chat.waiting).map(chat => chat.id);
     attention.hidden = !waitingChats.length;
     const summary = waitingChats.length === 1 ? '1 chat needs your answer' : `${waitingChats.length} chats need your answer`;
@@ -358,6 +404,7 @@ export async function startWorkspace() {
   post({ type: 'autopilot', action: 'status' });
   if (saved.catchup === true) showCatchup(true);
   else if (saved.autopilot === true) showAutopilot(true);
+  else if (saved.dashboard === true) showDashboard(true);
 }
 
 /**

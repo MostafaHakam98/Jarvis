@@ -25,12 +25,33 @@ try {
       if (window === window.top) {
         window.posted = []; window.chatStates = {}; window.ids = ['main']; window.active = 'main'; window.split = false;
         window.emit = message => window.postMessage(message, '*');
+        window.dashboardFixture = loading => {
+          const now = Date.now(), day = 86400000, midnight = new Date(now); midnight.setHours(0, 0, 0, 0);
+          const counts = [0, 2, 1, 0, 3, 4, 1, 0, 0, 2, 5, 3, 1, 2];
+          const days = counts.map((total, index) => { const date = new Date(midnight); date.setDate(date.getDate() - (13 - index));
+            const codex = Math.floor(total / 3), antigravity = total > 3 ? 1 : 0; return { day: date.getTime(), total, agents: { claude: total - codex - antigravity, codex, antigravity } }; });
+          const win = (label, used, hours) => ({ label, usedPercent: used, resetsAt: Math.round((now + hours * 3600000) / 1000) });
+          const recent = ['Fix the checkout tests', 'Review the release notes', 'Explain the queue recovery', 'Plan the Chrome host install'].map((title, index) =>
+            ({ id: 'saved' + index, title, agent: ['claude', 'codex', 'claude', 'antigravity'][index], updatedAt: now - index * 5 * 3600000, prompts: 6 - index, replies: 6 - index, tools: 9, toolErrors: index === 1 ? 1 : 0, subagents: 0, voice: 0 }));
+          return { at: now, live: { open: 2, busy: 1, waiting: 1, queued: 2, chats: [
+              { id: 'main', title: 'First chat', busy: true, waiting: false, queued: 2, agent: 'claude' },
+              { id: 'second', title: 'Second chat', busy: true, waiting: true, queued: 0, agent: 'codex' }] },
+            activity: { chats: 24, prompts: 186, replies: 201, tools: 742, toolErrors: 19, subagents: 7, voice: 12, activeThisWeek: 9, days, recent,
+              agents: [{ agent: 'claude', chats: 15, prompts: 120, tools: 500 }, { agent: 'codex', chats: 7, prompts: 52, tools: 210 }, { agent: 'antigravity', chats: 2, prompts: 14, tools: 32 }] },
+            board: { at: now, loading, agents: [
+              { agent: 'claude', ready: true, multiple: true, accounts: [
+                { id: 'main', label: 'Main login', main: true, active: false, signedIn: true, windows: [], outUntil: now + 42 * 60000 },
+                { id: 'a1b2c3d4', label: 'moustafa.hakam', main: false, active: true, signedIn: true, connection: 'work', windows: loading ? [] : [win('5h', 31, 2), win('7d', 28, 70)], checkedAt: now }] },
+              { agent: 'codex', ready: true, multiple: false, accounts: [{ id: 'main', label: 'Main login', main: true, active: true, signedIn: true, connection: 'ChatGPT · plus', windows: loading ? [] : [win('5h', 25, 3), win('7d', 67, 90)], checkedAt: now }] },
+              { agent: 'antigravity', ready: true, multiple: false, accounts: [{ id: 'main', label: 'Main login', main: true, active: true, signedIn: true, connection: 'Antigravity · Google', windows: loading ? [] : [win('Gemini · weekly', 50, 80), win('Claude and GPT · weekly', 100, 75)], checkedAt: now }] }] } };
+        };
         window.layout = () => window.emit({ type: 'workspace', chats: window.ids.map(id => ({ id, title: id === 'main' ? 'First chat' : 'Second chat', busy: true, waiting: false })), active: window.active, split: window.split });
         window.state = id => window.chatStates[id] ??= { workspace: 'fixture', agents: { antigravity: { ready: true }, claude: { ready: true }, codex: { ready: true } }, chat: { agent: 'claude', mode: 'ask', busy: false, attachments: [] }, autoSend: true, refine: { mode: 'auto', by: 'Claude' }, voice: { phase: 'idle', hasKey: false, stopsOnSilence: true },
           composer: { loading: false, catalogs: { antigravity: { models: [], skills: [], providers: [] }, claude: { models: [{ id: 'sonnet', label: 'Sonnet', efforts: [] }, { id: 'opus', label: 'Opus', efforts: [] }], skills: [], providers: [] }, codex: { models: [{ id: 'codex-test', label: 'Codex test model', efforts: [] }], skills: [], providers: [] } }, execution: { antigravity: { model: '', provider: '' }, claude: { model: '', provider: '' }, codex: { model: '', provider: '' } }, enhance: { agent: 'claude', model: '', provider: '' } } };
         window.acquireVsCodeApi = () => ({ getState: () => JSON.parse(localStorage.getItem('workspaceTest') || 'null'), setState: state => localStorage.setItem('workspaceTest', JSON.stringify(state)), postMessage: message => {
           window.posted.push(message);
           if (message.type === 'workspaceReady') window.layout();
+          if (message.type === 'dashboard') { window.emit({ type: 'dashboard', snapshot: window.dashboardFixture(true) }); setTimeout(() => window.emit({ type: 'dashboard', snapshot: window.dashboardFixture(false) }), 50); }
           if (message.type === 'createChat') { window.ids.push('second'); window.active = 'second'; window.layout(); }
           if (message.type === 'activateChat') { window.active = message.id; window.layout(); }
           if (message.type === 'chatLayout') { window.split = message.split; window.layout(); }
@@ -257,6 +278,8 @@ try {
     assert.equal(await page.locator('.chatPanes.split').count(), 0);
     await page.setViewportSize({ width: 650, height: 900 });
     assert.ok((await page.locator('.chatWorkspaceBar').boundingBox())!.height < 55, 'the screenshot-sized panel keeps a single toolbar row');
+    const picker = (await page.locator('#chatSwitch').boundingBox())!, actions = (await page.locator('.chatWorkspaceActions').boundingBox())!;
+    assert.ok(picker.x + picker.width <= actions.x && picker.width >= 120, `the chat picker keeps room and never runs under the bar buttons (${Math.round(picker.width)} pixels)`);
     if (app === 'vscode') assert.ok((await first.locator('.meta').boundingBox())!.height <= 40, 'account and short usage details share one compact row');
     await page.screenshot({ path: `.tmp/ui/workspace-${app}-${theme}-650.png` });
     await page.setViewportSize({ width: 1100, height: 900 });
@@ -434,6 +457,43 @@ try {
     assert.equal(await page.locator('body').getAttribute('data-jarvis-theme'),'forest','workspace appearance survives reload');
     assert.equal(await first.locator('body').getAttribute('data-jarvis-theme'),'forest');
     assert.equal(await first.locator('#input').inputValue(), 'Draft for first chat', 'scoped drafts survive reload');
+    // ---- Dashboard: a docked mode like Catch-up and Autopilot, fed by the host's snapshot.
+    await page.setViewportSize({ width: 1100, height: 900 });
+    await page.evaluate(() => { (window as any).ids = ['main', 'second']; (window as any).active = 'main'; (window as any).layout(); });
+    await page.click('#dashboardButton');
+    await page.locator('#dashboardPane .dashTile').first().waitFor();
+    assert.equal(await page.locator('#dashboardButton').getAttribute('aria-pressed'), 'true');
+    assert.ok(await page.evaluate(() => (window as any).posted.some((message: any) => message.type === 'dashboard' && message.action === 'open')), 'opening asks the host for a snapshot');
+    await page.locator('#dashboardPane .dashLogin .dashWindow').first().waitFor();
+    await page.waitForFunction(() => !document.querySelector('.dashRefresh')!.classList.contains('spinning'));
+    assert.equal(await page.locator('#dashboardPane .dashTile').count(), 4, 'open chats, logins with room, this week and tool steps');
+    assert.match(await page.locator('[data-tile="capacity"]').innerText(), /2\s*\/ 4[\s\S]*Claude \(Main login\) frees up in 4[12] min/, 'capacity counts usable logins and says when a full one frees up');
+    assert.equal(await page.locator('#dashboardPane .dashDay').count(), 14, 'two weeks of activity');
+    assert.equal(await page.locator('#dashboardPane .dashAgent.current').getAttribute('data-provider'), 'claude', 'the chat in front is marked in plan usage');
+    assert.equal(await page.locator('#dashboardPane .dashRow.here').count(), 1, 'the chat in front is marked in open chats');
+    await page.waitForFunction(() => document.getAnimations().every(animation => animation.playState !== 'running' || animation.effect?.getComputedTiming().iterations === Infinity));
+    await page.screenshot({ path: `.tmp/ui/dashboard-${app}-${theme}-1100.png` });
+    await page.locator('#dashboardPane').screenshot({ path: `.tmp/ui/dashboard-${app}-${theme}-pane.png` });
+    await page.locator('[data-tile="open"]').click();
+    assert.deepEqual(await page.evaluate('window.posted.at(-1)'), { type: 'activateChat', id: 'second' }, 'the open-chats tile goes to the chat waiting for you');
+    await page.evaluate(() => { (window as any).active = 'main'; (window as any).layout(); });
+    await page.locator('#dashboardPane .dashRecent .dashRow').first().click();
+    assert.deepEqual(await page.evaluate('window.posted.at(-1)'), { type: 'pane', id: 'main', message: { type: 'openHistory', id: 'saved0' } }, 'a recent chat opens in the current chat');
+    await page.locator('#dashboardPane .dashAgent[data-provider="codex"] .dashUse').click();
+    assert.deepEqual(await page.evaluate('window.posted.at(-1)'), { type: 'pane', id: 'main', message: { type: 'switchTarget', agent: 'codex', account: 'main' } }, 'Use here moves the current chat');
+    await page.click('#catchupButton');
+    assert.ok(await page.locator('#dashboardPane').isHidden(), 'one docked mode at a time');
+    await page.click('#dashboardButton'); await page.locator('#dashboardPane .dashTile').first().waitFor();
+    await page.setViewportSize({ width: 650, height: 900 });
+    assert.ok((await page.locator('.chatWorkspaceBar').boundingBox())!.height < 55, 'the Dashboard button keeps a single toolbar row');
+    assert.ok(await page.evaluate(() => document.getElementById('dashboardPane')!.scrollWidth <= innerWidth), 'narrow dashboard fits without sideways scrolling');
+    await page.waitForFunction(() => document.getAnimations().every(animation => animation.playState !== 'running' || animation.effect?.getComputedTiming().iterations === Infinity));
+    await page.screenshot({ path: `.tmp/ui/dashboard-${app}-${theme}-650.png` });
+    await page.setViewportSize({ width: 1100, height: 900 });
+    await page.locator('#dashboardPane').press('Escape');
+    assert.ok(await page.locator('#dashboardPane').isHidden(), 'Escape hides the dashboard');
+    assert.equal(await page.locator('#dashboardButton').getAttribute('aria-pressed'), 'false');
+    await page.evaluate(() => { (window as any).ids = ['main']; (window as any).active = 'main'; (window as any).layout(); });
     if (app === 'desktop') {
       await first.locator('#optionsButton').click();
       await first.locator('[data-theme="host"]').click();
@@ -445,6 +505,10 @@ try {
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await first.locator('#emptyTitle').waitFor();
       await page.screenshot({ path: `.tmp/ui/release-workspace-${theme}-1440.png`, animations: 'disabled' });
+      await page.click('#dashboardButton'); await page.locator('#dashboardPane .dashLogin .dashWindow').first().waitFor();
+      await page.waitForFunction(() => document.getAnimations().every(animation => animation.playState !== 'running' || animation.effect?.getComputedTiming().iterations === Infinity));
+      await page.screenshot({ path: `.tmp/ui/dashboard-desktop-${theme}-1440.png` });
+      await page.click('#dashboardButton');
       await page.setViewportSize({ width: 650, height: 900 });
       assert.equal(await page.locator('.workspaceBrand').isVisible(), false, 'navigation returns to the compact toolbar');
       assert.ok((await page.locator('.chatWorkspaceBar').boundingBox())!.height < 55);

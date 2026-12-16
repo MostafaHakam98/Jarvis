@@ -1,3 +1,5 @@
+import { summarizeActivity, summarizeLive, type DashboardSnapshot } from './dashboard.js';
+import type { UsageBoard } from './usage-board.js';
 import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { JarvisPanel } from './panel.js';
@@ -82,7 +84,7 @@ export function chatScope(base: Platform, id: string) {
   return { settings, workspaceState, globalState };
 }
 
-export type ChatPane = Pick<JarvisPanel, 'handle' | 'transcript' | 'busy' | 'queued' | 'queueRunning' | 'holdQueue' | 'archiveId' | 'session' | 'dispose' | 'observe' | 'sendRemote'> & Partial<Pick<JarvisPanel, 'remoteState' | 'recoverRemote' | 'listCheckpoints' | 'reviewCheckpoint' | 'restoreCheckpoint' | 'providerReadiness'>>;
+export type ChatPane = Pick<JarvisPanel, 'handle' | 'transcript' | 'busy' | 'queued' | 'queueRunning' | 'holdQueue' | 'archiveId' | 'session' | 'dispose' | 'observe' | 'sendRemote'> & Partial<Pick<JarvisPanel, 'remoteState' | 'recoverRemote' | 'listCheckpoints' | 'reviewCheckpoint' | 'restoreCheckpoint' | 'providerReadiness' | 'chatSummaries' | 'usageSnapshot' | 'readUsage'>>;
 /** A chat as the desktop's remote control sees it. */
 export interface RemoteChat { id: string; title: string; busy: boolean; waiting: boolean; queued: number; agent?: AgentId; mode?: import('./agents/types.js').Mode }
 type RemoteCommand = Extract<ClientMessage, { type: 'answer' | 'stop' | 'newConversation' | 'agent' | 'mode' }>;
@@ -182,11 +184,7 @@ export class ChatWorkspace {
       }
       return events;
     },
-    chats: (): RemoteChat[] => [...this.panes.values()].map(pane => {
-      const state = pane.panel?.remoteState ?? pane.view?.chat;
-      return { id: pane.id, title: state?.conversation?.title || pane.title, busy: !!pane.panel?.busy, waiting: this.waiting(pane),
-        queued: pane.panel?.queued ?? 0, ...(state?.agent ? { agent: state.agent, mode: state.mode } : {}) };
-    }),
+    chats: (): RemoteChat[] => this.describeChats(),
     /** Opens a chat without switching the desktop to it. Undefined when the chat limit is reached. */
     create: (title: string): string | undefined => {
       if (this.disposed || this.panes.size >= MAX_CHATS) return undefined;
@@ -251,6 +249,30 @@ export class ChatWorkspace {
   private toast(text: string) { this.send({ type: 'workspaceToast', text }); }
   private activate(id: string) { if (!this.panes.has(id)) return; this.active = id; this.save(); this.emit(); }
   private get current() { return this.panes.get(this.active)!; }
+  /** Open chats with their agent, mode and work, as the phone remote and the dashboard show them. */
+  private describeChats(): RemoteChat[] {
+    return [...this.panes.values()].map(pane => {
+      const state = pane.panel?.remoteState ?? pane.view?.chat;
+      return { id: pane.id, title: state?.conversation?.title || pane.title, busy: !!pane.panel?.busy, waiting: this.waiting(pane),
+        queued: pane.panel?.queued ?? 0, ...(state?.agent ? { agent: state.agent, mode: state.mode } : {}) };
+    });
+  }
+
+  /** The dashboard: activity from the saved chats and the open ones at once, then plan usage once every login is read. */
+  private async dashboard(refresh: boolean) {
+    const panel = this.current.panel;
+    if (!panel?.chatSummaries || !panel.usageSnapshot || !panel.readUsage) { this.send({ type: 'dashboardFailed', text: 'The dashboard is not available in this chat yet. Try again in a moment.' }); return; }
+    try {
+      const at = Date.now();
+      const activity = summarizeActivity(panel.chatSummaries(), at);
+      const snapshot = (board: UsageBoard): DashboardSnapshot => ({ at: Date.now(), activity, live: summarizeLive(this.describeChats().map(({ mode: _mode, ...chat }) => chat)), board });
+      this.send({ type: 'dashboard', snapshot: snapshot(panel.usageSnapshot()) });
+      const board = await panel.readUsage(refresh);
+      if (!this.disposed) this.send({ type: 'dashboard', snapshot: snapshot(board) });
+    } catch (error) {
+      this.send({ type: 'dashboardFailed', text: `Could not build the dashboard: ${error instanceof Error ? error.message : String(error)}` });
+    }
+  }
   get transcript() { return this.current.panel?.transcript ?? []; }
   get openChats() { return [...this.panes.values()].map(pane => ({ id: pane.id, ready: !!pane.view, busy: !!pane.panel?.busy, waiting: this.waiting(pane) })); }
   get busy() { return [...this.panes.values()].some(pane => pane.panel?.busy); }
@@ -280,6 +302,7 @@ export class ChatWorkspace {
     switch (message.type) {
       case 'away': case 'routines': case 'autopilot': this.current.receive(message); return;
       case 'catchup': await this.catchup(message); return;
+      case 'dashboard': await this.dashboard(message.action === 'refresh'); return;
       case 'connections': await this.base.connections?.show(); return;
       case 'workspaceReady': this.ready = true; this.lastLayout = ''; this.emit(); void this.deliverResume(); return;
       case 'createChat':

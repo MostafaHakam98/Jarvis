@@ -341,6 +341,7 @@ export const WorkspaceClientSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('routines'), action: z.literal('status') }),
   AutopilotRequestSchema,
   CatchupRequestSchema,
+  z.object({ type: z.literal('dashboard'), action: z.enum(['open', 'refresh']) }),
   z.object({ type: z.literal('connections') }),
   z.object({ type: z.literal('workspaceReady') }),
   z.object({ type: z.literal('createChat') }),
@@ -356,6 +357,9 @@ export type WorkspaceHostMessage =
   | { type: 'workspace'; chats: OpenChat[]; active: string; split: boolean }
   | { type: 'pane'; id: string; message: HostMessage }
   | { type: 'workspaceToast'; text: string }
+  /** The dashboard tab: activity, open chats and plan usage. Sent twice per request: at once, then with every login read. */
+  | { type: 'dashboard'; snapshot: import('./dashboard.js').DashboardSnapshot }
+  | { type: 'dashboardFailed'; text: string }
   | CatchupHostMessage
   | AutopilotHostMessage
   /** Desktop only: the phone remote's state, for the indicator in the workspace bar and any open settings sheet. */

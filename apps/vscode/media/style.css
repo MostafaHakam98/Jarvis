@@ -2324,3 +2324,154 @@ body[data-app="desktop"] .accountRow { padding-block: 16px; }
 .mentionOption strong svg { width: 13px; height: 13px; flex: none; color: var(--muted); }
 .menuHint { margin: 4px 2px 0; padding: 6px 6px 2px; border-top: 1px solid var(--border); max-width: 260px; font-size: 11px; line-height: 1.45; color: var(--muted); }
 .menuHint kbd { font: 10.5px var(--mono); padding: 0 4px; border-radius: 4px; border: 1px solid var(--border); }
+
+/* ---- Dashboard: plan usage, open chats and activity, docked like Catch-up and Autopilot ---------------------------- */
+@property --p { syntax: '<number>'; inherits: false; initial-value: 0; }
+.dashboardAction svg { color: color-mix(in srgb, var(--teal) 75%, currentColor); }
+.dashboardPane { flex: 0 0 clamp(420px, 46%, 700px); min-width: 0; display: flex; flex-direction: column; background: var(--bg); border-left: 1px solid var(--edge); container: dashboard / inline-size; }
+.dashboardPane[hidden] { display: none; }
+.dashboardPaneTitle svg { color: color-mix(in srgb, var(--teal) 80%, var(--fg)); }
+@media (max-width: 899px) { .workspaceBody.dashboardOn > .chatPanes { display: none; } .dashboardPane { flex: 1 1 auto; border-left: 0; } }
+/* Below 760 pixels the modes and tools become icons (their names stay in tooltips and labels), so the chat picker keeps
+   room for a title. Connections keeps its label: it is a status pill. */
+@media (max-width: 760px) {
+  #catchupButton > span, #autopilotButton > span:not(.autopilotBadge), #dashboardButton > span, #awayButton > span, #routinesButton > span { display: none; }
+  #catchupButton, #autopilotButton, #dashboardButton, #awayButton, #routinesButton { width: 28px; padding: 4px; }
+  #autopilotButton .autopilotBadge { position: absolute; top: -3px; right: -3px; }
+  #autopilotButton .autopilotBadge.waiting { min-width: 14px; height: 14px; font-size: 9px; }
+}
+@media (forced-colors: active) { #dashboardButton[aria-pressed="true"] { outline: 1px solid Highlight; } .dashboardPane { border-left: 1px solid CanvasText; } }
+
+.dashboard { --card: var(--focus); flex: 1; min-height: 0; overflow-y: auto; padding: 18px 18px 22px; display: flex; flex-direction: column; gap: 18px; scrollbar-gutter: stable; }
+.dashboard [data-provider="claude"] { --card: var(--claude); }
+.dashboard [data-provider="codex"] { --card: var(--codex); }
+.dashboard [data-provider="antigravity"] { --card: var(--antigravity); }
+.dashboard .agentDot { background: var(--card); flex: none; }
+.dashHead { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
+.dashTitle h2 { margin: 0; font-size: 20px; line-height: 1.2; font-weight: 650; letter-spacing: -.025em; }
+.dashStatus { margin: 3px 0 0; font-size: 11.5px; color: var(--muted); }
+.dashRefresh svg { transition: transform var(--settle) var(--ease); }
+.dashRefresh:hover:not(:disabled) svg { transform: rotate(45deg); }
+.dashRefresh.spinning svg { animation: spin 900ms linear infinite; }
+.dashRefresh:disabled { opacity: .7; }
+.dashProblem { margin: 0; padding: 9px 12px; border-radius: 10px; font-size: 12px; color: color-mix(in srgb, var(--red) 80%, var(--fg)); background: color-mix(in srgb, var(--red) 10%, var(--surface)); border: 1px solid color-mix(in srgb, var(--red) 30%, var(--edge)); }
+.dashFoot { margin: 2px 0 0; font-size: 11px; color: var(--muted); }
+
+/* Headline tiles: one number each, the detail underneath, tinted by what needs attention. */
+.dashTiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+/* Four tiles share one row only when each still gets room; otherwise two by two, never three and one. */
+@container dashboard (min-width: 780px) { .dashTiles { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.dashTile { --tone: var(--focus); position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 4px; min-width: 0; padding: 12px 14px 13px; text-align: start; border-radius: 12px;
+  border: 1px solid var(--edge); background: linear-gradient(155deg, color-mix(in srgb, var(--tone) 9%, var(--surface)), var(--surface) 60%); overflow: hidden;
+  transition: border-color var(--quick), transform var(--quick) var(--ease), box-shadow var(--quick); }
+.dashTile::after { content: ''; position: absolute; inset: 0 auto 0 0; width: 3px; background: var(--tone); opacity: .75; }
+button.dashTile:hover { border-color: color-mix(in srgb, var(--tone) 45%, var(--edge)); transform: translateY(-1px); box-shadow: 0 6px 18px #0002; }
+button.dashTile:active { transform: none; box-shadow: none; }
+.dashTileTop { display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: var(--muted); }
+.dashTileTop svg { width: 14px; height: 14px; color: color-mix(in srgb, var(--tone) 80%, var(--fg)); }
+.dashTileLabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dashTileValue { font-size: 26px; line-height: 1.15; font-weight: 650; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+.dashTileValue small { font-size: 13px; font-weight: 500; color: var(--muted); letter-spacing: 0; }
+.dashTileDetail { font-size: 11.5px; line-height: 1.4; color: var(--muted); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.dashTiles.enter .dashTile { animation: dashRise 380ms var(--ease) backwards; animation-delay: calc(var(--i, 0) * 45ms); }
+@keyframes dashRise { from { opacity: 0; transform: translateY(8px); } }
+
+.dashSection { display: flex; flex-direction: column; gap: 10px; }
+.dashSection:empty { display: none; }
+.dashSectionHead { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.dashSectionHead h3 { display: inline-flex; align-items: center; gap: 7px; margin: 0; font-size: 13px; font-weight: 650; }
+.dashSectionHead h3 svg { width: 15px; height: 15px; color: var(--muted); }
+.dashSectionDetail { font-size: 11px; color: var(--muted); }
+.dashEmpty, .dashMuted { margin: 0; font-size: 12px; color: var(--muted); }
+.dashEmpty { padding: 18px; text-align: center; border: 1px dashed var(--edge); border-radius: 12px; }
+
+/* Plan usage: one card per agent, one row per login with its fullest window as a dial and every window as a bar. */
+.dashQuotaGrid { display: grid; gap: 10px; }
+.dashAgent { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--edge); background: var(--surface); transition: border-color var(--quick); }
+.dashAgent.current { border-color: color-mix(in srgb, var(--card) 45%, var(--edge)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--card) 16%, transparent); }
+.dashAgentHead { display: flex; align-items: center; gap: 8px; font-size: 12.5px; padding-bottom: 4px; }
+.dashAgentHead .agentDot { width: 9px; height: 9px; box-shadow: 0 0 0 3px color-mix(in srgb, var(--card) 20%, transparent); }
+.dashAgentHead .usageBadge.here { margin-left: auto; }
+.dashLogin { display: grid; grid-template-columns: auto minmax(120px, 1fr) minmax(150px, 1.4fr) auto; align-items: center; gap: 6px 12px; padding: 8px 0; border-top: 1px solid color-mix(in srgb, var(--edge) 70%, transparent); }
+.dashLogin:first-of-type { border-top: 0; }
+.dashDial { display: grid; place-items: center; }
+.dashDial.unread .ring { opacity: .4; }
+.dashboard .ring.large { width: 38px; height: 38px; animation: ringFill 760ms var(--ease) backwards; }
+@keyframes ringFill { from { --p: 0; } }
+.dashWho { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.dashWhoName { font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dashWhoState { font-size: 11px; color: var(--muted); }
+.dashWhoState.problem { color: color-mix(in srgb, var(--amber) 85%, var(--fg)); }
+.dashWho .usageBadges { margin-top: 2px; }
+.dashWindows { display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); gap: 6px 12px; min-width: 0; }
+.dashWindow { --level: var(--green); display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.dashWindow.warn { --level: var(--amber); }
+.dashWindow.high { --level: var(--red); }
+.dashWindowTop { display: flex; justify-content: space-between; gap: 6px; font-size: 10.5px; }
+.dashWindowLabel { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dashWindowValue { font-weight: 650; font-variant-numeric: tabular-nums; }
+.dashBar { display: block; height: 5px; border-radius: 999px; background: color-mix(in srgb, var(--fg) 12%, transparent); overflow: hidden; }
+.dashBar i { display: block; height: 100%; width: var(--w, 0%); border-radius: inherit; background: var(--level); transform-origin: left; animation: dashGrow 700ms var(--ease) backwards; }
+@keyframes dashGrow { from { transform: scaleX(0); } }
+.dashWindowReset { font-size: 10.5px; color: var(--muted); }
+.dashUse { min-height: 26px; padding: 3px 10px; font-size: 11px; }
+@container dashboard (max-width: 560px) {
+  .dashLogin { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .dashWindows { grid-column: 1 / -1; }
+  .dashUse { grid-row: 1; grid-column: 3; align-self: start; }
+}
+
+/* Activity: chats by the day they were last active, stacked by agent, and the overall agent mix. */
+.dashChart { display: grid; grid-template-columns: repeat(14, minmax(0, 1fr)); align-items: end; gap: 6px; height: 128px; padding: 10px 12px 6px; border-radius: 12px; border: 1px solid var(--edge); background: var(--surface); }
+.dashDay { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 4px; height: 100%; min-width: 0; }
+.dashStack { width: min(100%, 22px); height: max(var(--h, 0%), 3px); display: flex; flex-direction: column-reverse; gap: 1px; border-radius: 5px; overflow: hidden; background: color-mix(in srgb, var(--fg) 8%, transparent);
+  transform-origin: bottom; animation: dashColumn 560ms var(--ease) backwards; animation-delay: calc(var(--i, 0) * 22ms); transition: filter var(--quick); }
+.dashStack i { flex: var(--f, 1) 1 0; background: var(--card); min-height: 2px; }
+.dashDay:hover .dashStack { filter: brightness(1.15); }
+@keyframes dashColumn { from { transform: scaleY(0); } }
+.dashDayCount { font-size: 10px; font-weight: 650; color: var(--muted); min-height: 14px; font-variant-numeric: tabular-nums; }
+.dashDayLabel { font-size: 10px; color: var(--muted); }
+.dashDay.today .dashDayLabel { color: var(--fg); font-weight: 700; }
+.dashDay.today .dashStack { box-shadow: 0 0 0 1px color-mix(in srgb, var(--focus) 45%, transparent); }
+.dashMix { display: flex; flex-direction: column; gap: 8px; }
+.dashMixBar { display: flex; gap: 2px; height: 8px; border-radius: 999px; overflow: hidden; background: color-mix(in srgb, var(--fg) 8%, transparent); }
+.dashMixBar i { flex: var(--f, 1) 1 0; background: var(--card); transform-origin: left; animation: dashGrow 700ms var(--ease) backwards; }
+.dashLegend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0; padding: 0; list-style: none; font-size: 11.5px; color: var(--muted); }
+.dashLegend li { display: inline-flex; align-items: center; gap: 6px; }
+.dashLegend strong { color: var(--fg); font-weight: 600; }
+.dashFacts { margin: 0; font-size: 11.5px; color: var(--muted); }
+
+/* Open now and recent chats: one quiet row each, the whole row is the button. */
+.dashList { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; border: 1px solid var(--edge); border-radius: 12px; background: var(--surface); overflow: hidden; }
+.dashList li + li { border-top: 1px solid color-mix(in srgb, var(--edge) 70%, transparent); }
+.dashRow { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 12px; text-align: start; font-size: 12.5px; transition: background-color var(--quick); }
+.dashRow:hover { background: var(--hover); }
+.dashRow.here { background: color-mix(in srgb, var(--focus) 7%, transparent); }
+.dashRowTitle { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dashRowMeta { flex: none; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.dashPill { flex: none; display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 650; color: color-mix(in srgb, var(--tone) 80%, var(--fg)); background: color-mix(in srgb, var(--tone) 14%, transparent); }
+.dashPill.live::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--tone); animation: pulse 1.4s ease-in-out infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  .dashTiles.enter .dashTile, .dashboard .ring.large, .dashBar i, .dashStack, .dashMixBar i, .dashPill.live::before, .dashRefresh.spinning svg { animation: none; }
+  .dashTile, .dashRefresh svg { transition: none; }
+}
+
+/* ---- Polish shared by every view ---------------------------------------------------------------------------------- */
+/* The workspace bar reads as three groups: modes (Catch-up, Autopilot, Dashboard), tools, and chat actions. */
+.chatWorkspaceActions > #connections, .chatWorkspaceActions > #addChat { margin-inline-start: 6px; position: relative; }
+.chatWorkspaceActions > #connections::before, .chatWorkspaceActions > #addChat::before { content: ''; position: absolute; inset-inline-start: -6px; top: 20%; bottom: 20%; width: 1px; background: var(--edge); pointer-events: none; }
+.workspaceAction { transition: color var(--quick), background-color var(--quick), border-color var(--quick), transform var(--quick) var(--ease); }
+.workspaceAction[aria-pressed="true"] > svg { transition: color var(--quick); }
+@media (min-width: 1200px) {
+  body[data-host="desktop"] .chatWorkspaceActions > #connections, body[data-host="desktop"] .chatWorkspaceActions > #addChat { margin-inline-start: 0; }
+  body[data-host="desktop"] .chatWorkspaceActions > #connections { margin-top: 10px; }
+  body[data-host="desktop"] .chatWorkspaceActions > #connections::before { inset: -6px 10px auto; width: auto; height: 1px; top: -6px; bottom: auto; }
+  body[data-host="desktop"] .chatWorkspaceActions > #addChat::before { display: none; }
+  /* The open mode carries an accent edge in the rail, like a selected tab. */
+  body[data-host="desktop"] .workspaceAction[aria-pressed="true"] { position: relative; }
+  body[data-host="desktop"] .workspaceAction[aria-pressed="true"]::after { content: ''; position: absolute; inset-inline-start: -1px; top: 9px; bottom: 9px; width: 3px; border-radius: 3px; background: var(--focus); }
+}
+/* Usage rings fill smoothly when their value changes. */
+.ring { transition: --p 600ms var(--ease); }
+@media (prefers-reduced-motion: reduce) { .ring { transition: none; } .workspaceAction { transition: none; } }
