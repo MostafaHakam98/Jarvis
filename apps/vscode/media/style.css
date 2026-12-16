@@ -2332,7 +2332,14 @@ body[data-app="desktop"] .accountRow { padding-block: 16px; }
 .dashboardPane[hidden] { display: none; }
 .dashboardPaneTitle svg { color: color-mix(in srgb, var(--teal) 80%, var(--fg)); }
 @media (max-width: 899px) { .workspaceBody.dashboardOn > .chatPanes { display: none; } .dashboardPane { flex: 1 1 auto; border-left: 0; } }
-@media (max-width: 760px) { #dashboardButton > span { display: none; } #dashboardButton { width: 28px; padding: 4px; } }
+/* Below 760 pixels the modes and tools become icons (their names stay in tooltips and labels), so the chat picker keeps
+   room for a title. Connections keeps its label: it is a status pill. */
+@media (max-width: 760px) {
+  #catchupButton > span, #autopilotButton > span:not(.autopilotBadge), #dashboardButton > span, #awayButton > span, #routinesButton > span { display: none; }
+  #catchupButton, #autopilotButton, #dashboardButton, #awayButton, #routinesButton { width: 28px; padding: 4px; }
+  #autopilotButton .autopilotBadge { position: absolute; top: -3px; right: -3px; }
+  #autopilotButton .autopilotBadge.waiting { min-width: 14px; height: 14px; font-size: 9px; }
+}
 @media (forced-colors: active) { #dashboardButton[aria-pressed="true"] { outline: 1px solid Highlight; } .dashboardPane { border-left: 1px solid CanvasText; } }
 
 .dashboard { --card: var(--focus); flex: 1; min-height: 0; overflow-y: auto; padding: 18px 18px 22px; display: flex; flex-direction: column; gap: 18px; scrollbar-gutter: stable; }
@@ -2351,7 +2358,9 @@ body[data-app="desktop"] .accountRow { padding-block: 16px; }
 .dashFoot { margin: 2px 0 0; font-size: 11px; color: var(--muted); }
 
 /* Headline tiles: one number each, the detail underneath, tinted by what needs attention. */
-.dashTiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.dashTiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+/* Four tiles share one row only when each still gets room; otherwise two by two, never three and one. */
+@container dashboard (min-width: 780px) { .dashTiles { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 .dashTile { --tone: var(--focus); position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 4px; min-width: 0; padding: 12px 14px 13px; text-align: start; border-radius: 12px;
   border: 1px solid var(--edge); background: linear-gradient(155deg, color-mix(in srgb, var(--tone) 9%, var(--surface)), var(--surface) 60%); overflow: hidden;
   transition: border-color var(--quick), transform var(--quick) var(--ease), box-shadow var(--quick); }

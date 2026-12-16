@@ -278,6 +278,8 @@ try {
     assert.equal(await page.locator('.chatPanes.split').count(), 0);
     await page.setViewportSize({ width: 650, height: 900 });
     assert.ok((await page.locator('.chatWorkspaceBar').boundingBox())!.height < 55, 'the screenshot-sized panel keeps a single toolbar row');
+    const picker = (await page.locator('#chatSwitch').boundingBox())!, actions = (await page.locator('.chatWorkspaceActions').boundingBox())!;
+    assert.ok(picker.x + picker.width <= actions.x && picker.width >= 120, `the chat picker keeps room and never runs under the bar buttons (${Math.round(picker.width)} pixels)`);
     if (app === 'vscode') assert.ok((await first.locator('.meta').boundingBox())!.height <= 40, 'account and short usage details share one compact row');
     await page.screenshot({ path: `.tmp/ui/workspace-${app}-${theme}-650.png` });
     await page.setViewportSize({ width: 1100, height: 900 });
