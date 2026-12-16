@@ -101,7 +101,8 @@ export async function runSmokeTest(win: BrowserWindow, current: () => ChatWorksp
       document.querySelector('#log').dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }));
     })()`);
     await wait(() => page<boolean>(`document.querySelector('#attachments').textContent.includes('smoke-fixture.txt')`), 5_000, 'dropped file reaches the host and returns as an attachment');
-    await page(`document.querySelector('#attachments button').click()`);
+    // Each chip opens what will be sent; its Remove button removes it.
+    await page(`document.querySelector('#attachments button[aria-label^="Remove"]').click()`);
     await wait(() => page<boolean>(`!document.querySelector('#attachments').textContent.trim()`), 5_000, 'dropped attachment can be removed');
     log('PASS dropping a text file round-trips through the host');
 
