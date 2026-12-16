@@ -28,7 +28,7 @@ import { SystemSpeech } from './system-speech.js';
 import { NaturalVoice, Speaker, type ReplyVoice } from './speaker.js';
 import { AgentRefiner, type RefineMode, type RefineSettings } from './refine.js';
 import type { Disposable, Platform } from './platform.js';
-import { localTarget } from './links.js';
+import { linkRoots, localTarget, transcriptTexts } from './links.js';
 import type { Attachment } from './chat.js';
 
 const ago = (time: number) => {
@@ -309,7 +309,10 @@ export class JarvisPanel {
       case 'openExternal': return this.platform.openExternal?.(message.url);
       case 'openFile': {
         if (!this.platform.openFile) throw new ActionFailure('This view cannot open files.');
-        return this.platform.openFile(await localTarget(message.path, this.cwd || process.cwd()));
+        // Agents often work in a worktree or subfolder; the transcript says where, so relative links resolve there too.
+        const cwd = this.cwd || process.cwd();
+        const roots = await linkRoots(message.path, transcriptTexts(chat?.transcript ?? []), cwd, { folders: this.platform.workspaceFolders?.() ?? [] });
+        return this.platform.openFile(await localTarget(message.path, cwd, undefined, undefined, roots));
       }
       case 'speak':
         try {

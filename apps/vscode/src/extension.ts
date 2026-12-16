@@ -180,6 +180,7 @@ function vscodePlatform(context: vscode.ExtensionContext, view: vscode.WebviewVi
       purpose === 'history' ? 'Chat imports must be 20 MB or smaller.' : 'Attachments must be 5 MB or smaller.');
     },
     editor: () => editorContext(editor()),
+    workspaceFolders: () => (vscode.workspace.workspaceFolders ?? []).filter(item => item.uri.scheme === 'file').map(item => item.uri.fsPath),
     openSettings: async () => { await vscode.commands.executeCommand('workbench.action.openSettings', 'jarvis'); },
     voiceKey: async () => { await setVoiceKey(context.secrets); },
     progress: (title, task, cancel) => Promise.resolve(vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title, cancellable: true },

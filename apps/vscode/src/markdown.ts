@@ -27,7 +27,7 @@ function codePath(code: string): boolean {
   if (/^\/[^/\s]+(?:\s|$)/.test(code) && !/^\/[^/\s]+\.[^/\s]+$/.test(code)) return false;
   if (LOCAL.test(code)) return true;
   if (/\s|^[a-z][a-z\d+.-]*:/i.test(code)) return false;
-  const path = code.replace(/(?::\d+(?::\d+)?|#L\d+(?:C\d+)?(?:-L?\d+)?)$/i, '');
+  const path = code.replace(/(?::\d+(?::\d+)?(?:-\d+(?::\d+)?)?|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)$/i, '');
   return /^(?:[^/\\:\s]+[/\\])+(?:[^/\\:\s]+\.[^/\\:\s]+)?$/.test(path);
 }
 /** One line of Markdown (code, emphasis, links) without block structure. */

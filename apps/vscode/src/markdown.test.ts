@@ -53,7 +53,7 @@ test('standalone inline-code file paths are clickable, including the reported HI
   const path = '/home/mostafahakam/Desktop/HIVE/.tmp/hive-beyond-acai.md';
   assert.equal(renderMarkdown(`I saved the report at \`${path}\`.`),
     `<p>I saved the report at <a href="#" class="fileLink" data-file="${path}" title="${path}"><code>${path}</code></a>.</p>`);
-  for (const path of ['~/notes/report.md', './README.md', '../notes/report.md', 'src/auth_flow_v2.ts:42:3', 'docs/', 'C:\\work\\report.md', 'file:///tmp/report.md#L12', '/tmp/release notes.md'])
+  for (const path of ['~/notes/report.md', './README.md', '../notes/report.md', 'src/auth_flow_v2.ts:42:3', 'docs/guide.md:12-20', 'src/a.ts#L3-L9', 'docs/', 'C:\\work\\report.md', 'file:///tmp/report.md#L12', '/tmp/release notes.md'])
     assert.ok(renderMarkdown(`\`${path}\``).includes(`data-file="${path}"`), path);
 });
 

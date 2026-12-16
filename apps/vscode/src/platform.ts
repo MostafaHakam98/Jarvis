@@ -69,6 +69,8 @@ export interface Platform {
   chooseFolder?(): Promise<string | undefined>;
   /** Opens another project folder (VS Code: a new window; desktop: switches folder after checking for work). */
   openProject?(path: string): Promise<void>;
+  /** Every folder open in the host (VS Code multi-root workspaces); folder is the first. Links may be relative to any. */
+  workspaceFolders?(): string[];
   /** Shows a local file or folder an agent linked to, in the way that suits the host. Never runs it. */
   openFile?(target: LocalTarget): Promise<void>;
   pick<T>(options: PickOptions<T>): Promise<PickItem<T> | undefined>;
