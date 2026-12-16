@@ -2,7 +2,7 @@
 
 ## Current implementation
 
-Desktop (`apps/desktop/src/main.ts`), VS Code (`apps/vscode/src/extension.ts`) and the Node executor (`apps/executor/src/host.ts`) host the shared `ChatWorkspace → JarvisPanel → Chat` engine. The `Platform` interface supplies settings, workspace state, secrets and host interactions. Desktop/VS Code use the shared webview; the executor has no GUI or public listener.
+Desktop (`apps/desktop/src/main.ts`), VS Code (`apps/vscode/src/extension.ts`), the Node executor (`apps/executor/src/host.ts`) and the Chrome native messaging host (`apps/chrome/src/host.ts`) host the shared `ChatWorkspace → JarvisPanel → Chat` engine. The `Platform` interface supplies settings, workspace state, secrets and host interactions. Desktop, VS Code and the Chrome extension use the shared webview; the executor has no GUI, and neither it nor the Chrome host opens a listener (Chrome starts its host over stdin/stdout). The Chrome host runs chats only; routines, missions, Autopilot and Telegram stay with hosts that outlive a browser page. See [Jarvis in Chrome](../../apps/chrome/README.md).
 
 `Chat` owns one provider at a time, transcript, queue, enhancement and approval lifecycle. Claude uses the Agent SDK, Codex its app-server protocol, and Antigravity ACP (`agy acp`). Each provider retains its own login, sessions and capabilities; Claude and Codex may hold several logins, each in its own CLI home selected with the CLI's variable, and Jarvis stores only labels and the active choice. Current agent handoff uses a bounded transcript summary, not live session migration.
 

@@ -1,7 +1,7 @@
 import { clipboard, dialog, safeStorage, shell, type BrowserWindow } from 'electron';
-import { existsSync } from 'node:fs';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
+import { inViewPicker } from './shared-host.js';
 import { ActionFailure } from '@jarvis/audio/errors';
 import { MAX_IMAGE_BYTES, readSelectedFiles } from '../../vscode/src/attachments.js';
 import { VOICE_KEY } from '../../vscode/src/voice.js';
@@ -38,14 +38,7 @@ export class DesktopSecrets implements Secrets {
   private changed() { for (const listener of this.listeners) listener(); }
 }
 
-/**
- * Speech engines, models and voices are large downloads. When the Jarvis VS Code extension already downloaded them
- * on this computer, the desktop app uses the same folder instead of downloading them again.
- */
-export function speechStorage(userData: string, appData: string): string {
-  const shared = join(appData, 'Code', 'User', 'globalStorage', 'saycraft-local.saycraft-vscode');
-  return existsSync(join(shared, 'speech-env')) || existsSync(join(shared, 'voice-env')) ? shared : join(userData, 'speech');
-}
+export { speechStorage } from './shared-host.js';
 
 export interface DesktopContext {
   window: BrowserWindow;
@@ -75,14 +68,13 @@ export interface DesktopContext {
 export function desktopPlatform(context: DesktopContext): Platform & { receive(raw: unknown): void } {
   const { window, settings, state, secrets } = context;
   const listeners = new Set<(raw: unknown) => void>();
-  const picks = new Map<string, (index: number | null) => void>();
   const folder = context.folder;
   const folderState = () => (state.data.folders[folder ?? ''] ??= {});
   const post = context.post ?? ((message: HostMessage) => { if (!window.isDestroyed()) window.webContents.send('jarvis', message); });
   const showSettings = async () => post({ type: 'settingsForm', fields: settings.fields(), voiceKey: !!(await secrets.get(VOICE_KEY)),
     ...(context.remote ? { remote: await context.remote.sheet() } : {}) });
   const failed = (error: unknown) => post({ type: 'toast', text: error instanceof Error ? error.message : String(error) });
-  let pickCount = 0;
+  const picker = inViewPicker(post);
 
   return {
     ...(context.remote ? { connections: {
@@ -107,7 +99,7 @@ export function desktopPlatform(context: DesktopContext): Platform & { receive(r
       const message = desktop.data;
       switch (message.type) {
         case 'openFolder': context.openFolder(); return;
-        case 'picked': picks.get(message.id)?.(message.index); return;
+        case 'picked': picker.picked(message.id, message.index); return;
         case 'setting':
           void Promise.resolve(settings.update(message.key, message.value)).catch(error => post({ type: 'toast', text: error instanceof Error ? error.message : String(error) }));
           return;
@@ -169,20 +161,7 @@ export function desktopPlatform(context: DesktopContext): Platform & { receive(r
       const failure = await shell.openPath(path);
       if (failure) throw new ActionFailure(`Could not open ${basename(path)}: ${failure}`);
     },
-    async pick<T>(options: PickOptions<T>): Promise<PickItem<T> | undefined> {
-      const id = `pick${++pickCount}`;
-      let items: PickItem<T>[] = [options.first];
-      const show = (placeholder: string, loading: boolean) => post({ type: 'picker', id, title: options.title, placeholder, loading,
-        items: items.map(item => ({ label: item.label, ...(item.description ? { description: item.description } : {}) })) });
-      let done = false;
-      const chosen = new Promise<number | null>(resolve => picks.set(id, resolve));
-      show(options.placeholder, true);
-      // The user may choose "New conversation" before the list arrives; do not reopen the picker then.
-      void options.load().then(loaded => { if (done) return; items = [options.first, ...loaded.items]; show(loaded.placeholder ?? options.placeholder, false); });
-      const index = await chosen;
-      done = true; picks.delete(id);
-      return index === null ? undefined : items[index];
-    },
+    pick: picker.pick,
     async saveFile(name, bytes) {
       const result = await dialog.showSaveDialog(window, { title: 'Export Jarvis chat', defaultPath: name, filters: [{ name: 'Jarvis chat', extensions: ['json'] }] });
       if (!result.canceled && result.filePath) await writeFile(result.filePath, bytes);

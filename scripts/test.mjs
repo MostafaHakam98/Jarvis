@@ -14,7 +14,7 @@ async function find(folder) {
   }
   return found;
 }
-const tests = [...await find('packages'), ...await find('apps/vscode/src'), ...await find('apps/desktop/src'), ...await find('apps/executor/src')];
+const tests = [...await find('packages'), ...await find('apps/vscode/src'), ...await find('apps/desktop/src'), ...await find('apps/executor/src'), ...await find('apps/chrome/src')];
 if (!tests.length) throw new Error('No tests discovered');
 for (const test of tests) {
   const outfile = `${directory}/${test.replace(/[\\/]/g, '-').replace(/\.ts$/, '.mjs')}`;

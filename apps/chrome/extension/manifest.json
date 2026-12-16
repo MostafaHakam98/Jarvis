@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Jarvis",
+  "description": "Talk to Claude Code, Codex or Antigravity from Chrome's side panel: type a request, watch the work, approve changes.",
+  "version": "0.0.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqPKrU1+dg2Dldu+dRaTRXLXdSNqLYWHA5ifiZh5BHLmtEA9hYiHjdk2xPmizx0KCYZcjrAQMxJRCE10iLyNXnkzkt3KFco6hW3aM7kn+DnQ1z5+Syp1kf/IADAhI58ELoNqFL6p+P25SirI6ixwAXt0OaLnJxwib01l0jVcMDe2hddQTt67GodxTTuEXSNiXRGsukP/bneE9Moz+m095nmQCA0VyjyC6gf9CJxF2cTacGeh26PAwtuk/ciLpQTp6mDh12ovT5DcL0tyn7Z6w+ttJNog6UTTc2TvRVh+yJKZdwnoLphdH8ieOtRkaWec2k3dijKlF0tsDMW28vXAHnwIDAQAB",
+  "minimum_chrome_version": "116",
+  "permissions": ["nativeMessaging", "sidePanel", "clipboardWrite"],
+  "background": { "service_worker": "service-worker.js" },
+  "side_panel": { "default_path": "panel.html" },
+  "action": { "default_title": "Open Jarvis", "default_icon": { "128": "icon.png" } },
+  "icons": { "128": "icon.png" }
+}

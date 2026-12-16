@@ -4,7 +4,7 @@ Version **1.0.0** brings multi-account routing, Antigravity, Autopilot, Connecti
 
 Talk to **Claude Code**, **Codex**, or **Antigravity**: speak or type a request, watch the agent work, answer its approvals and questions, and continue the conversation, without opening a terminal. Jarvis comes as a VS Code side panel and as a desktop app for Ubuntu and Windows.
 
-User guides: [VS Code extension](apps/vscode/README.md), [desktop app](apps/desktop/README.md).
+User guides: [VS Code extension](apps/vscode/README.md), [desktop app](apps/desktop/README.md), [Chrome side panel](apps/chrome/README.md) (first version, Linux, unpacked extension).
 
 Jarvis includes [code checkpoints, browser context, MCP management and opt-in editor suggestions](apps/vscode/README.md#code-checkpoints), plus an optional [always-on Telegram executor](docs/guides/server.md). Start with the [documentation index](docs/README.md), [product vision and roadmap](docs/product/roadmap.md), and [verification register](docs/verification/README.md).
 

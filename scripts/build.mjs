@@ -18,3 +18,5 @@ await cp('node_modules/playwright-core', 'apps/vscode/dist/browser-engine', { re
 await import('./build-desktop.mjs');
 
 await import('./build-executor.mjs');
+
+await import('./build-chrome.mjs');

@@ -1,0 +1,14 @@
+/* Jarvis in Chrome. Appended to the desktop theme at build time. */
+
+/* Routines, missions, Autopilot, Away and the Telegram remote need a host that outlives the browser page; they stay in
+   the desktop app and VS Code. Their workspace buttons are hidden here. */
+body[data-surface="workspace"] :is(#autopilotButton, #connections, #awayButton, #routinesButton) { display: none !important; }
+
+.chromeStatus { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 24px;
+  background: color-mix(in srgb, var(--vscode-sideBar-background, #181818) 88%, transparent); }
+.chromeStatusBox { max-width: 420px; display: grid; gap: 12px; padding: 20px; border-radius: 10px;
+  background: var(--vscode-editorWidget-background, #202020); color: var(--vscode-foreground, #ccc);
+  border: 1px solid var(--vscode-widget-border, #313131); font: var(--vscode-font-size, 13px) / 1.5 var(--vscode-font-family, system-ui, sans-serif); }
+.chromeStatusBox p { margin: 0; }
+.chromeStatusBox code { padding: 6px 8px; border-radius: 6px; background: var(--vscode-textCodeBlock-background, #2b2b2b); user-select: all; }
+.chromeStatusBox button { justify-self: start; }

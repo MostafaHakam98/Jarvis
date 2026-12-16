@@ -1,8 +1,8 @@
 import { nativePowerProbe, powerReadiness } from '../../vscode/src/power-readiness.js';
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, powerSaveBlocker, protocol, session, shell, Tray } from 'electron';
-import { spawn } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
-import { delimiter, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
+import { shellPath } from './shell-path.js';
 import { ChatWorkspace } from '../../vscode/src/workspace.js';
 import { renderWorkspace } from '../../vscode/src/view.js';
 import { Background, backgroundStatus, closeAction, trayMenu } from './background.js';
@@ -49,27 +49,6 @@ const profileArgument = process.argv.find(value => value.startsWith('--jarvis-pr
 if (process.env.JARVIS_USER_DATA || profileArgument) app.setPath('userData', resolve(process.env.JARVIS_USER_DATA || profileArgument!));
 // The smoke test window may sit behind other windows; keep it painting so screenshots work.
 if (process.env.JARVIS_SMOKE) for (const flag of ['disable-backgrounding-occluded-windows', 'disable-renderer-backgrounding']) app.commandLine.appendSwitch(flag);
-
-/**
- * Apps started from the Ubuntu dock do not get the PATH a terminal has (nvm, ~/.local/bin, ...).
- * Like VS Code, ask the login shell for it once, so the agents' CLIs are found.
- */
-async function shellPath(): Promise<void> {
-  if (process.platform === 'win32' || process.env.JARVIS_SKIP_SHELL_ENV) return;
-  const found = await new Promise<string>(done => {
-    // Resolve on the marker, not on exit: something started by a shell profile may keep the output open.
-    const child = spawn(process.env.SHELL || '/bin/bash', ['-ilc', 'printf "\\n__JARVIS_PATH__%s__JARVIS_PATH__\\n" "$PATH"'],
-      { stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, JARVIS_SKIP_SHELL_ENV: '1' } });
-    let output = '';
-    const finish = (path: string) => { clearTimeout(timer); child.stdout.removeAllListeners(); child.kill(); done(path); };
-    const timer = setTimeout(() => finish(''), 5000);
-    child.stdout.on('data', (chunk: Buffer) => { output += chunk; const match = /__JARVIS_PATH__(.*)__JARVIS_PATH__/.exec(output); if (match) finish(match[1]!); });
-    child.on('error', () => finish(''));
-    child.on('exit', () => setTimeout(() => finish(''), 100));
-  });
-  const entries = [...(process.env.PATH ?? '').split(delimiter), ...found.split(delimiter)].filter(Boolean);
-  process.env.PATH = [...new Set(entries)].join(delimiter);
-}
 
 const isFolder = (path: string | undefined): path is string => { try { return !!path && statSync(path).isDirectory(); } catch { return false; } };
 /** `jarvis ~/code/shop-api` opens that folder. */
