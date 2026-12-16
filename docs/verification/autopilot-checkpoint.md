@@ -17,6 +17,6 @@ Local logs are under `.tmp/autopilot-checkpoint-*.log`; screenshots and packages
 
 ## Remaining verification
 
-Checkpoint `743724d` was published on `FT-autopilot-HA` and merged into `devel` as `7635ccb` through [PR #2](https://github.com/MostafaHakam98/Saycraft/pull/2), linked to issue #1. The [published GitHub Actions run](https://github.com/MostafaHakam98/Saycraft/actions/runs/47192994708) failed: Linux reported `spawn safe-git ENOENT` in 21 tests, and the Windows setup test could not resolve `Get-FileHash`. Local passing checks do not establish passing hosted CI. These failures were recorded in the issue and PR; the exact requested checkpoint was preserved.
+Checkpoint `743724d` was published on `FT-autopilot-HA` and merged into `devel` as `7635ccb` through [PR #2](https://github.com/MostafaHakam98/Jarvis/pull/2), linked to issue #1. The [published GitHub Actions run](https://github.com/MostafaHakam98/Jarvis/actions/runs/47192994708) failed: Linux reported `spawn safe-git ENOENT` in 21 tests, and the Windows setup test could not resolve `Get-FileHash`. Local passing checks do not establish passing hosted CI. These failures were recorded in the issue and PR; the exact requested checkpoint was preserved.
 
 This task did not repeat the previous live-provider experiment. The [verification register](README.md) records that evidence and the remaining phone, multi-day and usage-limit scenarios. No SSH machines were changed.

@@ -1,10 +1,10 @@
 # Verification and outstanding acceptance
 
-Updated 12 December 2026. This register replaces the superseded 0.9.x component grades and completed implementation narratives. Source implementation, automated evidence, installed payloads and real device/account acceptance are separate facts.
+Updated 16 December 2026. This register replaces the superseded 0.9.x component grades and completed implementation narratives. Source implementation, automated evidence, installed payloads and real device/account acceptance are separate facts.
 
 ## Baseline and current change
 
-Version 1.0.0 consolidates the Antigravity adapter, multi-account routing and usage-limit failover, Autopilot context chats, and the Yonder ACP bridge on top of the merged J1/J2 Autopilot work. Desktop has a wide-window navigation rail and revised chat, account and composer surfaces. The release is being verified and packaged from the consolidated source; see [release verification](release-1.0.0.md) for exact checks and deployment evidence. Previous version history remains in the linked component records. The executor is staged on this laptop; no always-on external server is deployed.
+Version 1.1.0 adds code context to VS Code chats, a first Chrome side panel (chats only, Linux), chat file links resolved against agent worktrees, and the unified agent layer from PR #16; see [release 1.1.0 verification](release-1.1.0.md). Version 1.0.0 consolidated the Antigravity adapter, multi-account routing and usage-limit failover, Autopilot context chats, and the Yonder ACP bridge on top of the merged J1/J2 Autopilot work. Desktop has a wide-window navigation rail and revised chat, account and composer surfaces. See [release 1.0.0 verification](release-1.0.0.md) for its checks. Previous version history remains in the linked component records. The executor is staged on this laptop; no always-on external server is deployed.
 
 Automated tests do not imply a real Telegram bot, SMTP account, server deployment, normal app reload or remote pipeline. The only Git remote is the public GitHub repository [`MostafaHakam98/Jarvis`](https://github.com/MostafaHakam98/Jarvis) (renamed from `Saycraft` on 6 December 2026), which runs the Linux and Windows workflows on pushes and pull requests.
 
@@ -34,7 +34,7 @@ Automated tests do not imply a real Telegram bot, SMTP account, server deploymen
 | Executor deployment | Select an always-on Linux host, checkout, provider logins and a dedicated bot. Prove job/mission/approval/delivery across restart and laptop-off operation. 0.13.1 is staged on this laptop with its service disabled and no token; no external server is deployed. |
 | Recovery | Physical host kill/restart, native installed desktop/extension and real paired Telegram `/queue` checks. Follow [recovery acceptance](recovery.md). |
 | Accessibility | Actual assistive technology, keyboard use and reduced-motion/device checks beyond automated browser assertions. |
-| Remote CI/publication | The hosted Linux and Windows workflows passed on `devel` after PR #12. Version 1.0.0 requires its own passing run and retained artifacts; see the release record. |
+| Remote CI/publication | The hosted Linux and Windows workflows passed on `devel` after PR #12. Version 1.0.0 was published from its own passing run. Version 1.1.0 requires its own passing run and retained artifacts; see the release record and #37. |
 | Yonder ACP bridge | [Verification record](yonder.md): 502 unit tests, build, live Codex/Gemini replies, a Claude file approval, hub restart/native Codex continuation and Dispatch inspection passed. On 14 and 15 December 2026, Claude, Antigravity and Codex each completed a real turn through the hub with Claude prompt enhancement on. HTTPS is now active with local certificate-trust, pairing and authenticated-API checks passing. Actual phone browser pairing, connectivity and microphone/voice remain unverified; [setup and renewal instructions](../guides/yonder.md#enable-https-for-phone-dispatch). |
 
 Basic Telegram text, voice input and repaired connectivity were previously user-confirmed. Do not infer the remaining scenarios passed from that confirmation. Automated tests exercise controlled providers/transport; hardware and account quality remain separate.
