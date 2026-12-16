@@ -1,3 +1,4 @@
+import { summarizeChat, type ChatSummary } from './dashboard.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -87,17 +88,23 @@ export class HistoryStore {
       return snapshot.parse(JSON.parse(readFileSync(path, 'utf8')));
     } catch { return; }
   }
-  list(): HistoryItem[] {
+  private keys(): Set<string> {
     let names: string[] = [];
     try { names = readdirSync(this.directory); } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') this.problem('Could not read chat history. Check the archive folder permissions.');
     }
-    const keys = new Set([...names.filter(name => name.endsWith('.json')).map(name => name.slice(0, -5)), ...this.pending.keys()]);
-    return [...keys].flatMap(key => {
+    return new Set([...names.filter(name => name.endsWith('.json')).map(name => name.slice(0, -5)), ...this.pending.keys()]);
+  }
+  list(): HistoryItem[] {
+    return [...this.keys()].flatMap(key => {
       const value = this.get(key);
       return value ? [{ id: value.id, title: value.title, agent: value.agent, updatedAt: value.updatedAt, source: value.source,
         messages: value.entries.filter(item => item.kind === 'user' || item.kind === 'assistant').length }] : [];
     }).sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+  /** Counts of every saved chat of this folder, for the dashboard. Reads each archive once, like list(). */
+  summaries(): ChatSummary[] {
+    return [...this.keys()].flatMap(key => { const value = this.get(key); return value ? [summarizeChat(value)] : []; });
   }
   dispose() { this.flush(); }
 }

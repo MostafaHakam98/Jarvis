@@ -41,6 +41,17 @@ Chat display options, collapsible thinking, queued follow-ups (including **Send 
 
 Use **+ Chat**, the **Chats** dropdown and **Split** to keep several conversations open. On narrow windows, Split stacks panes vertically. Settings opened from a pane show that chat's model and enhancement choices; voice configuration and keys are shared. See [working in several chats](../vscode/README.md#work-in-several-chats).
 
+### Dashboard
+
+**Dashboard** in the bar (or the rail on wide windows) docks beside the chats, like Catch-up and Autopilot; only one of them is open at a time, and Esc hides it. It shows:
+
+- **Headline numbers:** open chats (working, waiting for you, queued), logins with quota left and when the next full one frees up, chats active this week, and tool steps with their success rate. Open chats jumps to a chat that waits for you; an Autopilot tile appears once one is set up.
+- **Plan usage:** every signed-in login of Claude, Codex and Antigravity with its fullest window as a dial and each window as a bar with its reset. **Use here** moves the chat in front to that agent and login.
+- **Activity:** this folder's saved chats over the last 14 days, stacked by agent, and the agent mix of all saved chats.
+- **Open now** and **Recent chats:** go to an open chat, or open a saved one in the current chat.
+
+The numbers come from what Jarvis already keeps: the saved chat archives of the open folder, the open chats, and the same usage readings as the usage board (reused for three minutes; reading never sends a model request). Saved chats record when each chat was last active, not when each message was sent, so the chart counts a chat on its last active day. Tokens and cost over time are not tracked yet.
+
 ## Keep working in the background
 
 Jarvis puts an icon in the system tray (on Ubuntu, the top bar). Its menu shows what the chats are doing (**Idle**, **Working on 1 chat**, **Waiting for you**) and has **Open Jarvis**, **Keep running when closed** and **Quit Jarvis**.

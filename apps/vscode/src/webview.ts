@@ -8,6 +8,7 @@ import { applyTheme, themeId, type ThemeId } from './themes.js';
 import { enhanceTables } from './table-columns.js';
 import { agentTree, visibleEntries } from './transcript-view.js';
 import { AGENT_IDS, AGENT_NAMES } from './agents/types.js';
+import { headroom, resetTime, ring, tightest } from './quota.js';
 import { cliDefaultLabel, effortLabel, findModel, modelChoices, modelEfforts } from './composer-options.js';
 import { MicrophoneRecorder, captureErrorReason } from '@jarvis/audio';
 import type { AccountState, CatchupRequest, ClientMessage, DesktopClientMessage, DesktopHostMessage, HostMessage, RemoteSheet, SettingField, ViewState } from './protocol.js';
@@ -329,12 +330,14 @@ function jumpToLatest() {
   updateLatest();
   log.focus({ preventScroll: true });
 }
+/** The welcome screen is read from the top; following the latest only applies to a conversation. */
+const followTarget = () => $('empty').hidden ? log.scrollHeight : 0;
 function keepBottom(update: () => void) {
   if (!log.clientHeight) { update(); return; }
   const stick = display.follow && !followPaused && !messageNavigation;
   const anchor = !stick && !messageNavigation ? captureReadingAnchor() : undefined;
   update();
-  if (stick) log.scrollTop = log.scrollHeight;
+  if (stick) log.scrollTop = followTarget();
   else if (!messageNavigation) restoreReadingAnchor(anchor);
   lastScrollTop = log.scrollTop;
   updateLatest();
@@ -776,17 +779,6 @@ function meter(name: string, percent: number, value: string, title?: string): HT
   return part;
 }
 
-/** A small ring for a percentage, drawn with a conic gradient (CSSOM custom property: inline styles are blocked). */
-function ring(percent: number, size: 'small' | 'large' = 'small'): HTMLElement {
-  const node = element('span', `ring ${size}${percent >= 80 ? ' high' : percent >= 50 ? ' warn' : ''}`);
-  node.style.setProperty('--p', `${Math.max(0, Math.min(100, percent))}`);
-  return node;
-}
-const resetTime = (seconds?: number) => {
-  if (!seconds) return '';
-  const at = new Date(seconds * 1000);
-  return at.toDateString() === new Date().toDateString() ? at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : at.toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
-};
 /** Each agent tab carries its tightest plan window as a ring, so every agent's headroom shows whichever one is active. */
 function renderAgentQuota() {
   if (!view) return;
@@ -795,14 +787,14 @@ function renderAgentQuota() {
     const windows = [...(id === view.chat.agent ? view.chat.usage?.windows ?? [] : []), ...(health.usage?.windows ?? [])]
       .filter((window, index, all) => all.findIndex(other => other.label === window.label) === index);
     const slot = button.querySelector<HTMLElement>('.agentQuota')!;
-    const tightest = windows.reduce<UsageWindow | undefined>((worst, window) => !worst || window.usedPercent > worst.usedPercent ? window : worst, undefined);
-    slot.replaceChildren(...(tightest ? [ring(tightest.usedPercent)] : []));
-    slot.hidden = !tightest;
+    const fullest = tightest(windows);
+    slot.replaceChildren(...(fullest ? [ring(fullest.usedPercent)] : []));
+    slot.hidden = !fullest;
     const active = view.accounts?.[id]?.items.find(item => item.active);
     const who = (view.accounts?.[id]?.items.length ?? 0) > 1 && active ? ` (${active.label})` : '';
     button.title = !health.ready ? `${AGENT_NAMES[id]}: ${health.problem ?? 'not ready'}`
       : `${AGENT_NAMES[id]}${who}${health.connection ? ` · ${health.connection}` : ''}${windows.length ? '\n' + windows.map(window => `${window.label}: ${Math.round(window.usedPercent)}% used${window.resetsAt ? `, resets ${resetTime(window.resetsAt)}` : ''}`).join('\n') : ''}`;
-    button.classList.toggle('quotaHigh', !!tightest && tightest.usedPercent >= 80);
+    button.classList.toggle('quotaHigh', !!fullest && fullest.usedPercent >= 80);
   }
 }
 
@@ -919,15 +911,6 @@ function renderQuotaBanner() {
   compare.type = 'button'; compare.addEventListener('click', showUsageBoard);
   targets.append(compare);
   banner.replaceChildren(text, targets);
-}
-/** The login with the most room left: lowest tightest window among those that reported windows. */
-function headroom(board: UsageBoard): { key: string; agent: AgentId; account: string; label: string; worst: number } | undefined {
-  const scored = board.agents.flatMap(agent => agent.accounts.filter(account => account.signedIn && !account.problem && account.windows.length && !account.outUntil && agent.ready)
-    .map(account => ({ key: `${agent.agent}:${account.id}`, agent: agent.agent, account: account.id,
-      label: agent.accounts.length > 1 || !account.main ? `${AGENT_NAMES[agent.agent]} (${account.label})` : AGENT_NAMES[agent.agent],
-      worst: Math.max(...account.windows.map(window => window.usedPercent)) })));
-  if (scored.length < 2) return undefined;
-  return scored.sort((a, b) => a.worst - b.worst)[0];
 }
 function renderUsageBoard() {
   if (!usageBoardBody || !view) return;
@@ -1321,7 +1304,7 @@ log.addEventListener('scrollend', () => {
 // Footer/queue growth, resized panes and late content layout must preserve the reading position.
 const layoutObserver = new ResizeObserver(() => {
   if (!log.clientHeight || messageNavigation) return;
-  if (display.follow && !followPaused) log.scrollTop = log.scrollHeight;
+  if (display.follow && !followPaused) log.scrollTop = followTarget();
   else restoreReadingAnchor(readingAnchor);
   lastScrollTop = log.scrollTop; updateLatest();
 });

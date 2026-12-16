@@ -198,6 +198,10 @@ export class JarvisPanel {
   holdQueue() { this.chat?.holdQueue(); }
   async recoverRemote(action: 'resume' | 'remove' | 'retry', id: string | undefined, ceiling: 'ask' | 'auto') { await this.chat?.recoverRemote(action, id, ceiling); }
   get archiveId() { return this.chat?.snapshot.id; }
+  /** The dashboard's inputs: counts of this folder's saved chats, and plan usage from the readings every pane shares. */
+  chatSummaries() { this.history.flush(); return this.history.summaries(); }
+  usageSnapshot() { return this.usageBoard.snapshot(true); }
+  readUsage(refresh: boolean) { return this.usageBoard.read(refresh); }
   get session() { return this.chat?.state.conversation?.id ? { agent: this.chat.state.agent, id: this.chat.state.conversation.id } : undefined; }
   async listCheckpoints() { return await this.checkpoints?.list() ?? []; }
   async reviewCheckpoint(id: string) { if (!this.checkpoints) throw new ActionFailure('Open a repository first.'); return this.checkpoints.review(id); }

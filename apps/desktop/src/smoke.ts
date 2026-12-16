@@ -84,6 +84,15 @@ export async function runSmokeTest(win: BrowserWindow, current: () => ChatWorksp
     await top("document.getElementById('autopilotClose').click()");
     log('PASS Autopilot pane round-trips through the desktop host and explains pairing first');
 
+    // Dashboard: the real workspace host counts saved chats and reads usage for the pane.
+    await top("document.getElementById('dashboardButton').click()");
+    await wait(() => top<boolean>("!document.getElementById('dashboardPane').hidden && document.querySelectorAll('#dashboardPane .dashTile').length >= 4 && document.querySelectorAll('#dashboardPane .dashAgent').length === 3"), 15_000, 'the Dashboard opens with the host snapshot');
+    const openTile = await top<string>("document.querySelector('#dashboardPane [data-tile=\"open\"]').textContent");
+    if (!/Open chats\s*1/.test(openTile)) throw new Error(`The dashboard must count the one open chat: ${openTile}`);
+    await shot('1c-dashboard');
+    await top("document.getElementById('dashboardClose').click()");
+    log('PASS Dashboard round-trips through the desktop host: open chats, plan usage for every agent and activity');
+
     await panel.handle({ type: 'settings' });
     await wait(() => page<boolean>(`!document.querySelector('#modal').hidden && document.querySelectorAll('.setting').length > 10`), 5_000, 'settings sheet opens');
     log(`PASS settings sheet shows ${await page<number>(`document.querySelectorAll('.setting').length`)} settings`);
