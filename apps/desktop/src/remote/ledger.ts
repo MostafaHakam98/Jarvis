@@ -1,5 +1,6 @@
 import type { AgentId, Usage } from '../../../vscode/src/agents/types.js';
 import type { Autopilot, AutopilotItem } from './autopilot.js';
+import type { ResultPath } from './step-result.js';
 
 /**
  * The outcome ledger: what each Autopilot roadmap item cost. Every background turn (planning, a step, a review) reports its
@@ -18,6 +19,8 @@ export interface Tally {
   refused: number;
   /** The providers that ran these turns. */
   agents: AgentId[];
+  /** How each run's step result was read: the JSON result, the text markers, or neither. Absent before any was read. */
+  results?: Partial<Record<ResultPath, number>>;
 }
 export type ReviewVerdict = 'approved' | 'changes' | 'not reviewed' | 'skipped';
 export interface ItemLedger {
@@ -49,6 +52,11 @@ export function recordTurn(ledger: ItemLedger, step: string, turn: Turn): void {
   if (amount(cost)) { tally.priced++; tally.costUsd = (tally.costUsd ?? 0) + cost; }
   ledger.firstAt ??= turn.at - Math.max(0, turn.ms); ledger.lastAt = Math.max(ledger.lastAt ?? 0, turn.at);
 }
+/** Records how a step's result was read, next to that step's turns. */
+export function recordResult(ledger: ItemLedger, step: string, path: ResultPath): void {
+  const tally = ledger.steps[step] ??= empty();
+  (tally.results ??= {})[path] = (tally.results[path] ?? 0) + 1;
+}
 /** The sum of tallies; token and cost sums exist only when some turn reported them. */
 export function sum(tallies: Tally[]): Tally {
   const total = empty();
@@ -58,6 +66,7 @@ export function sum(tallies: Tally[]): Tally {
     if (tally.outputTokens !== undefined) total.outputTokens = (total.outputTokens ?? 0) + tally.outputTokens;
     if (tally.costUsd !== undefined) total.costUsd = (total.costUsd ?? 0) + tally.costUsd;
     for (const agent of tally.agents) if (!total.agents.includes(agent)) total.agents.push(agent);
+    for (const [path, count] of Object.entries(tally.results ?? {}) as [ResultPath, number][]) (total.results ??= {})[path] = (total.results[path] ?? 0) + count;
   }
   return total;
 }
@@ -77,6 +86,12 @@ export function runTally(items: Pick<AutopilotItem, 'mission' | 'ledger'>[]): { 
 /** Turns that repeated a step of the item (repairs, retries, restarts, second passes); refused turns do not count. */
 export function retries(ledger: ItemLedger | undefined): number {
   return Object.values(ledger?.steps ?? {}).reduce((total, tally) => total + Math.max(0, tally.turns - tally.refused - 1), 0);
+}
+const RESULT_WORDS: Record<ResultPath, string> = { structured: 'JSON', text: 'text', malformed: 'unreadable' };
+/** How the item's step results were read: "step results 2 JSON, 1 text"; empty when none was recorded. */
+export function resultsText(tally: Tally | undefined): string {
+  const counts = (['structured', 'text', 'malformed'] as const).filter(path => tally?.results?.[path]).map(path => `${tally!.results![path]} ${RESULT_WORDS[path]}`);
+  return counts.length ? `step results ${counts.join(', ')}` : '';
 }
 export const tokens = (tally: Tally) => (tally.inputTokens ?? 0) + (tally.outputTokens ?? 0);
 const exact = (value: number) => Math.round(value).toLocaleString('en-US');
@@ -122,7 +137,7 @@ function itemLine(item: AutopilotItem, now: number): string {
   const providers = tally?.agents.length ? tally.agents.join(', ') : '';
   const review = item.ledger?.review ? `review ${item.ledger.review.verdict}${item.ledger.review.agent ? ` by ${item.ledger.review.agent}` : ''}` : '';
   return `- **${line(item.text)}**: ${[costText(tally, true), elapsed !== undefined ? `${duration(elapsed)} wall time` : '', tally?.turns ? plural(repeats, 'retry', 'retries') : '',
-    providers, review, item.verdict ? `mission ${item.verdict}` : '', item.commit ? `commit ${item.commit}` : '', item.state !== 'done' && item.note ? line(item.note) : ''].filter(Boolean).join(' · ')}`;
+    providers, resultsText(sum(Object.values(item.ledger?.steps ?? {}))), review, item.verdict ? `mission ${item.verdict}` : '', item.commit ? `commit ${item.commit}` : '', item.state !== 'done' && item.note ? line(item.note) : ''].filter(Boolean).join(' · ')}`;
 }
 /**
  * The run's outcome report as Markdown: accepted, set-aside and dropped items with what each cost, the total, the cost per

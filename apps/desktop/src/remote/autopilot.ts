@@ -9,10 +9,11 @@ import type { DesktopState } from '../platform.js';
 import type { JsonFile } from '../store.js';
 import type { Pairing } from './bridge.js';
 import type { Outbox } from './outbox.js';
-import { runCommand, MAX_ACTIVE, type DecisionOption, type Evidence, type Mission, type MissionSpec, type Missions } from './missions.js';
+import { runCommand, MAX_ACTIVE, type DecisionOption, type Evidence, type Mission, type MissionSpec, type MissionStep, type Missions } from './missions.js';
 import { hasSection, insertItems, parseItem, parseProposals, parseRoadmap, roadmapKey, roadmapSections, sectionWarning, setMark, type RoadmapMark } from './roadmap.js';
 import { choose, observe, quotaLines, refused, succeeded, type QuotaBook } from './quota.js';
-import { costText, itemTally, outcomeReport, recordTurn, totalText, type ItemLedger, type ReviewVerdict } from './ledger.js';
+import { costText, itemTally, outcomeReport, recordResult, recordTurn, totalText, type ItemLedger, type ReviewVerdict } from './ledger.js';
+import { markerLines, markerless, parseNotes } from './step-result.js';
 import { baseFor, changes, excluding, parseWorktrees, pathspecFile, samePath, snapshot, within, type WorktreeChange, type WorktreeState } from './worktrees.js';
 import { AUTOPILOT_OPTION_LABEL, DEFAULT_ANSWER_HOURS, DEFAULT_LIMITS, PRESETS, PROTECTED_BRANCHES, RULE_KEYS, presetOf, presetRules,
   RULES, type AutopilotDraft, type AutopilotOption, type AutopilotState, type ItemState, type Limits, type Preset, type ReadinessCheck, type RoadmapPreview, type RuleAction, type RuleKey } from './autopilot-policy.js';
@@ -137,9 +138,13 @@ export function sameReason(a: string, b: string, threshold = 0.6): boolean {
   const shared = [...left].filter(word => right.has(word)).length;
   return shared / Math.min(left.size, right.size) >= threshold;
 }
-/** "NOTE+ <fact>" lines from agent replies. */
-export function parseNotes(text: string): string[] {
-  return [...text.matchAll(/^\s*NOTE\+\s*(.+)$/gim)].map(match => match[1]!.trim()).filter(Boolean);
+export { parseNotes };
+/**
+ * A step's roadmap proposals and notes as marker lines: from its JSON result's fields, or from its reply when the result
+ * was read through the text markers (and in records made before step results).
+ */
+function stepMarkers(step: MissionStep): string {
+  return step.result?.path === 'structured' && step.result.result ? markerLines(step.result.result) : step.report ?? '';
 }
 const clip = (text: string, max: number) => text.length > max ? `${text.slice(0, max - 1)}…` : text;
 /** A short fingerprint of a file's text, to tell whether it is still exactly as Autopilot left it. */
@@ -788,6 +793,15 @@ export class Autopilots {
     if (turn) this.ledger(agent, usage, turn);
     void this.host.state.save();
   }
+  /** A mission step's result was read: its path joins the item's outcome ledger under that step, next to its turns. */
+  result(mission: Mission, step: MissionStep) {
+    if (!mission.autopilot || !step.result) return;
+    const autopilot = this.all().find(entry => entry.id === mission.autopilot);
+    const item = autopilot?.items.find(entry => entry.mission === mission.id);
+    if (!autopilot || !item) return;
+    recordResult(item.ledger ??= { steps: {} }, `step-${step.id}`, step.result.path);
+    autopilot.changes++;
+  }
   private ledger(agent: AgentId, usage: Usage | undefined, turn: { id: string; ms: number; limited?: boolean }) {
     for (const autopilot of this.all()) for (const item of autopilot.items) {
       const step = item.mission && turn.id.startsWith(`${item.mission}-`) ? turn.id.slice(item.mission.length + 1) : turn.id === `${autopilot.id}-review-${item.id}` ? 'review' : undefined;
@@ -981,7 +995,7 @@ export class Autopilots {
       return;
     }
     const step = decision.step ? mission.steps.find(entry => entry.id === decision.step) : undefined;
-    if (step?.report) this.learn(autopilot, step.report);
+    if (step) this.learn(autopilot, stepMarkers(step));
     if (decision.kind === 'step-failed' && step?.problem?.startsWith(BLOCKED)) {
       const reason = step.problem.slice(BLOCKED.length);
       if (item.blocked?.decision !== decision.id) {
@@ -1172,10 +1186,12 @@ export class Autopilots {
   /** A mission finished: record it, apply roadmap proposals, then review or finish the item. */
   private async completed(autopilot: Autopilot, item: AutopilotItem, mission: Mission) {
     item.verdict = mission.verdict ?? 'unverified'; item.endedAt = this.now();
-    const reports = mission.steps.map(step => step.report ?? '').join('\n');
-    const last = [...mission.steps].reverse().find(step => step.report)?.report ?? '';
-    item.summary = clip(oneLine(last.replace(/STEP RESULT:.*$/gim, '').replace(/^\s*(?:ROADMAP\s*[+-]|NOTE\+).*$/gim, '')), 600);
+    const reports = mission.steps.map(stepMarkers).join('\n');
+    const last = [...mission.steps].reverse().find(step => step.report);
+    item.summary = clip(oneLine(last?.result?.path === 'structured' && last.result.result?.summary ? last.result.result.summary : markerless(last?.report ?? '')), 600);
     this.note(autopilot, `Finished "${clip(item.text, 100)}" (${item.verdict}).`, item.verdict === 'verified' ? 'good' : 'info');
+    const questions = mission.steps.flatMap(step => step.result?.result?.questions ?? []);
+    if (questions.length) this.note(autopilot, `The agent asks about "${clip(item.text, 80)}": ${clip(questions.join(' '), 400)}`, 'warn');
     this.learn(autopilot, reports);
     const proposals = parseProposals(reports);
     if (proposals.add.length || proposals.drop.length) {

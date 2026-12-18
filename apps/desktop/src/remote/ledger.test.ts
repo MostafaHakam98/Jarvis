@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Usage } from '../../../vscode/src/agents/types.js';
 import type { Autopilot, AutopilotItem } from './autopilot.js';
-import { costText, itemTally, outcomeReport, recordTurn, retries, runTally, sum, tokens, tokensText, totalText, type ItemLedger } from './ledger.js';
+import { costText, itemTally, outcomeReport, recordResult, recordTurn, resultsText, retries, runTally, sum, tokens, tokensText, totalText, type ItemLedger } from './ledger.js';
 
 const at = 1_800_000_000_000;
 type Recorded = { step: string; agent: 'claude' | 'codex'; usage?: Usage; ms: number; limited?: boolean };
@@ -86,4 +86,14 @@ test('the outcome report lists accepted, set-aside and dropped items, cost per a
   assert.match(report, /## Dropped \(1\)\n- \*\*Old carousel\*\*: no agent turns · Dropped in the roadmap file\./);
   assert.doesNotMatch(report, /Still open/);
   assert.doesNotMatch(report, /\u2014|\u00a7/, 'no em dashes or section signs');
+});
+
+test('each step keeps how its results were read next to its turns, and totals add them up', () => {
+  const ledger = ledgerOf([{ step: 'step-1', agent: 'claude', ms: 1000 }]);
+  recordResult(ledger, 'step-1', 'malformed'); recordResult(ledger, 'step-1', 'structured'); recordResult(ledger, 'step-2', 'text');
+  assert.deepEqual(ledger.steps['step-1']!.results, { malformed: 1, structured: 1 });
+  assert.equal(ledger.steps['step-1']!.turns, 1, 'recording a result adds no turn');
+  assert.deepEqual(sum(Object.values(ledger.steps)).results, { malformed: 1, structured: 1, text: 1 });
+  assert.equal(resultsText(sum(Object.values(ledger.steps))), 'step results 1 JSON, 1 text, 1 unreadable');
+  assert.equal(resultsText(ledgerOf([{ step: 'plan', agent: 'codex', ms: 1 }]).steps.plan), '', 'nothing recorded, nothing shown');
 });
