@@ -123,8 +123,13 @@ function restartHub() {
     log(`hub not restarted: ${listed.status !== 0 ? 'thread list unavailable' : 'threads busy'}`); return;
   }
   systemctl('restart', service);
-  const active = systemctl('is-active', '--quiet', service).status === 0;
-  report.hub.restarted = active; report.hub.mainPid = systemctl('show', service, '-p', 'MainPID', '--value').stdout.trim();
-  if (!active) throw new Error(`${service} did not come back after the restart; check: journalctl --user -u ${service}`);
+  // "active" comes before the hub listens: wait until it answers a thread list, so the next client is not refused.
+  let ready = false;
+  for (let attempt = 0; attempt < 30 && !ready; attempt++) {
+    ready = systemctl('is-active', '--quiet', service).status === 0 && run(binary, ['hub', 'list', '--hub', listen], { allowFailure: true }).status === 0;
+    if (!ready) spawnSync('sleep', ['0.5']);
+  }
+  report.hub.restarted = ready; report.hub.mainPid = systemctl('show', service, '-p', 'MainPID', '--value').stdout.trim();
+  if (!ready) throw new Error(`${service} did not answer at ${listen} within 15 seconds of the restart; check: journalctl --user -u ${service}`);
   log(`hub restarted (${report.hub.threads} idle threads, MainPID ${report.hub.mainPid})`);
 }
