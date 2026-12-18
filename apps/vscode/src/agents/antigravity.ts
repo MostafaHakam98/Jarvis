@@ -35,6 +35,17 @@ export function antigravityFailure(error: Json): ActionFailure {
   if (error.code === -32000 && /auth/i.test(detail)) return new ActionFailure('Antigravity: sign in from Accounts, or run "agy" once in a terminal.');
   return error.code === 429 || LIMIT_TEXT.test(detail) ? new UsageLimitReached(message) : new ActionFailure(message);
 }
+/** agy also writes a used-up quota as the reply itself ("Individual quota reached ... Resets in 4h11m10s") and ends the turn normally. */
+const QUOTA_REPLY = /^\W*(?:[\w-]+\s+){0,3}(?:quota|usage limit|rate limit)\s+(?:reached|exceeded|exhausted)\b/i;
+const RESETS_IN = /\bresets?\s+in\s+([^.\n]*)/i;
+const UNIT_MS: Record<string, number> = { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000 };
+/** The usage limit a short reply announces, with its reset time (epoch ms) when it says one; undefined for an ordinary reply. */
+export function antigravityQuotaReply(reply: string, now = Date.now()): UsageLimitReached | undefined {
+  const text = reply.trim(); const resets = RESETS_IN.exec(text)?.[1] ?? '';
+  if (!text || text.length > 600 || !(QUOTA_REPLY.test(text) || (resets && LIMIT_TEXT.test(text)))) return undefined;
+  const wait = [...resets.matchAll(/(\d+)\s*([dhms])/gi)].reduce((total, match) => total + Number(match[1]) * UNIT_MS[match[2]!.toLowerCase()]!, 0);
+  return new UsageLimitReached(`Antigravity usage limit reached. ${text}`, wait ? now + wait : undefined);
+}
 
 /** ACP uses newline-delimited JSON-RPC 2.0, including requests from the agent for permission. */
 export class AcpConnection {
@@ -365,6 +376,7 @@ export class AntigravityAgent implements Agent {
         ...(input.images ?? []).map(image => ({ type: 'image', mimeType: image.mimeType, data: image.base64 })),
       ] }, 0);
       this.instructions.set(sessionId, input.instructions ?? '');
+      const reply = text;
       flush();
       if (result.usage) {
         const cache = 'cachedReadTokens' in result.usage ? promptCache(result.usage.inputTokens, result.usage.cachedReadTokens, result.usage.cachedWriteTokens) : undefined;
@@ -374,6 +386,9 @@ export class AntigravityAgent implements Agent {
           ...(cache !== undefined ? { cache } : {}),
         } });
       }
+      // A quota notice written as the last reply is a refusal, not an answer: failover and the limit wait start from it.
+      const limited = signal.aborted ? undefined : antigravityQuotaReply(reply);
+      if (limited) throw limited;
       if (!signal.aborted && result.stopReason !== 'end_turn') throw new ActionFailure(`Antigravity stopped: ${result.stopReason || 'unknown reason'}.`);
       // A turn that ends with nothing is not an answer. Commands ("/", "$") may legitimately print nothing.
       if (!signal.aborted && !answered && !/^[/$]/.test(input.text.trim())) {

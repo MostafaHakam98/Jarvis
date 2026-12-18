@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough, Writable } from 'node:stream';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
-import { AcpConnection, AntigravityAgent, antigravityFailure, antigravityWindows, antigravityModels, antigravitySelection } from './antigravity.js';
+import { AcpConnection, AntigravityAgent, antigravityFailure, antigravityQuotaReply, antigravityWindows, antigravityModels, antigravitySelection } from './antigravity.js';
 import { loginLink } from './auth.js';
 import { UsageLimitReached, type AgentEvent, type Ask, type TurnHooks } from './types.js';
 
@@ -45,14 +45,14 @@ test('Antigravity releases previous conversations across all permission modes', 
   } finally { agent.dispose(); }
   assert.equal(live, 0);
 });
-function fixture(options: { hang?: boolean; replay?: boolean; permission?: boolean; modes?: string[]; silent?: boolean; list?: boolean } = {}) {
+function fixture(options: { hang?: boolean; replay?: boolean; permission?: boolean; modes?: string[]; silent?: boolean; list?: boolean; reply?: string } = {}) {
   const child = new EventEmitter() as ChildProcessWithoutNullStreams;
   const stdout = new PassThrough(); const stderr = new PassThrough(); const received: Json[] = [];
   const send = (message: Json) => stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
   const update = (sessionUpdate: string, extra: Json) => send({ method: 'session/update', params: { sessionId: 'A1', update: { sessionUpdate, ...extra } } });
   let held: Json | undefined;
   const answer = (message: Json, result: Json = {}) => send({ id: message.id, result });
-  const complete = () => { update('agent_message_chunk', { content: { type: 'text', text: 'Tests pass.' } }); if (held) answer(held, { stopReason: 'end_turn' }); };
+  const complete = () => { update('agent_message_chunk', { content: { type: 'text', text: options.reply ?? 'Tests pass.' } }); if (held) answer(held, { stopReason: 'end_turn' }); };
   const stdin = new Writable({ write(chunk, _, done) {
     for (const line of String(chunk).trim().split('\n')) {
       const message: Json = JSON.parse(line); received.push(message);
@@ -224,6 +224,31 @@ test('Antigravity quota errors are usage limits; other RPC errors are not', () =
   assert.ok(!(other instanceof UsageLimitReached));
   assert.equal(other.message, 'Antigravity: Internal error');
   assert.match(antigravityFailure({ code: -32000, message: 'Authentication required' }).message, /sign in from Accounts/);
+});
+
+test('a quota notice agy writes as its reply ends the turn as a usage limit with the reset time, not as "Done"', async () => {
+  const notice = 'Individual quota reached for Gemini Models. Resets in 4h11m10s.';
+  const f = fixture({ reply: notice });
+  try {
+    const before = Date.now();
+    const error = await f.agent.run({ text: 'Fix it', mode: 'ask', cwd: '/fixture' }, f.hooks, new AbortController().signal).then(() => undefined, (failure: unknown) => failure);
+    assert.ok(error instanceof UsageLimitReached);
+    assert.equal(error.message, `Antigravity usage limit reached. ${notice}`);
+    const wait = (4 * 3600 + 11 * 60 + 10) * 1000;
+    assert.ok(error.resetsAt! >= before + wait && error.resetsAt! <= Date.now() + wait);
+    assert.ok(!f.events.some(event => event.type === 'done'));
+  } finally { f.agent.dispose(); }
+});
+
+test('only a short reply that announces a limit counts as one', () => {
+  const now = 1_000_000;
+  assert.equal(antigravityQuotaReply('Quota exceeded. Resets in 2 hours 30 minutes', now)?.resetsAt, now + 2.5 * 3600_000);
+  assert.equal(antigravityQuotaReply('You have used your daily quota. It resets in 45m.', now)?.resetsAt, now + 45 * 60_000);
+  assert.ok(antigravityQuotaReply('Individual quota reached.', now) instanceof UsageLimitReached);
+  assert.equal(antigravityQuotaReply('Individual quota reached.', now)?.resetsAt, undefined);
+  assert.equal(antigravityQuotaReply('Tests pass.', now), undefined);
+  assert.equal(antigravityQuotaReply('I raised the quota in config.ts and the tests pass.', now), undefined);
+  assert.equal(antigravityQuotaReply(`Quota reached. ${'x'.repeat(700)}`, now), undefined, 'a long answer that mentions a quota is an answer');
 });
 
 test('a generic ACP "Internal error" shows the cause the CLI attached to it', () => {
