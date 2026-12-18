@@ -8,8 +8,9 @@ Queued requests now retain their prompt, attachment contents/images, ordering, m
 
 Use **Edit** to inspect text and attachment previews, then Save or Cancel. An editor open at shutdown returns to its last saved request. Composer drafts and attachments that were never queued are outside this journal's scope.
 
-- **Unsent request:** review and choose Resume or Send now. Quota-reset timers do not resume automatically after restart.
-- **Interrupted request:** it may already have changed files or performed external actions. Inspect the transcript, files and Code checkpoints. Choose **Review retry**, then **I checked the work: allow retry**; execution stays paused until Resume or Send now. Remove discards the queued intent while preserving the transcript and files.
+- **Unsent request:** review and choose Resume or Send now. Quota-reset timers do not resume automatically after restart. A request that was starting but had not reached the provider yet (for example, it stopped during prompt enhancement) also returns this way, as written.
+- **Answered request:** if the provider's reply was complete and only background work it started kept the turn open (the "replied, and left background work running" notice), the request is not queued again. A transcript notice names it; background work may have stopped with the window, so check the transcript and files.
+- **Interrupted request:** a request the provider received but had not finished answering. It may already have changed files or performed external actions. Inspect the transcript, files and Code checkpoints. Choose **Review retry**, then **I checked the work: allow retry**; execution stays paused until Resume or Send now. Remove discards the queued intent while preserving the transcript and files.
 - **Uncertain Send now:** an unacknowledged steering attempt also requires review before retry, even in the same running host.
 
 Restored retries continue in the recorded provider session when available. Session availability is still controlled by the installed CLI/account. Expired tool approvals are never restored or automatically answered. A retry decision cannot undo an email, commit or external operation the provider already completed.
