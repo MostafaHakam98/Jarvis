@@ -130,7 +130,7 @@ const clock = (at: number) => new Date(at).toDateString() === new Date().toDateS
  * continuation: the item continues work already in the session instead of starting it.
  */
 interface Queued {
-  id: string; text: string; attachments: Attachment[]; voice: boolean; mode: Mode; options: RunOptions; continuation?: boolean; forced?: boolean; request?: string; via?: string; modeCeiling?: Mode; unattended?: boolean; allow?: UnattendedAllow;
+  id: string; text: string; attachments: Attachment[]; voice: boolean; mode: Mode; options: RunOptions; continuation?: boolean; forced?: boolean; request?: string; via?: string; modeCeiling?: Mode; unattended?: boolean; allow?: UnattendedAllow; readOnly?: boolean;
   /** The transcript user entry from a failed/rate-limited attempt so switching providers does not duplicate it in the brief. */
   userEntryId?: string;
   /** Set while the user edits the item: what Cancel restores. The queue waits for this item until the edit ends. */
@@ -158,7 +158,8 @@ export function clampMode(mode: Mode, ceiling?: Mode): Mode { return ceiling && 
 /** unattended: a local Autopilot turn allowed to run in full (Jarvis approves within its refusal list). The phone never sets it. */
 /** allow: what the Autopilot's owner permitted beyond the refusal list (unattended turns only). */
 /** outputSchema: the JSON Schema a background mission step asks its final reply to follow (see RunOptions). */
-export interface RemoteRequest { via: string; modeCeiling: Mode; voice?: boolean; attachments?: Attachment[]; unattended?: boolean; allow?: UnattendedAllow; outputSchema?: Record<string, unknown> }
+/** readOnly: a background plan-mode turn (the Autopilot reviewer); a request to leave plan mode is declined without asking anyone. */
+export interface RemoteRequest { via: string; modeCeiling: Mode; voice?: boolean; attachments?: Attachment[]; unattended?: boolean; allow?: UnattendedAllow; readOnly?: boolean; outputSchema?: Record<string, unknown> }
 
 /** One conversation with one agent at a time. Owns the transcript shown in the view and the turn lifecycle. */
 export class Chat {
@@ -186,6 +187,8 @@ export class Chat {
   private allowRunPermissions = false;
   private runCeiling: Mode | undefined;
   private runAllow: UnattendedAllow | undefined;
+  /** The running turn is a read-only background turn (see RemoteRequest.readOnly). */
+  private runReadOnly = false;
   private queuePaused = false;
   private status: string | undefined;
   private enhancing = false;
@@ -538,7 +541,7 @@ export class Chat {
     if (this.queue.length >= 10) throw new ActionFailure('The queue is full (10 requests). Remove a queued request before sending another.');
     if (!this.busy && !this.queue.length) this.queuePaused = false;
     this.queue.push({ id: this.id(), text: text.trim(), attachments: remote ? structuredClone(remote.attachments ?? []) : this.attachments, voice, mode: clampMode(this.mode, remote?.modeCeiling),
-      options: structuredClone({ ...this.execution?.(), ...options }), ...(remote ? { via: remote.via, modeCeiling: remote.modeCeiling, ...(remote.unattended ? { unattended: true, ...(remote.allow ? { allow: remote.allow } : {}) } : {}) } : {}) });
+      options: structuredClone({ ...this.execution?.(), ...options }), ...(remote ? { via: remote.via, modeCeiling: remote.modeCeiling, ...(remote.unattended ? { unattended: true, ...(remote.allow ? { allow: remote.allow } : {}) } : {}), ...(remote.readOnly ? { readOnly: true } : {}) } : {}) });
     try { this.saveWork(); } catch (error) { this.queue.pop(); this.queuePaused = true; throw error; }
     if (!remote) this.attachments = [];
     this.changed();
@@ -753,7 +756,7 @@ export class Chat {
     this.turnUser = user.id; this.background = [];
     const agent = this.agents[this.agent];
     const abort = new AbortController();
-    this.abort = abort; this.busy = true; this.runCeiling = item.modeCeiling; this.runAllow = item.unattended ? item.allow : undefined; this.allowRunPermissions = mode === 'full'; this.status = 'On it…'; this.changed();
+    this.abort = abort; this.busy = true; this.runCeiling = item.modeCeiling; this.runAllow = item.unattended ? item.allow : undefined; this.runReadOnly = !!item.readOnly; this.allowRunPermissions = mode === 'full'; this.status = 'On it…'; this.changed();
     const first = text.trim() || attachments[0]?.label || '';
     let outcome: 'completed' | 'failed' | UsageLimitReached = 'failed';
     let sent: string | undefined;
@@ -1088,6 +1091,8 @@ export class Chat {
   }
 
   private ask(ask: Ask, signal: AbortSignal): Promise<Answer> {
+    // A read-only background turn stays in plan mode: nobody is asked to approve leaving it.
+    if (ask.kind === 'plan' && this.runReadOnly) { this.notice('Jarvis kept this read-only turn in plan mode.', 'info'); return Promise.resolve(declined(ask)); }
     if (ask.kind === 'permission' && this.allowRunPermissions && !signal.aborted && this.abort && !this.abort.signal.aborted) {
       // Unattended background work (an Autopilot allowed to run commands) still never crosses this line for you.
       const refusal = this.runCeiling === 'full' ? unattendedRefusal(ask, this.cwd, this.runAllow) : undefined;

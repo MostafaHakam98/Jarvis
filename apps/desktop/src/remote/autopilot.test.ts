@@ -287,7 +287,7 @@ test('review and endpoint loops add fix items by the rules, then the run finishe
   assert.match(fix.prompt, /Details for this item:\n1\. The save button ignores errors/);
   assert.equal(autopilot.state, 'done'); assert.equal(autopilot.verdict, 'reached'); assert.equal(autopilot.endpointRounds, 1);
   const review = f.specs.find(spec => /-review-/.test(spec.id))!;
-  assert.equal(review.agent, 'codex'); assert.equal(review.mode, 'ask'); assert.match(review.prompt, /read-only review[\s\S]*const settings = load/);
+  assert.equal(review.agent, 'codex'); assert.equal(review.mode, 'plan', 'the reviewer runs read-only in plan mode, whatever the Autopilot mode'); assert.match(review.prompt, /read-only review[\s\S]*const settings = load/);
 });
 
 test('readiness blocks unsafe starts: protected branches, a busy checkout; earlier changes only warn', async context => {
