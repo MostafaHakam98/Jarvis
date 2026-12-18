@@ -121,3 +121,16 @@ Automated evidence: `npm run typecheck`, `npm test` (756 tests) and `npm run bui
 The built bridge, driven over stdio with an empty `HOME`, advertised `/autopilot` as "Show running Autopilots and the decisions they wait for; answer one with decide <id> <option>.", answered `/autopilot decide 1a2b3c4d done` with "No Jarvis host on this machine holds the Telegram connection, so there is no Autopilot decision to answer here.", answered a malformed `/autopilot decide 1a2b3c4d` with its usage, and still refused `/autopilot stop j7`, each ending the turn without a provider.
 
 Not yet observed: an installed host built with the `decide` action answering a real gate sent from Dispatch on the phone, and its Telegram message showing the answer. These checks belong to the J7 gate.
+
+## `/autopilot` against the installed host, 18 December 2026
+
+`npm run install:local` installed the bridge built from the combined branches (`acp.cjs` SHA-256 `d45c0a48573bac76972a6958a68bd0c6a334d41ccac248ce1d4e2e8dc74c3992`) and the VS Code extension (`dist/extension.cjs` SHA-256 `e7ffafc326e3c13a806a9988d4a03177410625b02af7d0545f520daba739f1dc`), and restarted `yonder-hub` after its 13 threads were idle. Through the hub, in session `081b49c4`:
+
+| Command | Reply |
+| --- | --- |
+| `/jarvis` | `Jarvis 1.1.0: Codex, mode Ask first, enhancement off, conversation 01a28435-…` (the thread kept its Codex conversation across the reinstall) |
+| `/autopilot` | `Could not read Autopilot status. VS Code: HIVE does not offer Autopilot status. It may be an older Jarvis build: update it and reload.` |
+| `/autopilot decide d-x done` | `Not answered. VS Code: HIVE did not accept the answer. It may be an older Jarvis build …` |
+| `/autopilot stop j7` | Refused, pointing at Telegram and the Autopilot pane |
+
+The bridge found the real host that holds Telegram (a VS Code window) over the owner socket. That window still ran the extension loaded before the install, so it answered as an older build, as designed. Live status and answers need that window reloaded; the J7 gate then answers one real gate from Dispatch.
