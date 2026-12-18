@@ -76,8 +76,10 @@ export interface IdentityIndexOptions {
 
 /**
  * Record the repository a folder holds, next to its path-keyed stores. Only a 'git' identity is
- * recorded: it creates or updates the entry of its real path. A 'path' identity (no Git, no remote, or
- * Git failed or timed out) changes nothing, so a slow Git never erases what an earlier open learned.
+ * recorded: it creates the entry of its real path, or refreshes the entry of the same repository (only
+ * `seenAt` changes, so its move markers, decline, contested mark and the folder as first opened, which
+ * keys its Telegram connection, are kept). A 'path' identity (no Git, no remote, or Git failed or timed
+ * out) changes nothing, so a slow Git never erases what an earlier open learned.
  *
  * A path's entry stays bound to the repository whose data its stores hold. When a different repository
  * appears at a path whose recorded entry has another key, the entry is rebound to the new repository only
@@ -86,6 +88,8 @@ export interface IdentityIndexOptions {
  * identity, `movedTo` and `declinedFor`, is marked `contested` (its stores may now mix two repositories,
  * so they are never offered or moved), the conflict is reported, and nothing is recorded for the new
  * repository. The same repository seen again at a contested path keeps the mark.
+ * {@link prepareWorkspaceStores} does not record such a repository at all (it returns 'conflict' and the
+ * host keeps the stores closed), so the mark is set only when a host opened those stores anyway.
  * Returns the entry now recorded for the path, or undefined when nothing was recorded.
  */
 export async function recordIdentity(storage: string, identity: RepositoryIdentity, folderPath: string, options: IdentityIndexOptions & { workStorage?: string } = {}): Promise<WorkspaceIdentityEntry | undefined> {
@@ -101,13 +105,11 @@ export async function recordIdentity(storage: string, identity: RepositoryIdenti
       previous.contested = true;
       return { value: undefined, write: true };
     }
-    const entry: WorkspaceIdentityEntry = { path: identity.path, folderPath, key: identity.key, rootCommits: [...rootCommits], remote, subpath, seenAt: now() };
-    // The repository is here now, so this path no longer counts as moved away. A decline and a contested
-    // mark stay with the same repository; a different repository at an empty path starts a fresh entry.
-    const same = previous?.key === identity.key;
-    const parsed = IdentityEntrySchema.safeParse({ ...entry,
-      ...(same && previous.declinedFor !== undefined ? { declinedFor: previous.declinedFor } : {}),
-      ...(same && previous.contested ? { contested: true } : {}) });
+    // Old copies stay behind after a move, so refreshing the same repository keeps `movedTo` (those copies
+    // are never offered again) and the folder that keys their Telegram connection. A different repository
+    // at an empty path starts a fresh entry.
+    const parsed = IdentityEntrySchema.safeParse(previous?.key === identity.key ? { ...previous, seenAt: now() }
+      : { path: identity.path, folderPath, key: identity.key, rootCommits: [...rootCommits], remote, subpath, seenAt: now() });
     if (!parsed.success) { report(options, `Jarvis could not record the repository identity of ${identity.path}.`); return { value: undefined, write: false }; }
     index.entries[identity.path] = parsed.data;
     prune(index);
@@ -146,7 +148,9 @@ export interface MovedStoreQuery extends IdentityIndexOptions {
  * - the candidate was declined for this path;
  * - the candidate path still exists and still holds the same repository (a live linked worktree or a
  *   copy, not a move), or cannot be identified (Git failed or timed out there, so it may still hold it);
- * - any store of the current path already has content: stores of two folders are never merged.
+ * - any store of the current path already has content, including the Telegram connection of a different
+ *   repository recorded at this path: stores of two folders are never merged, and another repository's
+ *   stores are never offered as a destination.
  *
  * Nothing is moved or deleted here; the caller asks for confirmation first.
  */
@@ -168,12 +172,10 @@ export async function findMovedStore(query: MovedStoreQuery): Promise<WorkspaceI
   }
   const [candidate] = candidates;
   if (!candidate || candidates.length > 1) return undefined;
-  const targets = [
-    directoryIsEmpty(chatStoreDirectory(storage, identity.path)),
-    directoryIsEmpty(workStoreDirectory(query.workStorage ?? storage, identity.path)),
-    telegramIsEmpty(telegramStoreFile(storage, folderPath)),
-  ];
-  return (await Promise.all(targets)).every(Boolean) ? candidate : undefined;
+  // As moveStores checks: a different repository recorded here also keys a Telegram connection by its own folder as opened.
+  const there = index.entries[identity.path];
+  const folders = there && there.key !== identity.key ? [folderPath, there.folderPath] : [folderPath];
+  return await storesEmpty(storage, query.workStorage ?? storage, identity.path, folders) ? candidate : undefined;
 }
 
 /** Whether the candidate's path may still hold its repository. Anything uncertain counts as "still holds". */
@@ -250,7 +252,9 @@ const MOVE_LOCK = 'workspace-stores.move';
  * requires before it rebinds a path. Each target is written into a sibling staging directory or
  * temporary file and renamed into place; a failure removes whatever this call placed and reports it.
  * Unreadable archives and records are skipped, left at the old path, and named in `skipped`.
- * On success the old entry gets `movedTo` and `movedAt`, and the new path's identity is recorded. If a
+ * On success the old entry gets `movedTo` and `movedAt`, and the new path's identity is recorded. When
+ * the index cannot record that, or the old entry changed during the copy, the copies are removed again and
+ * the move is refused, so no copy sits in stores the index does not bind to this repository. If a
  * different repository was recorded at the new path during the copy, that entry keeps its identity and
  * becomes `contested` instead, since the new path's stores now hold data.
  */
@@ -387,7 +391,9 @@ export async function moveStores(candidate: WorkspaceIdentityEntry, target: Move
     const now = options.now ?? Date.now;
     const recorded = await withIndex(storage, options, value => {
       const entry = value.entries[candidate.path];
-      if (entry?.key === candidate.key) { entry.movedTo = identity.path; entry.movedAt = now(); }
+      // The source changed during the copy (moved, rebound or contested meanwhile): its copies are refused.
+      if (entry?.key !== candidate.key || entry.movedTo !== undefined || entry.contested) return { value: false, write: false };
+      entry.movedTo = identity.path; entry.movedAt = now();
       // The rule of recordIdentity: a different repository's entry at the new path is replaced only when its
       // stores were empty. That was checked above for the entry seen then; one recorded during the copy saw
       // stores that now hold this move's data, so it keeps its identity and is marked contested.
@@ -403,7 +409,8 @@ export async function moveStores(candidate: WorkspaceIdentityEntry, target: Move
       prune(value);
       return { value: true, write: true };
     });
-    if (!recorded) report(options, `The stores of ${candidate.path} were copied to ${identity.path}, but the identity index could not record the move.`);
+    // Unrecorded copies would sit in stores the index does not bind to this repository, so they are removed again.
+    if (!recorded) throw new Error(`the identity index could not record the move, or the stores recorded at ${candidate.path} changed during it, so the copies at ${identity.path} were removed`);
     return { moved: true, chats, work, telegram: !!telegramStaging, skipped, panes: [...panes].sort() };
   } catch (error) {
     for (const path of placed) await rm(path, { recursive: true, force: true }).catch(() => {});
@@ -455,21 +462,34 @@ export interface PrepareStoresOptions extends IdentityIndexOptions {
 
 export type PrepareOutcome =
   | { kind: 'none' }
+  /** The stores at `path` hold data whose owner differs or cannot be verified: the host must not open them. */
+  | { kind: 'conflict'; path: string; reason: string }
   | { kind: 'dismissed'; from: string }
   | { kind: 'declined'; from: string }
   | { kind: 'moved'; from: string; chats: number; work: number; telegram: boolean; skipped: string[]; panes: string[] }
   | { kind: 'failed'; from: string; reason: string };
 
 /**
- * Before a host opens the path-keyed stores of a folder: offer the one move {@link findMovedStore} finds,
- * act on the owner's answer, and record the folder's identity. `confirm` is called only for a single
- * candidate of the same repository; 'move' copies the stores ({@link moveStores}), 'decline' remembers the
- * answer for this path ({@link declineMove}), and 'dismiss' records nothing, so the offer comes back on the
- * next open. The identity is recorded last, whatever happened, so a failed lookup or answer still lets a
- * later move find this path. Errors of `confirm` propagate after the identity is recorded.
+ * Before a host opens the path-keyed stores of a folder: check who owns them, offer the one move
+ * {@link findMovedStore} finds, act on the owner's answer, and record the folder's identity.
+ *
+ * When the stores of the folder's path hold data and the index records another repository there, or the
+ * folder's identity is not 'git' while a repository is recorded there (Git failed or timed out, or the
+ * folder has no commit or remote now), or the index cannot be read, it returns 'conflict' with a reason
+ * that says where the data is kept. Nothing is offered or recorded then, so the recorded repository keeps
+ * its stores and can still move them; the host must not open those stores. Stores without data, and data
+ * without a recorded owner (stores older than the index), never conflict.
+ *
+ * Otherwise `confirm` is called only for a single candidate of the same repository; 'move' copies the
+ * stores ({@link moveStores}), 'decline' remembers the answer for this path ({@link declineMove}), and
+ * 'dismiss' records nothing, so the offer comes back on the next open. The identity is recorded last,
+ * whatever happened, so a failed lookup or answer still lets a later move find this path. Errors of
+ * `confirm` propagate after the identity is recorded.
  */
 export async function prepareWorkspaceStores(options: PrepareStoresOptions): Promise<PrepareOutcome> {
   const { storage, identity, folderPath, confirm } = options;
+  const conflict = await ownershipConflict(options);
+  if (conflict) return { kind: 'conflict', path: identity.path, reason: conflict };
   try {
     const candidate = await findMovedStore(options);
     if (!candidate) return { kind: 'none' };
@@ -485,6 +505,20 @@ export async function prepareWorkspaceStores(options: PrepareStoresOptions): Pro
   } finally {
     await recordIdentity(storage, identity, folderPath, { ...options, workStorage: options.workStorage ?? storage });
   }
+}
+
+/** Why the stores of the folder being opened must stay closed, or undefined when they may open. */
+async function ownershipConflict(options: PrepareStoresOptions): Promise<string | undefined> {
+  const { storage, identity, folderPath } = options;
+  const workStorage = options.workStorage ?? storage;
+  const recorded = await withIndex(storage, options, index => ({ value: index.entries[identity.path] ?? null, write: false }));
+  if (recorded === null || (recorded && identity.kind === 'git' && recorded.key === identity.key)) return undefined;
+  const folders = [...new Set(recorded ? [folderPath, recorded.folderPath] : [folderPath])];
+  if (await storesEmpty(storage, workStorage, identity.path, folders)) return undefined;
+  const kept = `That data stays unchanged at ${chatStoreDirectory(storage, identity.path)}, ${workStoreDirectory(workStorage, identity.path)} and ${folders.map(folder => telegramStoreFile(storage, folder)).join(', ')}.`;
+  if (!recorded) return `Jarvis could not read which repository the chats, saved work and Telegram connection stored for ${identity.path} belong to, so it did not open them. ${kept} Reload the window to check again.`;
+  if (identity.kind !== 'git') return `Jarvis could not confirm that ${identity.path} still holds the repository (remote ${recorded.remote}) its stored chats, saved work and Telegram connection belong to: Git failed or timed out, or the folder has no commit or remote now. Jarvis did not open them. ${kept} Reload the window to check again.`;
+  return `The chats, saved work and Telegram connection stored for ${identity.path} belong to a different repository (remote ${recorded.remote}, other first commits) than the one there now, so Jarvis did not open them. ${kept} Open that repository's folder to use or move them. To use Jarvis here, move those files somewhere else first; Jarvis never deletes them.`;
 }
 
 /**
