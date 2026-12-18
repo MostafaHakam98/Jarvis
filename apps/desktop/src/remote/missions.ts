@@ -6,6 +6,7 @@ import type { JsonFile } from '../store.js';
 import type { Pairing } from './bridge.js';
 import type { Outbox } from './outbox.js';
 import type { UnattendedAllow } from '../../../vscode/src/unattended.js';
+import { readStepResult, reportOf, STEP_RESULT_SCHEMA, STRUCTURED_AGENTS, type StepResultRecord } from './step-result.js';
 
 /**
  * Mission control with one executor: a durable objective, an approved plan, one step at a time, verification run by
@@ -21,6 +22,8 @@ export interface MissionStep {
   minutes?: number; verifyMinutes?: number;
   /** Every run of this step, owner retries included; attempts restarts at 0 on a retry, runs never does. */
   runs?: number;
+  /** How the last run's result was read (the JSON result, the text markers, or neither), and what it said. */
+  result?: StepResultRecord;
 }
 export type MissionState = 'planning' | 'awaiting' | 'ready' | 'running' | 'done' | 'failed' | 'aborted';
 export type DecisionKind = 'plan' | 'checkpoint' | 'step-failed' | 'interrupted' | 'budget' | 'planning-failed' | 'final-failed';
@@ -52,7 +55,12 @@ export interface Mission {
 export type MissionMode = 'ask' | 'auto' | 'full';
 export interface MissionSpec { id: string; session: string; name: string; prompt: string; agent: AgentId; mode: MissionMode; repository: string; repositoryPath: string; allow?: UnattendedAllow;
   /** Where the agent works when it is not repositoryPath (an Autopilot branch worktree inside the repository). Absent means repositoryPath. */
-  workdir?: string }
+  workdir?: string;
+  /**
+   * The JSON Schema a step's final reply should follow (the step result). Only steps of providers that can constrain their
+   * output carry it; the adapter applies it when the installed CLI supports it. It changes no permission or sandbox setting.
+   */
+  outputSchema?: Record<string, unknown> }
 export interface MissionHost {
   state: JsonFile<DesktopState>; pairing(): Pairing | undefined; available(): boolean; outbox: Outbox;
   /** Runs one agent turn in a separate session and returns its written reply. */
@@ -72,6 +80,8 @@ export interface MissionHost {
   limited?(mission: Mission, resetsAt: number | undefined): { agent: AgentId } | { until: number } | undefined;
   /** Before each unit of work: the provider to use now, or a time to wait until (paused Autopilot, no quota left). */
   provider?(mission: Mission): { agent: AgentId } | { until: number } | undefined;
+  /** A step's result was read (step.result says how): Autopilot records it in the item's outcome ledger. */
+  result?(mission: Mission, step: MissionStep): void;
   now?(): number; changed?(): void;
 }
 const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -89,6 +99,8 @@ const DEFAULT_VERIFY_MINUTES = 10; const MAX_VERIFY_MINUTES = 30; const MAX_STEP
 /** A whole number of minutes from the planner, within limits; undefined when absent or unusable. */
 const minutes = (value: unknown, max: number) => typeof value === 'number' && Number.isFinite(value) && value >= 1 ? Math.min(Math.round(value), max) : undefined;
 const RETRIED = 'The owner chose to retry without new instructions. The previous attempt reported:';
+/** The problem of a step whose result Jarvis could not read; a retry passes it to the agent. */
+export const UNREADABLE = 'Jarvis could not read the step result: ';
 /** Mission replies are read by Jarvis and briefed into later steps, so personal reply templates only add noise. */
 const MACHINE_READ = 'Jarvis reads your reply: do not add sign-offs, handoff receipts or report templates from your personal instructions.';
 const ICON: Record<StepState, string> = { pending: '·', running: '▶', claimed: '◐', verified: '✓', failed: '✗', skipped: '↷', interrupted: '!' };
@@ -333,7 +345,10 @@ export class Missions {
       ...(step.problem ? [`The previous attempt did not pass. Fix this within the step's scope:\n${step.problem}`] : []),
       step.verify ? `After you finish, Jarvis itself runs this verification: \`${step.verify}\`. It must exit 0.` : 'This step has no automatic verification; describe how you checked it.',
       MACHINE_READ,
-      'End your reply with exactly one line: "STEP RESULT: done" or "STEP RESULT: blocked - <reason>".',
+      ...(STRUCTURED_AGENTS.includes(mission.agent) ? [
+        'Jarvis asks your provider to end this turn with a JSON step result (version 1). Fill it in: status "done", or "blocked" with blockedReason; a short summary; the checks you ran and whether each passed; roadmapAdd and roadmapDrop for ROADMAP+ and ROADMAP- lines; notes for NOTE+ lines; and questions for the owner.',
+        'If your final reply is not constrained to that JSON, end it with exactly one line instead: "STEP RESULT: done" or "STEP RESULT: blocked - <reason>".',
+      ] : ['End your reply with exactly one line: "STEP RESULT: done" or "STEP RESULT: blocked - <reason>".']),
     ].join('\n');
   }
   private plannerPrompt(mission: Mission): string {
@@ -349,7 +364,9 @@ export class Missions {
     ].join('\n');
   }
   private spec(mission: Mission, suffix: string, prompt: string, mode: MissionMode): MissionSpec {
-    return { id: `${mission.id}-${suffix}`, session: mission.id, name: `${mission.name} ${suffix}`, prompt, agent: mission.agent, mode, repository: mission.repository, repositoryPath: mission.repositoryPath, ...(mission.workdir ? { workdir: mission.workdir } : {}), ...(mission.allow && mode === 'full' && suffix.startsWith('step-') ? { allow: mission.allow } : {}) };
+    const step = suffix.startsWith('step-');
+    return { id: `${mission.id}-${suffix}`, session: mission.id, name: `${mission.name} ${suffix}`, prompt, agent: mission.agent, mode, repository: mission.repository, repositoryPath: mission.repositoryPath, ...(mission.workdir ? { workdir: mission.workdir } : {}), ...(mission.allow && mode === 'full' && step ? { allow: mission.allow } : {}),
+      ...(step && STRUCTURED_AGENTS.includes(mission.agent) ? { outputSchema: STEP_RESULT_SCHEMA } : {}) };
   }
   private async verify(command: string, cwd: string, signal: AbortSignal, limit = DEFAULT_VERIFY_MINUTES): Promise<Evidence> {
     const at = this.now();
@@ -443,7 +460,8 @@ export class Missions {
     step.state = 'running'; step.attempts++; step.runs = (step.runs ?? 0) + 1; step.startedAt = this.now(); step.agent = mission.agent; delete step.evidence;
     this.note(mission, `Step ${step.id} started (${mission.agent}, attempt ${step.attempts}${(step.runs ?? 1) > step.attempts ? `, run ${step.runs}` : ''}).`);
     let reply: string;
-    try { reply = await this.execute(mission, 'step', signal => this.host.run(this.spec(mission, `step-${step.id}`, this.capsule(mission, step), mission.mode), signal), Math.min(step.minutes ?? mission.budget.stepMinutes, mission.budget.maxMinutes)); }
+    const spec = this.spec(mission, `step-${step.id}`, this.capsule(mission, step), mission.mode);
+    try { reply = await this.execute(mission, 'step', signal => this.host.run(spec, signal), Math.min(step.minutes ?? mission.budget.stepMinutes, mission.budget.maxMinutes)); }
     catch (error) {
       step.endedAt = this.now();
       if (await this.halted(mission, 'step', step)) return;
@@ -452,11 +470,21 @@ export class Missions {
       this.ask(mission, { kind: 'step-failed', step: step.id, options: ['retry', 'skip', 'abort'], text: `Step ${step.id} "${step.title}" failed: ${clip(step.problem, 500)}` });
       await this.save(); return;
     }
-    step.endedAt = this.now(); step.report = clip(reply.trim(), 4000);
+    step.endedAt = this.now();
+    const read = readStepResult(reply, !!spec.outputSchema);
+    step.report = clip(reportOf(read), 4000);
+    step.result = read.path === 'malformed' ? { path: read.path, requested: !!spec.outputSchema, problem: clip(read.problem, 600) } : { path: read.path, requested: !!spec.outputSchema, result: read.result };
+    try { this.host.result?.(mission, step); } catch { /* the ledger is advisory */ }
     if (await this.halted(mission, 'step', step)) return;
-    const blocked = /STEP RESULT:\s*blocked\b[\s:-]*(.*)$/im.exec(reply);
-    if (blocked) {
-      step.state = 'failed'; step.problem = `The agent reported it was blocked: ${clip(blocked[1]!.trim() || 'no reason given', 600)}`;
+    // A result neither path can read is the owner's to judge: Jarvis does not guess whether the step was done.
+    if (read.path === 'malformed') {
+      step.state = 'failed'; step.problem = `${UNREADABLE}${clip(read.problem, 600)}. Check the step's work, finish it if needed, then report the result again in the requested form.`;
+      this.ask(mission, { kind: 'step-failed', step: step.id, options: ['retry', 'skip', 'abort'], text: `Step ${step.id} "${step.title}": Jarvis could not read its result (${clip(read.problem, 400)}). Inspect the repository, then retry the step, skip it or abort.` });
+      await this.save(); return;
+    }
+    if (read.result.questions.length) this.note(mission, `Step ${step.id} asks you: ${read.result.questions.join(' ')}`);
+    if (read.result.status === 'blocked') {
+      step.state = 'failed'; step.problem = `The agent reported it was blocked: ${clip(read.result.reason || 'no reason given', 600)}`;
       this.ask(mission, { kind: 'step-failed', step: step.id, options: ['retry', 'skip', 'abort'], text: `Step ${step.id} "${step.title}": ${step.problem}` });
       await this.save(); return;
     }
@@ -505,7 +533,13 @@ export class Missions {
       ...mission.steps.map(step => `${ICON[step.state]} ${step.id}. ${step.title}: ${step.state}${step.evidence ? ` (\`${step.evidence.command}\` ${step.evidence.passed ? 'passed' : `failed, exit ${step.evidence.exitCode}`})` : step.state === 'claimed' ? ' (agent claim, not independently verified)' : ''}`),
       ...(mission.finalVerify ? [`Final verification \`${mission.finalVerify}\`: ${mission.finalEvidence ? mission.finalEvidence.passed ? 'passed' : 'failed' : 'not run'}`] : []),
       ...(mission.acceptance.length ? ['Acceptance criteria to confirm:', ...mission.acceptance.map(item => `- ${item}`)] : []),
+      ...this.asked(mission),
       'Nothing was pushed or merged by the mission. Review the changes before publishing them.'].join('\n');
+  }
+  /** The agents' questions for the owner, from their step results. */
+  private asked(mission: Mission): string[] {
+    const questions = mission.steps.flatMap(step => (step.result?.result?.questions ?? []).map(question => `- Step ${step.id}: ${question}`));
+    return questions.length ? ['Questions from the agent:', ...questions] : [];
   }
   private async report(mission: Mission) {
     if (mission.quiet) { await this.save(); return; }
