@@ -34,6 +34,7 @@ if (!flag('--no-bridge')) {
   installBridge();
   await smokeBridge();
   if (report.bridge.changed && !flag('--no-restart')) restartHub();
+  if (report.bridge.changed) staleBridges();
 }
 report.manual.push(...(report.extension.changed ? ['Reload each VS Code window (Command Palette: "Developer: Reload Window") to load the new extension.'] : []));
 mkdirSync(join(root, '.tmp'), { recursive: true });
@@ -77,7 +78,7 @@ function installBridge() {
   for (const file of files) { const temporary = join(bridgeDir, `.${file}.new`); copyFileSync(join(root, 'apps/executor/dist', file), temporary); renameSync(temporary, join(bridgeDir, file)); }
   const after = Object.fromEntries(files.map(file => [file, sha(join(bridgeDir, file))]));
   if (files.some(file => after[file] !== built[file])) throw new Error('Installed bridge does not match the build.');
-  Object.assign(report.bridge, { changed: true, after });
+  Object.assign(report.bridge, { changed: true, after, installedAt: Date.now() });
   log(`bridge installed in ${bridgeDir}: acp.cjs ${after['acp.cjs']}`);
 }
 
@@ -132,4 +133,22 @@ function restartHub() {
   report.hub.restarted = ready; report.hub.mainPid = systemctl('show', service, '-p', 'MainPID', '--value').stdout.trim();
   if (!ready) throw new Error(`${service} did not answer at ${listen} within 15 seconds of the restart; check: journalctl --user -u ${service}`);
   log(`hub restarted (${report.hub.threads} idle threads, MainPID ${report.hub.mainPid})`);
+}
+
+/**
+ * Bridges that loaded the previous acp.cjs and still run: a Yonder editor window starts its own, which the hub restart does
+ * not replace. They keep the old code until that window restarts them, so name them instead of stopping a window's agent.
+ */
+function staleBridges() {
+  if (process.platform !== 'linux') return;
+  const listed = run('ps', ['-eo', 'pid=,ppid=,etimes=,args='], { allowFailure: true });
+  // A process older than the copy loaded the previous file.
+  const age = (Date.now() - report.bridge.installedAt) / 1000;
+  const stale = listed.stdout.split('\n').map(line => /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/.exec(line)).filter(Boolean)
+    .filter(match => match[4].includes(join(bridgeDir, 'acp.cjs')) && Number(match[3]) > age)
+    .map(match => ({ pid: Number(match[1]), parent: run('ps', ['-o', 'args=', '-p', match[2]], { allowFailure: true }).stdout.trim() }));
+  report.bridge.stale = stale;
+  if (!stale.length) return;
+  log(`bridges still running the previous code: ${stale.map(item => `${item.pid} (started by ${item.parent.slice(0, 60)})`).join('; ')}`);
+  report.manual.push(`Restart the window that runs each older bridge (${stale.map(item => item.pid).join(', ')}), such as a Yonder editor window, so its Jarvis threads load the new bridge; or stop that process and start a new Jarvis chat.`);
 }
