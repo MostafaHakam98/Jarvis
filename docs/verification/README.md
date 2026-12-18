@@ -8,6 +8,14 @@ Version 1.1.0 adds code context to VS Code chats, a first Chrome side panel (cha
 
 Automated tests do not imply a real Telegram bot, SMTP account, server deployment, normal app reload or remote pipeline. The only Git remote is the public GitHub repository [`MostafaHakam98/Jarvis`](https://github.com/MostafaHakam98/Jarvis) (renamed from `Saycraft` on 6 December 2026), which runs the Linux and Windows workflows on pushes and pull requests.
 
+## J5 validation contract, source verification
+
+On 18 December 2026, `npm run check` passed with 834 tests, typecheck and build for the J5 source branch. `autopilot.test.ts` covers durable draft/approval recovery, approval before independent work, repository-input changes and stale decisions, both claim paths, read-only `plan` validator specs in Ask/Auto/Full worker modes, provider separation, complete long contracts, bounded gap repairs, owner-only skips without a timeout default, failed endpoint checks, final publish gates, new runs, pause and stop. `validation-contract.test.ts` rejects invalid drafts and incomplete, duplicate or unknown validator results. The adapter permission tests and #64's chat test cover the read-only sandbox and refusal to leave plan mode. `step-result.test.ts` covers all 40 claim IDs on both paths while preserving older version 1 results.
+
+Browser verification is recorded after the pane suite completes. Source-only evidence does not establish an installed build or live provider/device acceptance.
+
+Still required: a real-provider section run proving contract approval, worker claims, independent read-only validation and a repair; then an installed host's gap decision delivered and answered on Telegram or Dispatch. No provider-quota run, installation, VS Code reload or phone check was performed in this task. The J5 owner-review gate remains open.
+
 ## Open acceptance gates
 
 | Area | Evidence still required / next action |

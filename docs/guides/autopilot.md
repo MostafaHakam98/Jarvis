@@ -68,6 +68,20 @@ A **gate** is where you act outside the repository: merge on GitLab, get an appr
 
 While working, an agent can propose roadmap changes: Claude and Codex in the `roadmapAdd` and `roadmapDrop` fields of their [step result](missions.md#step-results), Antigravity (and any step read through the text path) with `ROADMAP+ <new item>` or `ROADMAP- <existing item>` lines in its reply. Facts for later items work the same way (`notes`, or `NOTE+ <fact>` lines). Your roadmap rule decides whether proposals are applied (at most five per item). Questions in a step result are added to the Autopilot's activity log for you; the step does not wait for an answer. A step whose result Jarvis cannot read is handled like a failed step, by your failure rule: "Handle it" retries it with the reason, then sets the item aside.
 
+### Validation contracts and gaps
+
+Before the first item, a read-only drafting turn proposes testable assertions from the endpoint, its check and the selected section's acceptance criteria. Jarvis assigns IDs such as `A1` and saves the draft with the Autopilot. The separate **A section has a validation contract** rule approves them: Hands-off approves automatically; Balanced and Close watch ask you. The item-plan rule still controls each mission's plan. Approval holds the whole section, including independent items. Drafts, approvals and results survive a host restart.
+
+Changing the endpoint, check, section or acceptance criteria requires approval through the contract rule again. Repository edits and agent proposals cannot directly change the approved assertions. Checking off a criterion does not remove it from the contract. Existing saved Autopilots without a contract use the new rule's safe default, **Ask me**, before starting their next item.
+
+Workers receive the full approved assertions with each mission step. Their structured step results can list satisfied IDs in `claims`; text replies use `CLAIM+ A1`. Jarvis records known IDs with the item and contract revision. These are unverified worker claims, not a passing validator result.
+
+After the section's work, a fresh validator inspects the code, tests and recorded host-run checks. It uses another configured provider with quota when available, falling back to the worker when necessary. Like the reviewer, it runs in read-only **Plan** mode, with no permission to edit or leave that mode. It reports every approved ID as met or unmet, with evidence. Missing, duplicate or unknown IDs, unreadable output and provider failures require a decision; none count as a pass. Validation also runs before a final review or publish gate, so you see gaps before acting on that gate.
+
+The endpoint rule controls gap repairs. **Handle it** and **Handle and tell me** add a fix item for the gaps; **Ask me** and **Stop and ask** offer the choice. **Validation fix rounds** defaults to 2 (0 to 5), separately from endpoint-command fix rounds. Each repair gets another fresh validation. The last gaps stay visible on the pane card and in digests and Telegram decisions or notices while repairs run. Contract drafting and validation turns count in the run's cost total, separately from item costs.
+
+A passing endpoint command cannot override an unmet assertion. When repairs run out, Jarvis waits for **Retry** validation or your explicit **Skip it** for the remaining assertions. This decision has no timeout default, and a skip records a partial outcome. Skipping a roadmap item alone does not skip its assertions. A new run keeps the approved contract when its inputs match, but resets its validation results, repair count and assertion skips.
+
 ## When Jarvis comes back to you
 
 | Situation | "Handle it" means |

@@ -159,16 +159,18 @@ export type MissionRequest = z.infer<typeof MissionRequestSchema>;
 export type AutopilotRuleKey = import('../../desktop/src/remote/autopilot-policy.js').RuleKey;
 export type AutopilotRuleAction = import('../../desktop/src/remote/autopilot-policy.js').RuleAction;
 export interface AutopilotItemView {
-  id: string; text: string; kind: 'task' | 'gate'; state: import('../../desktop/src/remote/autopilot-policy.js').ItemState; source: 'roadmap' | 'jarvis' | 'review' | 'endpoint';
+  id: string; text: string; kind: 'task' | 'gate'; state: import('../../desktop/src/remote/autopilot-policy.js').ItemState; source: 'roadmap' | 'jarvis' | 'review' | 'endpoint' | 'validation';
   until?: string; note?: string; verdict?: string; commit?: string; reviewNote?: string; summary?: string; detail?: string; startedAt?: number; endedAt?: number;
   mission?: { name: string; state: string; agent: AgentId; steps: { title: string; state: string }[]; waiting?: string };
   /** What the item cost, from the outcome ledger: tokens (unknown where unreported), turns, agent time and the review verdict. */
-  cost?: string;
+  cost?: string; claims?: { contract: string; ids: string[] };
 }
 export interface AutopilotDecisionView { id: string; kind: string; text: string; options: { value: string; label: string }[]; createdAt: number; mission?: string; stop?: boolean }
 export interface AutopilotView {
   name: string; repository: string; endpoint: string; acceptance: string[]; doneWhen?: string; roadmapFile?: string; roadmapSection?: string; roadmap: string; playbook: string;
   /** The roadmap section's acceptance criteria, read from the file. */
+  contract?: import('../../desktop/src/remote/validation-contract.js').ValidationContract;
+  contractDraft?: import('../../desktop/src/remote/validation-contract.js').ValidationContract;
   criteria?: { text: string; mark: 'todo' | 'done' | 'dropped' }[];
   agent: AgentId; fallbacks: AgentId[]; reviewer?: AgentId; mode: 'ask' | 'auto' | 'full';
   rules: Record<AutopilotRuleKey, AutopilotRuleAction>; preset: string; answerWithinHours: number; whileWaiting: 'continue' | 'hold'; digestHours: number; destinations: string[];
@@ -204,10 +206,10 @@ export const AutopilotSpecSchema = z.object({
   name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,27}$/), repository: z.string().min(1).max(50), endpoint: z.string().min(1).max(2000),
   acceptance: z.array(z.string().min(1).max(300)).max(10), doneWhen: command.optional(), roadmapFile: z.string().max(200).optional(), roadmapSection: z.string().max(120).optional(), roadmap: z.string().max(20_000).optional(),
   playbook: z.string().max(4000), agent: agentId, fallbacks: z.array(agentId).max(2), reviewer: agentId.optional(), mode: z.enum(['ask', 'auto', 'full']),
-  rules: z.object({ plan: ruleAction, checkpoint: ruleAction, failure: ruleAction, blocked: ruleAction, restart: ruleAction, budget: ruleAction, roadmap: ruleAction, review: ruleAction, endpoint: ruleAction, quota: ruleAction, item: ruleAction }),
+  rules: z.object({ contract: ruleAction.default('ask'), plan: ruleAction, checkpoint: ruleAction, failure: ruleAction, blocked: ruleAction, restart: ruleAction, budget: ruleAction, roadmap: ruleAction, review: ruleAction, endpoint: ruleAction, quota: ruleAction, item: ruleAction }),
   answerWithinHours: z.number().int().min(0).max(168), whileWaiting: z.enum(['continue', 'hold']), digestHours: z.number().int().min(0).max(72),
   destinations: z.array(z.string().min(1).max(260)).min(1).max(6), commit: z.boolean(), branch: z.string().max(100).optional(), afterItem: command.optional(), pushBranches: z.boolean().optional(),
-  limits: z.object({ itemMinutes: z.number().int().min(10).max(480), hours: z.number().int().min(1).max(336), retries: z.number().int().min(0).max(5), endpointRounds: z.number().int().min(0).max(5), reserve: z.number().int().min(0).max(50) }),
+  limits: z.object({ itemMinutes: z.number().int().min(10).max(480), hours: z.number().int().min(1).max(336), retries: z.number().int().min(0).max(5), endpointRounds: z.number().int().min(0).max(5), validationRounds: z.number().int().min(0).max(5).optional(), reserve: z.number().int().min(0).max(50) }),
 });
 /**
  * The Autopilot view's requests. check: readiness without starting. draft: define the workflow together with an agent.

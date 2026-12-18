@@ -5,7 +5,7 @@ import type { AgentId } from '../../../vscode/src/agents/types.js';
 
 /** A complete result in the strict shape the providers are asked for. */
 const full = {
-  version: 1, status: 'done', summary: 'Fixed the off-by-one in src/page.ts and added a test.', blockedReason: '',
+  version: 1, claims: [], status: 'done', summary: 'Fixed the off-by-one in src/page.ts and added a test.', blockedReason: '',
   checks: [{ command: 'npm test -- page', passed: true }], roadmapAdd: ['Add keyboard shortcuts'], roadmapDrop: ['Old carousel idea'],
   notes: ['Run e2e on the 4173 stack'], questions: ['Should page size stay at 20?'],
 };
@@ -95,4 +95,14 @@ test('the provider schema is strict and matches what the validator reads', () =>
   assert.deepEqual(Object.keys(full).sort(), Object.keys(schema.properties).sort());
   assert.equal(readStepResult(JSON.stringify(full), true).path, 'structured');
   assert.equal(markerLines({ add: ['A'], drop: ['B'], notes: ['C'] }), 'ROADMAP+ A\nROADMAP- B\nNOTE+ C');
+});
+
+test('assertion claims retain all 40 IDs on both paths, including text bullets and lowercase IDs', () => {
+  const claims = Array.from({ length: 40 }, (_, index) => `A${index + 1}`);
+  const json = readStepResult(JSON.stringify({ ...full, claims: claims.map(id => id.toLowerCase()) }), true);
+  const text = readStepResult(`${claims.map(id => `- CLAIM+ ${id.toLowerCase()}`).join('\n')}\nSTEP RESULT: done`, false);
+  for (const read of [json, text]) {
+    assert.notEqual(read.path, 'malformed');
+    if (read.path !== 'malformed') assert.deepEqual(read.result.claims, claims);
+  }
 });

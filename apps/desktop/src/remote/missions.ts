@@ -38,6 +38,8 @@ export interface Mission {
   createdAt: number; updatedAt: number; budget: Budget; usedMs: number; log: { at: number; text: string }[];
   /** The Autopilot that opened this mission for one of its roadmap items; it answers or escalates the decisions. */
   autopilot?: string;
+  /** A snapshot of approved assertions, carried in full outside the bounded objective. */
+  validation?: { source: string; assertions: { id: string; text: string }[] };
   /** A usage limit refused the last turn: no work starts before this time (epoch ms). */
   waitUntil?: number;
   /** Autopilot reports outcomes itself, so this mission sends no report of its own. */
@@ -239,7 +241,7 @@ export class Missions {
   }
   private async save() { try { await this.host.state.save(); } finally { this.host.changed?.(); } }
 
-  async create(input: { name: string; repository: string; repositoryPath: string; objective: string; acceptance?: string[]; agent: AgentId; mode: MissionMode; destinations?: string[]; budget?: Partial<Budget>; autopilot?: string; quiet?: boolean; allow?: UnattendedAllow; workdir?: string }): Promise<Mission> {
+  async create(input: { name: string; repository: string; repositoryPath: string; objective: string; acceptance?: string[]; agent: AgentId; mode: MissionMode; destinations?: string[]; budget?: Partial<Budget>; autopilot?: string; quiet?: boolean; allow?: UnattendedAllow; workdir?: string; validation?: Mission['validation'] }): Promise<Mission> {
     const me = this.host.pairing();
     if (!me) throw new Error('Pair your phone first.');
     if (!NAME.test(input.name)) throw new Error('Use a short mission name of lowercase letters, numbers and hyphens.');
@@ -254,6 +256,7 @@ export class Missions {
     const now = this.now();
     const mission: Mission = { id: randomUUID(), name: input.name, objective: input.objective.trim(), acceptance, repository: input.repository, repositoryPath: input.repositoryPath,
       agent: input.agent, mode: input.mode, owner: { userId: me.userId, chatId: me.chatId }, destinations: input.destinations?.length ? input.destinations : ['telegram'],
+      ...(input.validation ? { validation: structuredClone(input.validation) } : {}),
       state: 'planning', steps: [], createdAt: now, updatedAt: now, budget, usedMs: 0, log: [], ...(input.autopilot ? { autopilot: input.autopilot } : {}), ...(input.quiet ? { quiet: true } : {}), ...(input.allow?.branches ? { allow: { branches: true } } : {}),
       ...(input.workdir && input.workdir !== input.repositoryPath ? { workdir: input.workdir } : {}) };
     this.note(mission, 'Created; planning next.');
@@ -339,6 +342,7 @@ export class Missions {
     return [
       `You are executing step ${step.id} of ${mission.steps.length} of the Jarvis mission "${mission.name}" in this repository (${mission.repository}).`,
       `Objective: ${mission.objective}`,
+      ...(mission.validation ? ['Approved validation assertions (unverified claims only; never change these):', ...mission.validation.assertions.map(item => `${item.id}: ${item.text}`), 'List satisfied IDs in the step result claims array, or use CLAIM+ A1 lines on the text path.'] : []),
       ...(mission.acceptance.length ? ['Mission acceptance criteria:', ...mission.acceptance.map(item => `- ${item}`)] : []),
       'Constraints: work only inside this repository and only on this step. Do not push, merge, deploy, publish or contact anyone. Do not start later steps.',
       ...(prior.length ? ['Completed steps (results as recorded by Jarvis):', ...prior.map(item => `${item.id}. ${item.title}: ${item.state === 'verified' ? `verified by \`${item.evidence?.command}\`` : item.state === 'skipped' ? 'skipped by the owner' : 'claimed done, not independently verified'}${item.report ? `. Summary: ${clip(item.report.replace(/\s+/g, ' '), 400)}` : ''}`)] : []),
@@ -356,6 +360,7 @@ export class Missions {
     return [
       `Plan the Jarvis mission "${mission.name}" in this repository (${mission.repository}). Planning is read-only: inspect files and history, but do not modify files, install packages, push or contact anyone.`,
       `Objective: ${mission.objective}`,
+      ...(mission.validation ? ['Approved validation assertions (unverified claims only; never change these):', ...mission.validation.assertions.map(item => `${item.id}: ${item.text}`), 'List satisfied IDs in the step result claims array, or use CLAIM+ A1 lines on the text path.'] : []),
       ...(mission.acceptance.length ? ['Acceptance criteria:', ...mission.acceptance.map(item => `- ${item}`)] : []),
       ...(mission.notes ? [`The owner asked for these changes to the previous plan: ${mission.notes}`] : []),
       `Break the work into 1 to ${mission.budget.maxSteps} steps that a coding agent completes one at a time, each small enough to review. For each step give a deterministic shell verification command that exits 0 on success when one exists (for example a focused test); Jarvis runs it itself. Set "checkpoint": true where a person should review before continuing, such as before risky, broad or irreversible changes.`,

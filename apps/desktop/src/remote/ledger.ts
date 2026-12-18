@@ -79,9 +79,9 @@ export function itemTally(item: Pick<AutopilotItem, 'mission' | 'ledger'>): Tall
   return tally.turns || !item.mission ? tally : undefined;
 }
 /** The Autopilot total: the sum of its items' recorded turns, and how many items ran without a record. */
-export function runTally(items: Pick<AutopilotItem, 'mission' | 'ledger'>[]): { tally: Tally; unrecorded: number } {
+export function runTally(items: Pick<AutopilotItem, 'mission' | 'ledger'>[], overhead?: ItemLedger): { tally: Tally; unrecorded: number } {
   const tallies = items.map(itemTally);
-  return { tally: sum(tallies.filter((tally): tally is Tally => !!tally)), unrecorded: tallies.filter(tally => !tally).length };
+  return { tally: sum([...tallies.filter((tally): tally is Tally => !!tally), ...Object.values(overhead?.steps ?? {})]), unrecorded: tallies.filter(tally => !tally).length };
 }
 /** Turns that repeated a step of the item (repairs, retries, restarts, second passes); refused turns do not count. */
 export function retries(ledger: ItemLedger | undefined): number {
@@ -119,8 +119,8 @@ export function costText(tally: Tally | undefined, full = false): string {
   return `${tokensText(tally, full)}${split} · ${plural(tally.turns, 'turn')} · ${duration(tally.ms)} agent time${price}`;
 }
 /** The Autopilot total for the pane card and digests. */
-export function totalText(items: Pick<AutopilotItem, 'mission' | 'ledger'>[], full = false): string {
-  const { tally, unrecorded } = runTally(items);
+export function totalText(items: Pick<AutopilotItem, 'mission' | 'ledger'>[], full = false, overhead?: ItemLedger): string {
+  const { tally, unrecorded } = runTally(items, overhead);
   return `${costText(tally, full)}${unrecorded ? ` + ${plural(unrecorded, 'item')} with usage not recorded` : ''}`;
 }
 
@@ -150,7 +150,7 @@ export function outcomeReport(autopilot: Autopilot, run: { now: number; workMs: 
   const aside = tasks.filter(item => item.state === 'failed'); const dropped = tasks.filter(item => item.state === 'skipped');
   const open = tasks.filter(item => !['done', 'failed', 'skipped'].includes(item.state));
   const result = autopilot.state === 'stopped' ? 'stopped by you' : autopilot.state === 'done' ? autopilot.verdict === 'reached' ? 'endpoint reached' : autopilot.verdict === 'partial' ? 'endpoint partly reached' : 'endpoint not reached' : autopilot.state;
-  const all = runTally(autopilot.items); const own = runTally(accepted);
+  const all = runTally(autopilot.items, autopilot.validationLedger); const own = runTally(accepted);
   const per = (total: { tally: Tally; unrecorded: number }) => {
     if (!total.tally.counted) return 'unknown';
     const partial = total.tally.counted < total.tally.turns || total.unrecorded > 0;
@@ -164,7 +164,7 @@ export function outcomeReport(autopilot: Autopilot, run: { now: number; workMs: 
     ...(started ? [`- Run: ${when(started)} to ${autopilot.finishedAt ? when(autopilot.finishedAt) : 'now'} (${duration(ended - started)})`] : []),
     `- Jarvis work: ${duration(run.workMs)} · waiting for you: ${duration(run.waitedMs)}`,
     `- Items: ${accepted.length} accepted, ${aside.length} set aside, ${dropped.length} dropped${open.length ? `, ${open.length} open` : ''}${outside.length ? `, ${outside.length} checked off outside Autopilot` : ''}${gates.length ? `; ${plural(gates.length, 'gate')}` : ''}`,
-    `- Total: ${totalText(autopilot.items, true)} · ${plural(autopilot.items.reduce((count, item) => count + retries(item.ledger), 0), 'retry', 'retries')}`,
+    `- Total: ${totalText(autopilot.items, true, autopilot.validationLedger)} · ${plural(autopilot.items.reduce((count, item) => count + retries(item.ledger), 0), 'retry', 'retries')}`,
     `- Cost per accepted item: ${!accepted.length ? 'no accepted items' : !all.tally.counted ? 'unknown (no turn reported its tokens)'
       : `${per(all)} counting all recorded work (set-aside and dropped items included); ${per(own)} for the accepted items alone`}`,
     ...section('Accepted', accepted), ...section('Set aside', aside), ...section('Dropped', dropped), ...section('Still open', open),

@@ -37,7 +37,11 @@ const hive: AutopilotView = {
   log: [{ at: NOW - 3_600_000, text: 'Started. Working until the endpoint is reached.', level: 'good' }, { at: NOW - 1_800_000, text: 'Committed beefed2: Settings page', level: 'info' }, { at: NOW - 600_000, text: 'Gate passed by itself: Merge the settings MR on GitLab', level: 'good' }],
   progress: { done: 3, total: 7, failed: 1, waiting: 1 }, createdAt: NOW - 86_400_000, startedAt: NOW - 3_600_000, deadlineAt: NOW + 60 * 3_600_000, usedMinutes: 214, nextDigestAt: NOW + 2 * 3_600_000,
   cost: '61.9k tokens + unknown (2 of 14 turns unreported) · 14 turns · 1.9 h agent time', waitedMinutes: 25,
+  contract: { version: 1, source: 'approved-contract', approvedAt: NOW - 3_600_000, rounds: 1,
+    assertions: [{ id: 'A1', text: 'Saving settings shows field errors.' }],
+    validation: { at: NOW - 60_000, agent: 'codex', stamp: 'items-before-fix', results: [{ id: 'A1', status: 'unmet', evidence: 'Missing invalid-email coverage in settings.test.ts.' }] } },
 };
+hive.items[1]!.claims = { contract: 'approved-contract', ids: ['A1'] };
 const aramco: AutopilotView = { ...hive, name: 'aramco-endpoint', repository: 'work', endpoint: 'The pipeline migration reaches staging.', roadmapFile: undefined as never, roadmap: '- [ ] Migrate jobs\n- [ ] Gate: Ask me to merge', state: 'draft', items: [
   { id: 'b1', text: 'Migrate jobs', kind: 'task', state: 'todo', source: 'roadmap' }, { id: 'b2', text: 'Ask me to merge', kind: 'gate', state: 'todo', source: 'roadmap' }], decisions: [], progress: { done: 0, total: 2, failed: 0, waiting: 0 }, usedMinutes: 0, log: [] };
 delete (aramco as Partial<AutopilotView>).roadmapFile; delete (aramco as Partial<AutopilotView>).startedAt; delete (aramco as Partial<AutopilotView>).deadlineAt; delete (aramco as Partial<AutopilotView>).nextDigestAt;
@@ -103,6 +107,7 @@ try {
     assert.match(await card.locator('.apMeta').first().textContent() ?? '', /3\/7 done, 1 set aside · Claude → Codex · reviewed by Codex/);
     // The outcome ledger: the Autopilot total on the card, unknown usage said plainly.
     assert.equal(await card.locator('.apCost').textContent(), 'Cost: 61.9k tokens + unknown (2 of 14 turns unreported) · 14 turns · 1.9 h agent time · waited 25 min for you');
+    assert.match(await card.locator('.apContract').textContent() ?? '', /A1 \[unmet\].*Missing invalid-email coverage/);
     await page.screenshot({ path: `.tmp/ui/autopilot-docked-${name}.png` });
     // Details: the roadmap with sources, commits and live mission steps; the activity log; the rules.
     await card.locator('.apDetails > summary').click();
@@ -110,6 +115,7 @@ try {
     assert.match(await card.locator('.apItem[data-state="active"]').textContent() ?? '', /Live data hooks/);
     assert.match(await card.locator('.apItem').nth(2).textContent() ?? '', /From review/);
     assert.equal(await card.locator('.apItem').nth(1).locator('.apItemCost').textContent(), 'Cost: 18.4k tokens + unknown (1 of 4 turns unreported) · 4 turns · 26 min agent time · review changes by codex');
+    assert.match(await card.locator('.apItem').nth(1).textContent() ?? '', /Worker claims \(unverified\): A1/);
     assert.equal(await card.locator('.apItem[data-state="failed"] button').allTextContents().then(list => list.join(',')), 'Skip,Try again');
     assert.equal(await card.locator('.apLogRow').count(), 3);
     assert.match(await card.locator('.apRules').textContent() ?? '', /The agent needs information or accessAsk me/);
@@ -240,12 +246,15 @@ try {
       await editor.locator('input[placeholder="FT-roadmap-HA"]').fill('FT-pipeline-migration-HA');
       await page.screenshot({ path: `.tmp/ui/autopilot-editor-${name}.png`, fullPage: false });
       // Save and start: one request whose settings the host's schema accepts.
+      await editor.locator('select[aria-label="A section has a validation contract"]').selectOption('ask');
+      await editor.getByLabel('Validation fix rounds', { exact: false }).fill('3');
       await editor.locator('button', { hasText: 'Save and start' }).click();
       const start = (await posted(page)).at(-1)!;
       assert.equal(start.action, 'start'); assert.equal(start.name, 'aramco-migration');
       const parsed = AutopilotRequestSchema.parse(start);
       assert.equal(parsed.spec!.rules.blocked, 'ask'); assert.equal(parsed.spec!.branch, 'FT-pipeline-migration-HA'); assert.equal(parsed.spec!.answerWithinHours, 8);
       assert.deepEqual(parsed.spec!.fallbacks, ['codex']); assert.equal(parsed.spec!.roadmap!.split('\n').length, 3);
+      assert.equal(parsed.spec!.limits.validationRounds, 3); assert.equal(parsed.spec!.rules.contract, 'ask');
       // A refusal keeps the editor and shows why, with the readiness checks.
       await emit(page, { type: 'autopilot', snapshot, done: 'start', problem: 'Not ready: Working tree: 2 uncommitted change(s).', checks: { name: 'aramco-migration', items: [{ id: 'git', label: 'Working tree', level: 'blocked', detail: '2 uncommitted change(s).' }, { id: 'done', label: 'Endpoint check', level: 'ok', detail: 'Done when `make staging-check` passes.' }] } });
       assert.ok(await editor.isVisible());
