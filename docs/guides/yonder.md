@@ -6,6 +6,8 @@ Jarvis can run as a stdio ACP agent. The bridge reuses Jarvis's Claude, Codex an
 
 Run `npm run build` in this repository. The executor output includes `apps/executor/dist/acp.cjs` and its sibling `claude-agent-sdk.mjs`. Keep both files together when installing to a stable directory outside the build tree. Run `node /absolute/path/acp.cjs --help` for the CLI options.
 
+On a machine already set up like this one, `npm run install:local` does the whole update: it runs `npm run check`, installs the extension and bridge only where the built bytes differ (backing up the previous bridge to `<dir>.backup-<time>`), starts the installed bridge with a throwaway data folder to check that `/jarvis` answers, and restarts the `yonder-hub` user service only when the bridge changed and every hub thread is idle. It writes a report to `.tmp/install-local.json`. Options: `--skip-check`, `--no-extension`, `--no-bridge`, `--no-restart`, `--bridge-dir DIR` and `--hub-service NAME`. Reloading VS Code windows stays a manual step.
+
 Add a custom server to Yonder's `agent_servers` setting, using absolute paths for Node and the installed bridge:
 
 ```json

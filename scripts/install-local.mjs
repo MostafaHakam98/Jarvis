@@ -1,0 +1,130 @@
+// Builds, installs and smoke-checks this working tree on this machine: the VS Code extension and the Yonder ACP bridge.
+// Each part is replaced only when its built bytes differ from the installed copy; the previous bridge is backed up first.
+// The Yonder hub is restarted only when the bridge changed and every hub thread is idle. Reloading VS Code stays manual.
+// Usage: npm run install:local -- [--skip-check] [--no-extension] [--no-bridge] [--no-restart] [--bridge-dir DIR] [--hub-service NAME]
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+
+const args = process.argv.slice(2);
+const flag = name => args.includes(name);
+const option = (name, fallback) => { const index = args.indexOf(name); return index >= 0 && args[index + 1] ? args[index + 1] : fallback; };
+const root = resolve(import.meta.dirname, '..');
+const bridgeDir = resolve(option('--bridge-dir', join(homedir(), '.local/lib/jarvis-acp')));
+const service = option('--hub-service', 'yonder-hub');
+const report = { at: new Date().toISOString(), extension: {}, bridge: {}, hub: {}, manual: [] };
+const sha = path => existsSync(path) ? createHash('sha256').update(readFileSync(path)).digest('hex') : undefined;
+const log = text => console.log(`[install-local] ${text}`);
+function run(command, commandArgs, options = {}) {
+  const result = spawnSync(command, commandArgs, { cwd: root, encoding: 'utf8', ...options });
+  if (result.error) throw result.error;
+  if (result.status !== 0 && !options.allowFailure) throw new Error(`${command} ${commandArgs.join(' ')} exited ${result.status}\n${result.stderr ?? ''}`);
+  return result;
+}
+const npm = script => run(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run', script], { stdio: 'inherit' });
+
+log(flag('--skip-check') ? 'building' : 'checking: typecheck, tests and build');
+npm(flag('--skip-check') ? 'build' : 'check');
+
+if (!flag('--no-extension')) installExtension();
+if (!flag('--no-bridge')) {
+  installBridge();
+  await smokeBridge();
+  if (report.bridge.changed && !flag('--no-restart')) restartHub();
+}
+report.manual.push(...(report.extension.changed ? ['Reload each VS Code window (Command Palette: "Developer: Reload Window") to load the new extension.'] : []));
+mkdirSync(join(root, '.tmp'), { recursive: true });
+writeFileSync(join(root, '.tmp/install-local.json'), `${JSON.stringify(report, null, 2)}\n`);
+log(`report written to .tmp/install-local.json`);
+for (const step of report.manual) log(`manual: ${step}`);
+
+function installExtension() {
+  const pkg = JSON.parse(readFileSync(join(root, 'apps/vscode/package.json'), 'utf8'));
+  const id = `${pkg.publisher}.${pkg.name}`;
+  const code = process.env.JARVIS_CODE_CLI || 'code';
+  if (run(code, ['--version'], { allowFailure: true }).status !== 0) { report.extension = { skipped: `${code} CLI not found` }; log(report.extension.skipped); return; }
+  const built = sha(join(root, 'apps/vscode/dist/extension.cjs'));
+  const installedDir = join(homedir(), '.vscode/extensions', `${id}-${pkg.version}`);
+  const before = sha(join(installedDir, 'dist/extension.cjs'));
+  report.extension = { id, version: pkg.version, built, before };
+  if (before === built) { report.extension.changed = false; log(`extension ${id}@${pkg.version} already matches the build (${built})`); return; }
+  run(process.execPath, ['scripts/package.mjs'], { stdio: 'inherit' });
+  const vsix = join(root, 'apps/vscode', `jarvis-${pkg.version}.vsix`);
+  run(code, ['--install-extension', vsix, '--force'], { stdio: 'inherit' });
+  const after = sha(join(installedDir, 'dist/extension.cjs'));
+  if (after !== built) throw new Error(`Installed extension does not match the build: ${after} != ${built}`);
+  Object.assign(report.extension, { changed: true, after, vsix, vsixSha256: sha(vsix) });
+  log(`extension installed: ${id}@${pkg.version}, dist/extension.cjs ${after}`);
+}
+
+function installBridge() {
+  const files = ['acp.cjs', 'claude-agent-sdk.mjs'];
+  const built = Object.fromEntries(files.map(file => [file, sha(join(root, 'apps/executor/dist', file))]));
+  const before = Object.fromEntries(files.map(file => [file, sha(join(bridgeDir, file))]));
+  report.bridge = { dir: bridgeDir, built, before };
+  if (files.every(file => built[file] === before[file])) { report.bridge.changed = false; log(`bridge in ${bridgeDir} already matches the build`); return; }
+  mkdirSync(bridgeDir, { recursive: true });
+  if (files.some(file => before[file])) {
+    const backup = `${bridgeDir}.backup-${report.at.replace(/[-:]/g, '').replace(/\..*$/, '')}`;
+    mkdirSync(backup, { recursive: true });
+    for (const file of files) if (before[file]) copyFileSync(join(bridgeDir, file), join(backup, file));
+    report.bridge.backup = backup; log(`previous bridge backed up to ${backup}`);
+  }
+  // Copy then rename, so a running hub never starts a half-written file.
+  for (const file of files) { const temporary = join(bridgeDir, `.${file}.new`); copyFileSync(join(root, 'apps/executor/dist', file), temporary); renameSync(temporary, join(bridgeDir, file)); }
+  const after = Object.fromEntries(files.map(file => [file, sha(join(bridgeDir, file))]));
+  if (files.some(file => after[file] !== built[file])) throw new Error('Installed bridge does not match the build.');
+  Object.assign(report.bridge, { changed: true, after });
+  log(`bridge installed in ${bridgeDir}: acp.cjs ${after['acp.cjs']}`);
+}
+
+/** Starts the installed bridge with a throwaway data folder and asks for /jarvis, which needs no provider turn. */
+async function smokeBridge() {
+  const data = mkdtempSync(join(tmpdir(), 'jarvis-install-smoke-'));
+  const child = spawn(process.execPath, [join(bridgeDir, 'acp.cjs'), '--data', data], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const pending = new Map(); let status;
+  createInterface({ input: child.stdout }).on('line', line => {
+    let message; try { message = JSON.parse(line); } catch { return; }
+    if (message.id !== undefined && pending.has(message.id)) { pending.get(message.id)(message); pending.delete(message.id); }
+    const update = message.params?.update;
+    if (update?.sessionUpdate === 'agent_message_chunk' && /^Jarvis \d/.test(update.content?.text ?? '')) status = update.content.text;
+  });
+  let next = 0;
+  const request = (method, params) => new Promise(resolve => { const id = ++next; pending.set(id, resolve); child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`); });
+  const timeout = setTimeout(() => child.kill(), 20_000);
+  try {
+    const hello = await request('initialize', { protocolVersion: 1, clientCapabilities: {} });
+    const created = await request('session/new', { cwd: root, mcpServers: [] });
+    const reply = await request('session/prompt', { sessionId: created.result?.sessionId, prompt: [{ type: 'text', text: '/jarvis' }] });
+    if (!hello.result?.agentInfo || reply.result?.stopReason !== 'end_turn' || !status) throw new Error(`Bridge smoke check failed: ${JSON.stringify({ hello, reply, status })}`);
+    report.bridge.smoke = { version: hello.result.agentInfo.version, status };
+    log(`bridge smoke check passed: ${status}`);
+  } finally { clearTimeout(timeout); child.stdin.end(); }
+}
+
+/** Restarts the hub so new threads use the new bridge, but never while a thread is running or waiting for an answer. */
+function restartHub() {
+  const systemctl = (...rest) => run('systemctl', ['--user', ...rest], { allowFailure: true });
+  if (systemctl('is-active', '--quiet', service).status !== 0) { report.hub = { skipped: `${service} is not an active user service` }; log(report.hub.skipped); return; }
+  const exec = systemctl('show', service, '-p', 'ExecStart').stdout;
+  const binary = /path=(\S+)/.exec(exec)?.[1]; const listen = /--listen\s+(\S+)/.exec(exec)?.[1];
+  if (!binary || !listen) { report.hub = { skipped: 'could not read the hub binary and address from the service' }; report.manual.push(`Restart ${service} when no thread is running, so new threads use the new bridge.`); return; }
+  const listed = run(binary, ['hub', 'list', '--hub', listen], { allowFailure: true });
+  // Thread rows are "<id>  <state>  <machine>  <agent> ..." with wide gaps; wrapped titles ("… (17 more characters)") are not rows.
+  const states = listed.stdout.split('\n').map(line => /^([\w-]{4,})\s{2,}(\S+)\s{2,}\S+\s{2,}\S+/.exec(line)).filter(Boolean).map(match => ({ id: match[1], state: match[2] }));
+  const busy = states.filter(item => item.state !== 'idle');
+  report.hub = { service, listen, threads: states.length, busy: busy.map(item => `${item.id} ${item.state}`) };
+  if (listed.status !== 0 || busy.length) {
+    report.hub.restarted = false;
+    report.manual.push(`Restart ${service} once no hub thread is running (${listed.status !== 0 ? 'the thread list could not be read' : `busy: ${report.hub.busy.join(', ')}`}): systemctl --user restart ${service}`);
+    log(`hub not restarted: ${listed.status !== 0 ? 'thread list unavailable' : 'threads busy'}`); return;
+  }
+  systemctl('restart', service);
+  const active = systemctl('is-active', '--quiet', service).status === 0;
+  report.hub.restarted = active; report.hub.mainPid = systemctl('show', service, '-p', 'MainPID', '--value').stdout.trim();
+  if (!active) throw new Error(`${service} did not come back after the restart; check: journalctl --user -u ${service}`);
+  log(`hub restarted (${report.hub.threads} idle threads, MainPID ${report.hub.mainPid})`);
+}
