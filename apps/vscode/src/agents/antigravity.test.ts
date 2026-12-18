@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough, Writable } from 'node:stream';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
-import { AcpConnection, AntigravityAgent, antigravityFailure, antigravityQuotaReply, antigravityWindows, antigravityModels, antigravitySelection } from './antigravity.js';
+import { AcpConnection, AntigravityAgent, antigravityFailure, antigravityQuotaReply, antigravityWindows, antigravityModels, antigravitySelection, antigravityStep } from './antigravity.js';
 import { loginLink } from './auth.js';
 import { UsageLimitReached, type AgentEvent, type Ask, type TurnHooks } from './types.js';
 
@@ -101,6 +101,7 @@ test('Antigravity streams separate thinking/tools/text, sends images and uses un
     assert.ok(f.events.some(event => event.type === 'thinkingDone' && event.text === 'Checking.'));
     assert.ok(f.events.some(event => event.type === 'textDone' && event.text === 'Tests pass.'));
     assert.ok(f.events.some(event => event.type === 'tool' && event.output === 'npm test'), 'command text comes from rawInput');
+    assert.ok(f.events.some(event => event.type === 'tool' && event.title === 'Run' && event.detail === 'npm test'), 'the ACP kind names the step; the raw title is its detail');
     const prompt = f.received.find(message => message.method === 'session/prompt')!;
     assert.deepEqual(prompt.params.prompt[1], { type: 'image', mimeType: 'image/png', data: 'image-data' });
     assert.equal(f.received.find(message => message.method === 'session/set_model')?.params.modelId, 'gemini-4-neon-low');
@@ -254,6 +255,21 @@ test('only a short reply that announces a limit counts as one', () => {
 test('a generic ACP "Internal error" shows the cause the CLI attached to it', () => {
   assert.equal(antigravityFailure({ code: -32603, message: 'Internal error', data: { details: 'Invalid or unavailable mode: x' } }).message, 'Antigravity: Invalid or unavailable mode: x');
   assert.equal(antigravityFailure({ code: -32602, message: 'Session not found', data: 'A9' }).message, 'Antigravity: Session not found: A9');
+});
+
+test('Antigravity steps are named from the ACP kind, with paths from the workspace root and the full path as the tooltip', () => {
+  const cwd = '/home/u/Desktop/app'; const home = '/home/u';
+  assert.deepEqual(antigravityStep({ kind: 'read', title: 'File Desktop/app/src/a.ts', locations: [{ path: '/home/u/Desktop/app/src/a.ts' }] }, cwd, 'read', home),
+    { title: 'Read', detail: 'File src/a.ts', fullDetail: '/home/u/Desktop/app/src/a.ts' });
+  assert.deepEqual(antigravityStep({ title: 'Directory Desktop/app' }, cwd, 'read', home), { title: 'Read', detail: 'Directory .', fullDetail: 'Directory Desktop/app' }, 'without a location, the raw title is the full detail');
+  assert.deepEqual(antigravityStep({ title: 'cd /home/u/Desktop/app && npm test' }, cwd, 'execute', home), { title: 'Run', detail: 'npm test', fullDetail: 'cd /home/u/Desktop/app && npm test' });
+  assert.deepEqual(antigravityStep({ title: 'git status' }, cwd, 'execute', home), { title: 'Run', detail: 'git status' }, 'an unchanged detail needs no tooltip');
+  assert.deepEqual(antigravityStep({ title: '"acp tool kind" on Web' }, cwd, 'fetch', home), { title: 'Fetch', detail: '"acp tool kind" on Web' });
+  assert.equal(antigravityStep({ title: 'File Desktop/application/x.ts' }, cwd, 'edit', home).detail, 'File Desktop/application/x.ts', 'a sibling folder with the same prefix keeps its path');
+  for (const [kind, title] of [['search', 'Search'], ['edit', 'Edit'], ['delete', 'Edit'], ['move', 'Edit'], ['think', 'Plan']]) assert.equal(antigravityStep({ title: 'x' }, cwd, kind, home).title, title);
+  assert.deepEqual(antigravityStep({ title: 'Custom tool' }, cwd, 'other', home), { title: 'Custom tool' }, 'other kinds keep the raw title');
+  assert.deepEqual(antigravityStep({}, cwd, 'read', home), { title: 'Read' }, 'a status-only update keeps the kind title');
+  assert.deepEqual(antigravityStep({}, cwd, undefined, home), {});
 });
 
 test('quota buckets from agy usage become usage windows; unset reset times are dropped', () => {

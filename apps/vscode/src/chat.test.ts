@@ -206,13 +206,13 @@ test('streamed text appends to one reply and tool updates merge by id', async ()
   const { chat, agents, patches } = fixture();
   agents.claude.script = async hooks => {
     hooks.emit({ type: 'text', id: 't', delta: 'Hel' }); hooks.emit({ type: 'text', id: 't', delta: 'lo' });
-    hooks.emit({ type: 'tool', id: 'x', title: 'Run', detail: 'npm test', status: 'running' });
+    hooks.emit({ type: 'tool', id: 'x', title: 'Run', detail: 'npm test', fullDetail: 'cd /w && npm test', status: 'running' });
     hooks.emit({ type: 'tool', id: 'x', status: 'done', output: 'ok' });
   };
   await chat.send('go');
   const [, reply, tool] = chat.transcript;
   assert.ok(reply?.kind === 'assistant' && reply.text === 'Hello');
-  assert.deepEqual(tool, { kind: 'tool', id: 'x', title: 'Run', detail: 'npm test', status: 'done', output: 'ok' });
+  assert.deepEqual(tool, { kind: 'tool', id: 'x', title: 'Run', detail: 'npm test', fullDetail: 'cd /w && npm test', status: 'done', output: 'ok' });
   assert.ok(patches.some(patch => patch.type === 'append' && patch.delta === 'lo'));
 });
 

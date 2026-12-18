@@ -20,7 +20,7 @@ export type Entry = (
   | { kind: 'user'; id: string; text: string; attachments: string[]; history?: boolean; refined?: string; refinedBy?: string; via?: string; voice?: boolean; promptId?: string }
   | { kind: 'assistant'; id: string; text: string; history?: boolean }
   | { kind: 'thinking'; id: string; text: string }
-  | { kind: 'tool'; id: string; title: string; detail?: string; status: ToolStatus; output?: string }
+  | { kind: 'tool'; id: string; title: string; detail?: string; fullDetail?: string; status: ToolStatus; output?: string }
   | { kind: 'ask'; id: string; ask: Ask; state: 'pending' | 'answered' | 'expired'; answer?: Answer }
   | { kind: 'notice'; id: string; text: string; tone: 'info' | 'error' }
   | { kind: 'done'; id: string; text: string }
@@ -1042,7 +1042,7 @@ export class Chat {
         const entry = this.entries.find(item => item.id === event.id);
         const base = entry?.kind === 'tool' ? entry : { kind: 'tool' as const, id: event.id, title: 'Tool', status: event.status, ...(workerId ? { workerId } : {}) };
         const merged: Entry = { ...base, status: event.status,
-          ...(event.title ? { title: event.title } : {}), ...(event.detail ? { detail: event.detail } : {}), ...(event.output !== undefined ? { output: event.output } : {}) };
+          ...(event.title ? { title: event.title } : {}), ...(event.detail ? { detail: event.detail } : {}), ...(event.fullDetail ? { fullDetail: event.fullDetail } : {}), ...(event.output !== undefined ? { output: event.output } : {}) };
         if (entry) this.replace(merged); else this.add(merged);
         this.status = event.status === 'running' ? `${doing(merged.title)}${merged.detail ? ` ${merged.detail}` : ''}…` : 'Working…';
         this.changed();
