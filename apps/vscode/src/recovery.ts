@@ -19,7 +19,7 @@ export const WorkItemSchema = z.object({
   options: z.object({ model: z.string().max(200).optional(), provider: z.string().max(200).optional(), effort: z.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']).optional(),
     subagents: z.enum(['auto', 'off']).optional(), skills: z.array(z.object({ id, name: text, description: text, path: text.optional(), scope: text.optional() })).max(100).optional() }),
   continuation: z.boolean().optional(), forced: z.boolean().optional(), request: text.optional(), via: id.optional(), modeCeiling: mode.optional(),
-  interrupted: z.boolean().optional(), editing: z.object({ text: text, attachments: z.array(attachment).max(10) }).optional(),
+  interrupted: z.boolean().optional(), answered: z.boolean().optional(), editing: z.object({ text: text, attachments: z.array(attachment).max(10) }).optional(),
 });
 export type WorkItem = z.infer<typeof WorkItemSchema>;
 const work = z.preprocess(currentAgentState, z.object({

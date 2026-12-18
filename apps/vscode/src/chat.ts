@@ -136,6 +136,8 @@ interface Queued {
   /** Set while the user edits the item: what Cancel restores. The queue waits for this item until the edit ends. */
   editing?: { text: string; attachments: Attachment[] };
   interrupted?: boolean;
+  /** The provider's reply to this request is complete; only background work it started kept the turn open. */
+  answered?: boolean;
 }
 /** Clipboard images commonly all arrive as image.png. Only replace text context by label. */
 function withAttachment(list: Attachment[], attachment: Attachment): Attachment[] {
@@ -260,14 +262,30 @@ export class Chat {
     return { archiveId: this.archiveId, title: next, sessions: this.sessionIdentity.sessions };
   }
   get transcript(): Entry[] { return this.entries; }
-  /** Restore intent, never live processes or approvals. Even quota retries wait for a fresh operator decision. */
+  /**
+   * Restore intent, never live processes or approvals. Even quota retries wait for a fresh operator decision.
+   * The request that was running comes back as follows:
+   * - answered (its reply was complete and only background work kept the turn open): not queued again;
+   * - never handed to the provider (no saved `request`, so it stopped during enhancement): queued as written;
+   * - otherwise: interrupted, needing an explicit retry, because it may already have performed actions.
+   */
   restoreWork(saved: WorkRecovery) {
     this.idle();
     if (!saved.queue.length && !saved.active) return;
     const handoff = saved.archiveId === this.archiveId && saved.agent === this.agent && !saved.conversation ? this.handoff : undefined;
     this.archiveId = saved.archiveId; this.agent = saved.agent;
     this.conversation = saved.conversation; this.handoff = saved.handoff ?? handoff;
-    this.queue = structuredClone([...(saved.active ? [{ ...saved.active, interrupted: true }] : []), ...saved.queue]) as Queued[];
+    const active = saved.active;
+    const answered = active?.answered ? active : undefined;
+    const requeued = active && !answered ? (active.request === undefined ? [active] : [{ ...active, interrupted: true }]) : [];
+    this.queue = structuredClone([...requeued, ...saved.queue]) as Queued[];
+    if (answered) {
+      this.notice(`Your last request was answered before Jarvis closed, so it was not queued again: "${clip(answered.text.trim(), 120)}". `
+        + 'Background work it had started may have stopped with Jarvis: check the transcript and files.', 'info');
+      // Drop it from the journal now, so the next restart does not report it again.
+      try { this.saveWork(); } catch (error) { this.recoveryProblem(error instanceof Error ? error.message : String(error)); return; }
+    }
+    if (!this.queue.length) { this.changed(); return; }
     for (const item of this.queue) {
       if (item.interrupted) item.continuation = true;
       // An editor open at shutdown reopens as the last saved request, not as an abandoned editing lock.
@@ -276,7 +294,9 @@ export class Chat {
     }
     this.queuePaused = true;
     this.next = this.queue.reduce((latest, item) => Math.max(latest, Number(/^e(\d+)$/.exec(item.id)?.[1] ?? 0)), this.next);
-    this.notice('Saved work recovered and paused. Review queued requests and attachments, then Resume. Interrupted requests may already have performed actions: check the transcript, files and checkpoints before allowing a retry.', 'info');
+    this.notice(this.queue.some(item => item.interrupted)
+      ? 'Saved work recovered and paused. Review queued requests and attachments, then Resume. Interrupted requests may already have performed actions: check the transcript, files and checkpoints before allowing a retry.'
+      : `Saved work recovered and paused. ${requeued.length ? 'The request that was starting had not reached the provider yet, so it is queued as written. ' : ''}Review queued requests and attachments, then Resume.`, 'info');
     this.changed();
   }
   recoveryProblem(message: string) { this.recoveryBlocked = message; this.queuePaused = true; this.notice(message, 'error'); this.changed(); }
@@ -1035,6 +1055,13 @@ export class Chat {
           this.notice(`${agent} replied, and left ${labels.length === 1 ? 'background work' : `${labels.length} background tasks`} running: ${labels.join('; ')}. `
             + `${agent} continues by itself when ${labels.length === 1 ? 'it finishes' : 'they finish'}, so this chat stays busy and queued requests wait. `
             + 'Send now or Stop ends the wait and stops that work.', 'info');
+        }
+        // Journal that the request was answered, so a crash while background work runs does not bring it back as unsent.
+        const active = this.journalActive;
+        if (labels.length && active && !active.answered) {
+          active.answered = true;
+          // Best effort: if the journal cannot be written, recovery falls back to treating the request as interrupted.
+          try { this.saveWork(); } catch { /* saveWork pauses the queue; the save after this turn reports the problem. */ }
         }
         this.background = labels;
         this.status = labels.length ? `Waiting for ${labels.length === 1 ? labels[0] : `${labels.length} background tasks`}…` : 'Working…';
