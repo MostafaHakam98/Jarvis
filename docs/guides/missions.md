@@ -32,7 +32,7 @@ Each step ends with a result in one versioned shape (version 1): status (`done` 
 
 A result neither path can read is **unreadable**: a JSON result that fails validation (another version, an unknown status, a field of the wrong type), a `STEP RESULT` line that says neither done nor blocked, or a reply with no result at all. Jarvis does not guess what such a step came to: nothing is verified, and you get the usual **Retry**, **Skip** or **Abort** decision, with the reason. A retry tells the agent why its result could not be read. A partial JSON result (version and status, other fields left out) is read as given, with the missing fields empty.
 
-The agent's questions appear in the mission log and under **Questions from the agent** in the outcome report. The checks it lists are claims; the step's own verification is what Jarvis runs.
+The agent's questions appear in the mission log and under **Questions from the agent** in the outcome report. The checks it lists are claims; the step's own verification is what Jarvis runs. Autopilot steps may also return `claims`, a list of approved validation assertion IDs, or `CLAIM+ A1` lines on the text path. These remain worker claims until the section's fresh read-only validator checks them. Older version 1 results without `claims` still load.
 
 ## The decision queue
 

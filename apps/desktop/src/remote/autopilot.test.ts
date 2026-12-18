@@ -10,7 +10,7 @@ import type { DesktopState } from '../platform.js';
 import { Missions, type Mission, type MissionSpec } from './missions.js';
 import { Outbox } from './outbox.js';
 import type { Pairing } from './bridge.js';
-import { Autopilots, findRoadmaps, parseDraft, specFromDraft, type Autopilot, type AutopilotDecision, type AutopilotSpec } from './autopilot.js';
+import { Autopilots, findRoadmaps, parseDraft, specFromDraft, type Autopilot, type AutopilotDecision, type AutopilotSpec, type AutopilotHost } from './autopilot.js';
 import { presetRules, DEFAULT_LIMITS, type Preset } from './autopilot-policy.js';
 import { itemTally, runTally, tokens } from './ledger.js';
 
@@ -42,6 +42,11 @@ async function fixture(context: { after(action: () => Promise<void>): void }, op
   const overrides: Responder[] = [];
   const respond: Responder = spec => {
     for (const [index, override] of overrides.entries()) { const reply = override(spec); if (reply !== '') { overrides.splice(index, 1); return reply; } }
+    if (/-contract-/.test(spec.id)) return JSON.stringify({ version: 1, assertions: [{ text: 'npm test passes with evidence from the host-run check.' }] });
+    if (/-validate-/.test(spec.id)) {
+      const assertions = JSON.parse(spec.prompt.match(/Approved assertions: (.*)/)![1]!) as { id: string }[];
+      return JSON.stringify({ version: 1, results: assertions.map(item => ({ id: item.id, status: 'met', evidence: 'settings.test.ts and recorded host check pass.' })) });
+    }
     if (spec.id.endsWith('-plan')) return plan();
     if (/-review-/.test(spec.id)) return 'Looks fine.\nREVIEW: approve';
     if (/-step-/.test(spec.id)) { dirty = true; return 'Implemented.\nSTEP RESULT: done'; }
@@ -60,7 +65,7 @@ async function fixture(context: { after(action: () => Promise<void>): void }, op
     verify: async command => { commands.push(command); const passed = results[command]?.shift() ?? true; return { exitCode: passed ? 0 : 1, passed, output: passed ? 'ok' : `FAIL in ${command}`, durationMs: 3 }; },
     provider: mission => autopilots.provider(mission), limited: (mission, resetsAt) => autopilots.limited(mission, resetsAt),
     result: (mission, step) => autopilots.result(mission, step), blocked: () => autopilots.busy });
-  autopilots = new Autopilots({ state, outbox, missions, now: () => now, pairing: () => pairing, available: () => true, autoAllowed: () => true,
+  const host: AutopilotHost = { state, outbox, missions, now: () => now, pairing: () => pairing, available: () => true, autoAllowed: () => true,
     resolve: name => ({ path: `/repos/${name}` }),
     run: turn,
     command: async (command, cwd) => { commands.push(command); ran.push({ command, cwd }); const passed = results[command]?.shift() ?? true; return { exitCode: passed ? 0 : 1, passed, output: passed ? 'ok' : `FAIL in ${command}`, durationMs: 3 }; },
@@ -80,7 +85,8 @@ async function fixture(context: { after(action: () => Promise<void>): void }, op
     write: async (path, text) => { if (options.write && await options.write(path, text)) return; files.set(path, text); },
     ...(options.realpath ? { realpath: options.realpath } : {}),
     ask: async (_autopilot, decision) => { asked.push(decision); },
-    escalate: async (mission: Mission) => { escalated.push(`${mission.name}:${mission.decision!.kind}`); } });
+    escalate: async (mission: Mission) => { escalated.push(`${mission.name}:${mission.decision!.kind}`); } };
+  autopilots = new Autopilots(host);
   const spec = (extra: Partial<AutopilotSpec> & { preset?: Preset } = {}): AutopilotSpec => ({ name: 'hive-fe', repository: 'hive', endpoint: 'The HIVE frontend roadmap is complete and the app builds.',
     acceptance: ['npm test passes'], doneWhen: 'npm run build', playbook: 'Use the existing design system. If a dialog asks for credentials, skip that check and note it.',
     roadmap: '- [ ] Settings page\n- [ ] Dashboard widgets', agent: 'claude', fallbacks: ['codex'], reviewer: undefined, mode: 'auto',
@@ -93,11 +99,233 @@ async function fixture(context: { after(action: () => Promise<void>): void }, op
     for (let index = 0; index < 60 && !condition(); index++) await cycle(1);
     assert.ok(condition(), `${label} was not reached. Log: ${autopilots.list().map(item => item.log.map(entry => entry.text).join(' | ')).join(' || ')}`);
   };
-  return { autopilots, missions, specs, reports, asked, escalated, commands, ran, git, files, spec, cycle, until, state,
+  return { get autopilots() { return autopilots; }, missions, specs, reports, asked, escalated, commands, ran, git, files, spec, cycle, until, state,
+    async restart() {
+      await state.save();
+      const loaded = new JsonFile<DesktopState>(join(directory, 'state.json'), { global: {}, folders: {} });
+      Object.assign(state.data, loaded.data); autopilots = new Autopilots(host);
+    },
     override(...items: Responder[]) { overrides.push(...items); }, results(value: Record<string, boolean[]>) { Object.assign(results, value); },
     advance(ms: number) { now += ms; }, get now() { return now; }, setDirty(value: boolean) { dirty = value; } };
 }
 const items = (autopilot: Autopilot) => autopilot.items.map(item => `${item.text}:${item.state}`);
+const validationReply = (spec: MissionSpec, status: 'met' | 'unmet', evidence = 'Missing settings coverage in settings.test.ts') => JSON.stringify({ version: 1,
+  results: (JSON.parse(spec.prompt.match(/Approved assertions: (.*)/)![1]!) as { id: string }[]).map(item => ({ id: item.id, status, evidence })) });
+
+test('J5: approval is a section barrier even for independent items; pending and approved contracts survive restart', async context => {
+  const f = await fixture(context);
+  await f.autopilots.define(f.spec({ rules: { ...presetRules('hands-off'), contract: 'ask' }, whileWaiting: 'continue' }), '/repos/hive');
+  await f.autopilots.start('hive-fe');
+  await f.until(() => f.autopilots.find('hive-fe').decisions.some(item => item.kind === 'contract'), 'contract approval');
+  assert.equal(f.missions.list().length, 0);
+  const pending = structuredClone(f.autopilots.find('hive-fe').contractDraft);
+  await f.restart(); await f.cycle(2);
+  assert.deepEqual(f.autopilots.find('hive-fe').contractDraft, pending);
+  assert.equal(f.specs.filter(spec => spec.id.includes('-contract-')).length, 1, 'no paid re-draft after restart');
+  const decision = f.autopilots.find('hive-fe').decisions[0]!;
+  await f.autopilots.decide('hive-fe', decision.id, 'apply');
+  await f.until(() => f.missions.list().length > 0);
+  const approved = structuredClone(f.autopilots.find('hive-fe').contract);
+  await f.restart();
+  assert.deepEqual(f.autopilots.find('hive-fe').contract, approved);
+  await f.until(() => f.autopilots.find('hive-fe').state === 'done');
+  assert.equal(f.autopilots.find('hive-fe').verdict, 'reached');
+  assert.equal(f.specs.filter(spec => spec.id.includes('-contract-')).length, 1);
+  await assert.rejects(f.autopilots.decide('hive-fe', decision.id, 'apply'), /no longer waiting/);
+});
+
+test('J5: repository acceptance changes require a new contract decision and cannot replace approved assertions', async context => {
+  const roadmap = '# M1\n- [ ] Settings page\n\n**Acceptance criteria**\n- [ ] Save handles errors\n';
+  const f = await fixture(context, { files: { 'docs/roadmap.md': roadmap } });
+  await f.autopilots.define(f.spec({ roadmapFile: 'docs/roadmap.md', roadmapSection: 'M1', rules: { ...presetRules('hands-off'), contract: 'ask' } }), '/repos/hive');
+  await f.autopilots.start('hive-fe');
+  await f.until(() => f.autopilots.find('hive-fe').decisions.some(item => item.kind === 'contract'));
+  const old = f.autopilots.find('hive-fe').decisions[0]!;
+  const original = structuredClone(f.autopilots.find('hive-fe').contractDraft);
+  f.files.set('/repos/hive/docs/roadmap.md', roadmap + '- [ ] Saving is idempotent\n');
+  await f.until(() => f.autopilots.find('hive-fe').contractDraft?.source !== original!.source && f.autopilots.find('hive-fe').decisions.some(item => item.kind === 'contract'));
+  const revised = f.autopilots.find('hive-fe');
+  assert.notEqual(revised.contractDraft!.source, original!.source);
+  await assert.rejects(f.autopilots.decide('hive-fe', old.id, 'apply'), /no longer waiting/);
+  assert.equal(f.missions.list().length, 0);
+  await f.autopilots.decide('hive-fe', revised.decisions[0]!.id, 'apply');
+  await f.until(() => f.autopilots.find('hive-fe').items[0]!.state === 'done');
+  const approved = structuredClone(revised.contract);
+  await f.autopilots.pause('hive-fe');
+  f.files.set('/repos/hive/docs/roadmap.md', roadmap + '- [ ] Another new assertion\n');
+  await f.cycle();
+  assert.deepEqual(revised.contract, approved, 'repository text cannot mutate the approved contract');
+});
+
+test('J5: worker claims use approved IDs and survive structured and text paths without granting satisfaction', async context => {
+  const f = await fixture(context);
+  f.override(spec => spec.id.includes('-step-') ? JSON.stringify({ version: 1, status: 'done', summary: 'Settings implemented', claims: ['A1', 'A1', 'A999'] }) : '',
+    spec => spec.id.includes('-step-') ? 'Implemented.\nCLAIM+ A1\nCLAIM+ A999\nSTEP RESULT: done' : '',
+    spec => spec.id.includes('-validate-') ? validationReply(spec, 'unmet') : '');
+  await f.autopilots.define(f.spec({ rules: { ...presetRules('hands-off'), endpoint: 'ask' } }), '/repos/hive');
+  await f.autopilots.start('hive-fe');
+  await f.until(() => f.autopilots.find('hive-fe').decisions.some(item => item.kind === 'validation'));
+  const a = f.autopilots.find('hive-fe');
+  for (const item of a.items) assert.deepEqual(item.claims, { contract: a.contract!.source, ids: ['A1'] });
+  assert.equal(a.contract!.validation!.results[0]!.status, 'unmet', 'worker claims do not prove the assertion');
+  for (const step of f.specs.filter(spec => spec.id.includes('-step-'))) assert.match(step.prompt, /A1: npm test passes/);
+  assert.match(f.autopilots.outcome(a), /Claims for "Settings page".*A1 \(unverified worker claims\)/);
+  await f.restart();
+  assert.deepEqual(f.autopilots.find('hive-fe').items[0]!.claims!.ids, ['A1']);
+});
+
+for (const mode of ['ask', 'auto', 'full'] as const) test(`J5: ${mode} workers get a fresh validator in read-only plan mode on another provider`, async context => {
+  const f = await fixture(context);
+  await f.autopilots.define(f.spec({ mode, commit: false }), '/repos/hive');
+  await f.autopilots.start('hive-fe');
+  await f.until(() => f.autopilots.find('hive-fe').state === 'done');
+  const validator = f.specs.find(spec => spec.id.includes('-validate-'))!;
+  const draft = f.specs.find(spec => spec.id.includes('-contract-'))!;
+  assert.equal(validator.mode, 'plan'); assert.equal(draft.mode, 'plan');
+  assert.equal(validator.agent, 'codex'); assert.equal(validator.allow, undefined);
+  assert.equal(validator.id, validator.session); assert.notEqual(validator.session, draft.session);
+  assert.ok(!f.specs.filter(spec => spec.id.includes('-step-')).some(spec => spec.session === validator.session));
+  assert.match(validator.prompt, /Never edit, fix files, run builds/);
+  assert.ok(validator.outputSchema);
+});
+
+test('J5: when only the worker is configured the validator still uses a fresh read-only session', async context => {
+  const f = await fixture(context);
+  await f.autopilots.define(f.spec({ fallbacks: [], agent: 'antigravity', commit: false }), '/repos/hive');
+  await f.autopilots.start('hive-fe'); await f.until(() => f.autopilots.find('hive-fe').state === 'done');
+  const validator = f.specs.find(spec => spec.id.includes('-validate-'))!;
+  assert.equal(validator.agent, 'antigravity'); assert.equal(validator.mode, 'plan'); assert.equal(validator.outputSchema, undefined);
+});
+
+test('J5: gaps become bounded fix items, stay in digests and Telegram, and are independently revalidated', async context => {
+  const f = await fixture(context);
+  f.override(spec => spec.id.includes('-validate-') ? validationReply(spec, 'unmet') : '');
+  await f.autopilots.define(f.spec({ rules: { ...presetRules('hands-off'), endpoint: 'notify' }, digestHours: 1, limits: { ...DEFAULT_LIMITS, validationRounds: 1, endpointRounds: 0 } }), '/repos/hive');
+  await f.autopilots.start('hive-fe');
+  await f.until(() => f.autopilots.find('hive-fe').items.some(item => item.source === 'validation'));
+  const a = f.autopilots.find('hive-fe'); const fix = a.items.find(item => item.source === 'validation')!;
+  assert.match(fix.detail!, /A1:.*[\s\S]*Missing settings coverage/);
+  assert.match(f.autopilots.summary(a, 'digest'), /A1 \[unmet\].*Missing settings coverage/);
+  assert.ok(f.reports.some(report => report.destination === 'telegram' && /validation gaps.*[\s\S]*A1 \[unmet\]/.test(report.text)));
+  assert.equal(a.endpointRounds, 0); assert.equal(a.contract!.rounds, 1);
+  await f.until(() => a.state === 'done');
+  assert.equal(a.verdict, 'reached');
+  const validators = f.specs.filter(spec => spec.id.includes('-validate-'));
+  assert.equal(validators.length, 2); assert.notEqual(validators[0]!.session, validators[1]!.session);
+  assert.equal(a.contract!.validation!.results[0]!.status, 'met');
+});
+
+test('J5: the round limit cannot finish unmet assertions; only an explicit owner skip permits a partial outcome', async context => {
+  const f = await fixture(context);
+  f.override(...Array.from({ length: 3 }, () => (spec: MissionSpec) => spec.id.includes('-validate-') ? validationReply(spec, 'unmet') : ''));
+  await f.autopilots.define(f.spec({ answerWithinHours: 1, limits: { ...DEFAULT_LIMITS, validationRounds: 1 } }), '/repos/hive');
+  await f.autopilots.start('hive-fe');
+  await f.until(() => f.autopilots.find('hive-fe').decisions.some(item => item.kind === 'validation'));
+  const a = f.autopilots.find('hive-fe'); const decision = a.decisions[0]!;
+  assert.equal(a.contract!.rounds, 1); assert.deepEqual(decision.options, ['retry', 'skip']); assert.equal(decision.fallback, undefined);
+  f.advance(3 * 60 * 60_000); await f.cycle(2);
+  assert.equal(a.state, 'running'); assert.equal(a.decisions[0]!.id, decision.id);
+  await assert.rejects(f.autopilots.decide(a.name, decision.id, 'skip', 'timeout'), /Only the owner/);
+  await f.autopilots.decide(a.name, decision.id, 'skip'); await f.until(() => a.state === 'done');
+  assert.equal(a.verdict, 'partial'); assert.deepEqual(a.contract!.waived!.map(entry => entry.id), ['A1']);
+  assert.match(f.autopilots.outcome(a), /A1 \[skipped by owner\]/);
+});
+
+test('J5: malformed validation requires a decision, never approval or automatically generated repair scope', async context => {
+  const f = await fixture(context);
+  f.override(spec => spec.id.includes('-validate-') ? '{"version":1,"results":[]}' : '');
+  await f.autopilots.define(f.spec(), '/repos/hive'); await f.autopilots.start('hive-fe');
+  await f.until(() => f.autopilots.find('hive-fe').decisions.some(item => item.kind === 'validation'));
+  const a = f.autopilots.find('hive-fe');
+  assert.equal(a.state, 'running'); assert.equal(a.contract!.rounds, 0);
+  assert.match(a.contract!.validation!.problem!, /every approved assertion/);
+  await f.autopilots.decide(a.name, a.decisions[0]!.id, 'retry'); await f.until(() => a.state === 'done');
+  assert.equal(a.verdict, 'reached');
+});
+
+test('J5: a final publish gate waits for validation and its repairs before asking the owner', async context => {
+  const f = await fixture(context);
+  f.override(spec => spec.id.includes('-validate-') ? validationReply(spec, 'unmet') : '');
+  await f.autopilots.define(f.spec({ roadmap: '- [ ] Settings page\n- [ ] Gate: Review and publish', commit: false }), '/repos/hive');
+  await f.autopilots.start('hive-fe');
+  await f.until(() => f.autopilots.find('hive-fe').decisions.some(item => item.kind === 'gate'));
+  const a = f.autopilots.find('hive-fe');
+  assert.deepEqual(a.items.map(item => [item.source, item.state]), [['roadmap', 'done'], ['validation', 'done'], ['roadmap', 'waiting']]);
+  assert.equal(a.contract!.validation!.results[0]!.status, 'met');
+  await f.autopilots.decide(a.name, a.decisions[0]!.id, 'done'); await f.until(() => a.state === 'done');
+  assert.equal(f.specs.filter(spec => spec.id.includes('-validate-')).length, 2, 'opening a gate does not repeat an unchanged validation');
+});
+
+test('J5: an unreadable contract pauses drafting without starting work, and an owner retry can recover', async context => {
+  const f = await fixture(context);
+  f.override(spec => spec.id.includes('-contract-') ? 'The section looks good.' : '');
+  await f.autopilots.define(f.spec(), '/repos/hive'); await f.autopilots.start('hive-fe');
+  await f.until(() => f.autopilots.find('hive-fe').decisions.some(item => item.kind === 'contract'));
+  const a = f.autopilots.find('hive-fe');
+  assert.equal(f.missions.list().length, 0); assert.equal(a.contract, undefined);
+  assert.deepEqual(a.decisions[0]!.options, ['retry']);
+  await f.autopilots.decide(a.name, a.decisions[0]!.id, 'retry'); await f.until(() => a.state === 'done');
+  assert.equal(a.verdict, 'reached');
+});
+
+test('J5: a failing endpoint cannot bypass validation even when endpoint and validation repair limits are zero', async context => {
+  const f = await fixture(context);
+  f.override(spec => spec.id.includes('-validate-') ? validationReply(spec, 'unmet', 'The host-run endpoint check failed.') : '');
+  f.results({ 'npm run build': [false, false, false] });
+  await f.autopilots.define(f.spec({ limits: { ...DEFAULT_LIMITS, endpointRounds: 0, validationRounds: 0 } }), '/repos/hive');
+  await f.autopilots.start('hive-fe');
+  await f.until(() => f.autopilots.find('hive-fe').decisions.some(item => item.kind === 'validation'));
+  const a = f.autopilots.find('hive-fe');
+  assert.equal(a.state, 'running'); assert.equal(a.endpointEvidence!.passed, false);
+  assert.equal(a.decisions[0]!.fallback, undefined);
+  assert.ok(f.specs.some(spec => spec.id.includes('-validate-') && /"passed":false/.test(spec.prompt)));
+});
+
+test('J5: a new run resets validation and waivers without requiring a new approval for identical contract inputs', async context => {
+  const f = await fixture(context);
+  await f.autopilots.define(f.spec(), '/repos/hive'); await f.autopilots.start('hive-fe');
+  await f.until(() => f.autopilots.find('hive-fe').state === 'done');
+  const a = f.autopilots.find('hive-fe'); const approvedAt = a.contract!.approvedAt;
+  a.contract!.rounds = 2; a.contract!.waived = [{ id: 'A1', at: f.now }];
+  await f.autopilots.define(f.spec({ roadmap: '- [x] Settings page\n- [x] Dashboard widgets\n- [ ] Settings regression check' }), '/repos/hive');
+  await f.autopilots.start(a.name); await f.until(() => a.state === 'done');
+  assert.equal(a.contract!.approvedAt, approvedAt); assert.equal(a.contract!.rounds, 0); assert.equal(a.contract!.waived, undefined);
+  assert.equal(f.specs.filter(spec => spec.id.includes('-contract-')).length, 1);
+  assert.equal(f.specs.filter(spec => spec.id.includes('-validate-')).length, 2);
+});
+
+test('J5: complete approved assertions reach steps even when the ordinary objective is full', async context => {
+  const f = await fixture(context);
+  const assertions = Array.from({ length: 40 }, (_, i) => ({ text: `Assertion ${i + 1}: ${'Evidence needed. '.repeat(30)}` }));
+  f.override(spec => spec.id.includes('-contract-') ? JSON.stringify({ version: 1, assertions }) : '');
+  await f.autopilots.define(f.spec({ playbook: 'Instructions. '.repeat(300), commit: false }), '/repos/hive'); await f.autopilots.start('hive-fe');
+  await f.until(() => f.specs.some(spec => spec.id.includes('-step-')));
+  const step = f.specs.find(spec => spec.id.includes('-step-'))!;
+  assert.match(step.prompt, /A40: Assertion 40:/);
+  assert.ok(step.prompt.includes(assertions[39]!.text.trim()));
+});
+
+test('J5: pausing during contract drafting lets the draft settle without starting a worker', async context => {
+  const f = await fixture(context); let release: ((reply: string) => void) | undefined;
+  f.override(spec => spec.id.includes('-contract-') ? new Promise<string>(resolve => { release = resolve; }) : '');
+  await f.autopilots.define(f.spec(), '/repos/hive'); await f.autopilots.start('hive-fe');
+  await f.until(() => !!release); await f.autopilots.pause('hive-fe');
+  release!(JSON.stringify({ version: 1, assertions: [{ text: 'The test passes.' }] }));
+  await f.until(() => !!f.autopilots.find('hive-fe').contract);
+  assert.equal(f.missions.list().length, 0); assert.equal(f.autopilots.find('hive-fe').state, 'paused');
+  await f.autopilots.resume('hive-fe'); await f.until(() => f.autopilots.find('hive-fe').state === 'done');
+});
+
+test('J5: stopping during validation discards the late result and never completes the stopped run', async context => {
+  const f = await fixture(context); let release: ((reply: string) => void) | undefined; let pending: MissionSpec | undefined;
+  f.override(spec => spec.id.includes('-validate-') ? new Promise<string>(resolve => { pending = spec; release = resolve; }) : '');
+  await f.autopilots.define(f.spec(), '/repos/hive'); await f.autopilots.start('hive-fe');
+  await f.until(() => f.autopilots.find('hive-fe').items.every(item => item.state === 'done'));
+  const validating = f.autopilots.tick(); await f.until(() => !!release);
+  await f.autopilots.stop('hive-fe'); release!(validationReply(pending!, 'met'));
+  await validating;
+  assert.equal(f.autopilots.find('hive-fe').state, 'stopped'); assert.equal(f.autopilots.find('hive-fe').contract!.validation, undefined);
+});
 
 test('foreground chat context is fresh, owner and repository scoped, with mission evidence and the branch worktree', async context => {
   let branchPath = '/repos/hive/.worktrees/forms';
@@ -182,7 +410,7 @@ test('a gate waits for you, opens by itself when its check passes, and nothing p
 
 test('rules: "ask" escalates one item while others continue, and a timeout takes the default', async context => {
   const f = await fixture(context);
-  await f.autopilots.define(f.spec({ preset: 'balanced', answerWithinHours: 2 }), '/repos/hive');
+  await f.autopilots.define(f.spec({ preset: 'balanced', rules: { ...presetRules('balanced'), contract: 'auto' }, answerWithinHours: 2 }), '/repos/hive');
   await f.autopilots.start('hive-fe');
   f.override(spec => spec.id.includes('-step-') && spec.name.startsWith('hive-fe-1') ? 'I need the API key for the settings service.\nSTEP RESULT: blocked - missing API key' : '');
   await f.until(() => f.escalated.length > 0, 'escalation');
@@ -717,7 +945,7 @@ test('roadmap tick when stopped: a waiting tick stays uncommitted and is logged'
 });
 
 test('branch worktree: a tick made while an item is in flight waits and goes into the next item commit, not a commit of its own', async context => {
-  const r = await worktreeRoadmap(context, '# Roadmap\n- [ ] Forms finish\n- [ ] Forms polish\n- [ ] Forms extra\n', { preset: 'balanced' });
+  const r = await worktreeRoadmap(context, '# Roadmap\n- [ ] Forms finish\n- [ ] Forms polish\n- [ ] Forms extra\n', { preset: 'balanced', rules: { ...presetRules('balanced'), contract: 'auto' } });
   // The first item waits for your answer (its mission stays open); the second may start only when the test allows it.
   const canCreate = r.f.missions.canCreate.bind(r.f.missions); let second = false;
   r.f.missions.canCreate = () => (second || r.f.missions.list().length === 0) && canCreate();
@@ -869,7 +1097,7 @@ test('in order: the same block twice sets the item aside, later items wait for y
 
 test('when nothing can run and questions wait, you are told at once, not in the next digest', async context => {
   const f = await fixture(context);
-  await f.autopilots.define(f.spec({ preset: 'balanced', whileWaiting: 'hold', digestHours: 12 }), '/repos/hive');
+  await f.autopilots.define(f.spec({ preset: 'balanced', rules: { ...presetRules('balanced'), contract: 'auto' }, whileWaiting: 'hold', digestHours: 12 }), '/repos/hive');
   f.override(spec => spec.id.includes('-step-') ? 'Need the key.\nSTEP RESULT: blocked - missing API key' : '');
   await f.autopilots.start('hive-fe');
   await f.until(() => f.escalated.length > 0, 'escalation');
@@ -1292,18 +1520,19 @@ test('outcome ledger: each item records turns, tokens, time, provider and review
     assert.deepEqual(item.ledger!.steps['step-1']!.results, { text: 1 }, 'the step records which path its result was read through');
     assert.ok(item.ledger!.firstAt! <= item.startedAt! && item.endedAt! > item.ledger!.firstAt!, 'wall time runs from the first start to the end');
   }
-  const { tally } = runTally(autopilot.items);
-  assert.equal(tally.turns, f.specs.filter(spec => /-(plan|step-\d+|review-.+)$/.test(spec.id)).length, 'every planning, step and review turn is recorded once');
+  const { tally } = runTally(autopilot.items, autopilot.validationLedger);
+  assert.equal(tally.turns, f.specs.length, 'every planning, step and review turn is recorded once');
   assert.equal(tokens(tally), reported.reduce((total, usage) => total + usage.inputTokens! + usage.outputTokens!, 0), 'the total equals the sum of the recorded turns');
   const final = f.reports.at(-1)!.text;
-  assert.match(final, /Cost so far: 11\.6k tokens \+ unknown \(2 of 6 turns unreported\) · 6 turns · 6 min agent time\./);
+  assert.match(final, /Cost so far: 20\.8k tokens \+ unknown \(2 of 8 turns unreported\) · 8 turns · 8 min agent time\./);
   assert.match(final, /✓ Settings page \(verified, c1\) · 5\.8k tokens \+ unknown \(1 of 3 turns unreported\) · 3 turns · 3 min agent time/);
   const report = f.autopilots.outcome(autopilot);
   assert.match(report, /## Accepted \(2\)\n- \*\*Settings page\*\*: 5,800 tokens \+ unknown \(1 of 3 turns unreported\) \(in 5,000 \/ out 800\) .* · claude, codex · step results 1 text · review approved by codex · mission verified · commit c1/);
-  assert.match(report, /- Cost per accepted item: at least 5,800 tokens/);
+  assert.match(report, /- Cost per accepted item: at least 10,400 tokens counting all recorded work.*at least 5,800 tokens for the accepted items alone/);
   // A record saved before the ledger existed still loads, and its cost reads as not recorded rather than zero.
   const saved = JSON.parse(JSON.stringify(f.state.data.global.autopilots)) as Autopilot[];
   for (const item of saved[0]!.items) delete item.ledger;
+  delete saved[0]!.validationLedger;
   f.state.data.global.autopilots = saved;
   const old = f.autopilots.find('hive-fe');
   assert.match(f.autopilots.summary(old), /Cost so far: no agent turns \+ 2 items with usage not recorded\.[\s\S]*✓ Settings page \(verified, c1\) · usage not recorded/);

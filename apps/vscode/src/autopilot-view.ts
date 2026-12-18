@@ -1,3 +1,4 @@
+import { validationLines } from '../../desktop/src/remote/validation-contract.js';
 import type { AgentId } from './agents/types.js';
 import type { AutopilotDecisionView, AutopilotHostMessage, AutopilotItemView, AutopilotRequest, AutopilotSnapshot, AutopilotView as Autopilot } from './protocol.js';
 import { DEFAULT_ANSWER_HOURS, DEFAULT_LIMITS, PRESETS, RULES, RULE_ACTIONS, presetOf, presetRules, type AutopilotDraft, type Preset, type ReadinessCheck, type RoadmapPreview, type RuleAction, type RuleKey } from '../../desktop/src/remote/autopilot-policy.js';
@@ -29,7 +30,7 @@ const ITEM: Record<AutopilotItemView['state'], { icon: string; label: string }> 
   todo: { icon: '○', label: 'To do' }, active: { icon: '▶', label: 'Working' }, waiting: { icon: '⏸', label: 'Waiting for you' }, review: { icon: '◎', label: 'In review' },
   finishing: { icon: '◎', label: 'Finishing' }, done: { icon: '✓', label: 'Done' }, failed: { icon: '✗', label: 'Set aside' }, skipped: { icon: '↷', label: 'Skipped' },
 };
-const SOURCE: Record<AutopilotItemView['source'], string> = { roadmap: '', jarvis: 'Added by the agent', review: 'From review', endpoint: 'Endpoint fix' };
+const SOURCE: Record<AutopilotItemView['source'], string> = { roadmap: '', jarvis: 'Added by the agent', review: 'From review', endpoint: 'Endpoint fix', validation: 'Validation fix' };
 
 interface Template { id: string; label: string; hint: string; apply(form: Form): void }
 interface Form {
@@ -40,12 +41,12 @@ interface Form {
   agent: HTMLSelectElement; fallbacks: HTMLElement; reviewer: HTMLSelectElement; mode: HTMLSelectElement;
   preset: HTMLElement; presetHint: HTMLElement; rules: Map<RuleKey, HTMLSelectElement>; answerWithin: HTMLInputElement; whileWaiting: HTMLSelectElement; digest: HTMLInputElement; destinations: HTMLElement;
   commit: HTMLInputElement; branch: HTMLInputElement; afterItem: HTMLInputElement; pushBranches: HTMLInputElement;
-  hours: HTMLInputElement; itemMinutes: HTMLInputElement; retries: HTMLInputElement; rounds: HTMLInputElement; reserve: HTMLInputElement;
+  hours: HTMLInputElement; itemMinutes: HTMLInputElement; retries: HTMLInputElement; rounds: HTMLInputElement; validationRounds: HTMLInputElement; reserve: HTMLInputElement;
   problem: HTMLElement; checks: HTMLElement; save: HTMLButtonElement; check: HTMLButtonElement; start: HTMLButtonElement;
 }
 interface Card {
   root: HTMLElement; name: HTMLElement; state: HTMLElement; meta: HTMLElement; cost: HTMLElement; now: HTMLElement; strip: HTMLElement; hold: HTMLElement; quota: HTMLElement;
-  details: HTMLDetailsElement; roadmap: HTMLElement; log: HTMLElement; rules: HTMLElement; checks: HTMLElement;
+  details: HTMLDetailsElement; roadmap: HTMLElement; contract: HTMLElement; log: HTMLElement; rules: HTMLElement; checks: HTMLElement;
   start: HTMLButtonElement; pause: HTMLButtonElement; stop: HTMLButtonElement; edit: HTMLButtonElement; remove: HTMLButtonElement; chat: HTMLButtonElement;
   copyReport: HTMLButtonElement; saveReport: HTMLButtonElement;
   keys: Record<string, string>; confirm?: { button: HTMLButtonElement; timer: ReturnType<typeof setTimeout>; label: string } | undefined;
@@ -259,9 +260,9 @@ export class AutopilotView {
     const meta = node('p', '', 'apMeta'); const cost = node('p', '', 'apMeta apCost'); const now = node('div', '', 'apNow'); const strip = node('div', '', 'apStrip'); strip.setAttribute('role', 'img');
     const hold = node('p', '', 'apHold'); const quota = node('div', '', 'apQuota');
     const details = node('details', '', 'apDetails'); const summary = node('summary', 'Roadmap, activity and rules');
-    const roadmap = node('ol', '', 'apRoadmap'); const log = node('ol', '', 'apLog'); const rules = node('dl', '', 'apRules'); const checks = node('ul', '', 'apChecklist');
+    const contract = node('div', '', 'apContract'); const roadmap = node('ol', '', 'apRoadmap'); const log = node('ol', '', 'apLog'); const rules = node('dl', '', 'apRules'); const checks = node('ul', '', 'apChecklist');
     details.append(summary, node('h4', 'Roadmap', 'apSubTitle'), roadmap, node('h4', 'Activity', 'apSubTitle'), log, node('h4', 'When something happens', 'apSubTitle'), rules);
-    const card: Card = { root, name, state, meta, cost, now, strip, hold, quota, details, roadmap, log, rules, checks, keys: {},
+    const card: Card = { root, name, state, meta, cost, now, strip, hold, quota, details, roadmap, contract, log, rules, checks, keys: {},
       chat: button('Chat about this', 'secondary', () => this.send({ action: 'chat', name: autopilot.name })),
       start: button('Start', 'primary', () => this.send({ action: 'start', name: autopilot.name })),
       pause: button('Pause', 'secondary', () => { const current = this.find(autopilot.name); if (current) this.send({ action: current.state === 'paused' ? 'resume' : 'pause', name: autopilot.name }); }),
@@ -280,7 +281,7 @@ export class AutopilotView {
     confirm(card.stop, 'Stop', () => this.send({ action: 'stop', name: autopilot.name }));
     confirm(card.remove, 'Remove', () => this.send({ action: 'remove', name: autopilot.name }));
     const actions = node('div', '', 'apActions'); actions.append(card.chat, card.start, card.pause, card.edit, card.copyReport, card.saveReport, card.stop, card.remove);
-    root.append(top, meta, cost, strip, now, hold, quota, actions, checks, details);
+    root.append(top, meta, cost, strip, now, hold, quota, actions, checks, contract, details);
     this.cards.set(autopilot.name, card);
     return card;
   }
@@ -331,6 +332,11 @@ export class AutopilotView {
     for (const control of [card.copyReport, card.saveReport]) control.disabled = !!this.pending;
     card.chat.disabled ||= autopilot.repository !== this.snapshot?.currentRepository;
     card.chat.title = autopilot.repository !== this.snapshot?.currentRepository ? 'Open this repository in Jarvis to chat about its Autopilot.' : 'Ask about progress or request a local preview with fresh Autopilot context.';
+    this.section(card, 'contract', [autopilot.contract, autopilot.contractDraft], () => {
+      const lines = validationLines(autopilot.contractDraft ?? autopilot.contract);
+      card.contract.hidden = !lines.length;
+      card.contract.replaceChildren(...lines.map(text => node('p', text, 'apItemNote')));
+    });
     this.section(card, 'roadmap', [autopilot.items, autopilot.state], () => card.roadmap.replaceChildren(...autopilot.items.map(item => this.itemRow(autopilot, item))));
     this.section(card, 'log', autopilot.log, () => card.log.replaceChildren(...[...autopilot.log].reverse().slice(0, 30).map(entry => {
       const row = node('li', '', 'apLogRow'); row.dataset.level = entry.level; row.append(node('time', clock(entry.at)), node('span', entry.text)); return row;
@@ -353,6 +359,7 @@ export class AutopilotView {
     row.append(head);
     const lines = [item.note, item.until ? `Opens when \`${item.until}\` passes` : '', item.summary].filter((line): line is string => !!line);
     for (const line of lines) row.append(node('p', line, 'apItemNote'));
+    if (item.claims?.ids.length) row.append(node('p', `Worker claims (unverified): ${item.claims.ids.join(', ')}`, 'apItemNote'));
     if (item.cost) row.append(node('p', `Cost: ${item.cost}`, 'apItemNote apItemCost'));
     if (item.mission?.steps.length) {
       const steps = node('ol', '', 'apMissionSteps');
@@ -438,7 +445,7 @@ export class AutopilotView {
       mode: select([['full', 'Edit and run commands without asking (unattended)'], ['auto', 'Edit without asking; ask my phone before commands'], ['ask', 'Ask my phone before each edit and command']]),
       preset: node('div', '', 'apPresets'), presetHint: node('p', '', 'apHint'), rules: new Map(), answerWithin: this.number(0, 0, 168), whileWaiting: select([['hold', 'In order: each item builds on the ones before it'], ['continue', 'Independent: others continue while one waits']]),
       digest: this.number(6, 0, 72), destinations: node('div', '', 'apChecks'), commit: node('input'), pushBranches: node('input'), branch: text('FT-roadmap-HA', 100), afterItem: text('Optional, for example: git push -u origin HEAD', 300),
-      hours: this.number(DEFAULT_LIMITS.hours, 1, 336), itemMinutes: this.number(DEFAULT_LIMITS.itemMinutes, 10, 480), retries: this.number(DEFAULT_LIMITS.retries, 0, 5), rounds: this.number(DEFAULT_LIMITS.endpointRounds, 0, 5), reserve: this.number(DEFAULT_LIMITS.reserve, 0, 50),
+      hours: this.number(DEFAULT_LIMITS.hours, 1, 336), itemMinutes: this.number(DEFAULT_LIMITS.itemMinutes, 10, 480), retries: this.number(DEFAULT_LIMITS.retries, 0, 5), rounds: this.number(DEFAULT_LIMITS.endpointRounds, 0, 5), validationRounds: this.number(DEFAULT_LIMITS.validationRounds!, 0, 5), reserve: this.number(DEFAULT_LIMITS.reserve, 0, 50),
       problem: node('p', '', 'apProblem'), checks: node('ul', '', 'apChecklist'), save: button('Save draft'), check: button('Check readiness'), start: button('Save and start', 'primary'),
     };
     this.form = form;
@@ -496,7 +503,7 @@ export class AutopilotView {
     const push = node('label', '', 'apCheck'); push.append(form.pushBranches, node('span', 'Agents may push feature branches and rebase or merge locally (never by force, never a protected branch). For roadmaps whose items open their own merge requests.'));
     const delivery = this.group(6, 'Delivery and limits', 'Autopilot itself never pushes or merges. Agents push only if you allow it below; your after-item command may, and gates wait for you.',
       commit, push, this.row(this.field('Branch', form.branch, 'Created or switched to at start. Never main, devel or similar.'), this.field('After each item, run', form.afterItem)),
-      this.row(this.field('Run for at most (hours)', form.hours), this.field('Minutes per item', form.itemMinutes)), this.row(this.field('Retries per failing step', form.retries), this.field('Endpoint fix rounds', form.rounds)));
+      this.row(this.field('Run for at most (hours)', form.hours), this.field('Minutes per item', form.itemMinutes)), this.row(this.field('Retries per failing step', form.retries), this.field('Endpoint fix rounds', form.rounds)), this.field('Validation fix rounds', form.validationRounds, 'Separate from endpoint fixes; unmet assertions still need your explicit skip when this limit is reached.'));
     const footer = node('footer', '', 'apEditorFooter'); const cancel = button('Cancel', 'ghost', () => this.closeEditor());
     footer.append(form.problem, form.checks, node('div', '', 'apSpacer'), cancel, form.check, form.save, form.start);
     form.problem.setAttribute('role', 'status');
@@ -542,7 +549,7 @@ export class AutopilotView {
     form.agent.value = autopilot?.agent ?? 'claude'; this.paintAgents(form, autopilot?.fallbacks ?? AGENTS.filter(id => id !== form.agent.value).slice(0, 1));
     form.reviewer.value = autopilot?.reviewer ?? 'none';
     form.mode.value = autopilot?.mode ?? (snapshot.autoAllowed ? 'full' : 'ask');
-    for (const [key, select] of form.rules) select.value = (autopilot?.rules ?? presetRules('balanced'))[key];
+    for (const [key, select] of form.rules) select.value = ({ ...presetRules('balanced'), ...autopilot?.rules })[key];
     paintPreset(form);
     form.answerWithin.value = String(autopilot?.answerWithinHours ?? DEFAULT_ANSWER_HOURS); form.whileWaiting.value = autopilot?.whileWaiting ?? 'hold'; form.digest.value = String(autopilot?.digestHours ?? 6);
     form.destinations.replaceChildren(...snapshot.destinations.map(destination => {
@@ -551,7 +558,7 @@ export class AutopilotView {
     }));
     form.commit.checked = autopilot?.commit ?? true; form.pushBranches.checked = autopilot?.pushBranches ?? false; form.branch.value = autopilot?.branch ?? ''; form.afterItem.value = autopilot?.afterItem ?? '';
     const limits = autopilot?.limits ?? DEFAULT_LIMITS;
-    form.hours.value = String(limits.hours); form.itemMinutes.value = String(limits.itemMinutes); form.retries.value = String(limits.retries); form.rounds.value = String(limits.endpointRounds); form.reserve.value = String(limits.reserve);
+    form.hours.value = String(limits.hours); form.itemMinutes.value = String(limits.itemMinutes); form.retries.value = String(limits.retries); form.rounds.value = String(limits.endpointRounds); form.validationRounds.value = String(limits.validationRounds ?? DEFAULT_LIMITS.validationRounds); form.reserve.value = String(limits.reserve);
   }
   private paintAgents(form: Form, chosen?: AgentId[]) {
     const keep = chosen ?? [...form.fallbacks.querySelectorAll<HTMLInputElement>('input:checked')].map(box => box.value as AgentId);
@@ -608,7 +615,7 @@ export class AutopilotView {
       destinations: [...form.destinations.querySelectorAll<HTMLInputElement>('input:checked')].map(box => box.value), commit: form.commit.checked, ...(form.pushBranches.checked ? { pushBranches: true } : {}),
       ...(form.commit.checked && form.branch.value.trim() ? { branch: form.branch.value.trim() } : {}), ...(form.afterItem.value.trim() ? { afterItem: form.afterItem.value.trim() } : {}),
       limits: { hours: Math.min(Math.max(int(form.hours, 72), 1), 336), itemMinutes: Math.min(Math.max(int(form.itemMinutes, 90), 10), 480), retries: Math.min(Math.max(int(form.retries, 2), 0), 5),
-        endpointRounds: Math.min(Math.max(int(form.rounds, 2), 0), 5), reserve: Math.min(Math.max(int(form.reserve, 10), 0), 50) },
+        endpointRounds: Math.min(Math.max(int(form.rounds, 2), 0), 5), validationRounds: Math.min(Math.max(int(form.validationRounds, 2), 0), 5), reserve: Math.min(Math.max(int(form.reserve, 10), 0), 50) },
     };
   }
   /** Saving always comes first; starting (here or in a new worktree) then runs the readiness checks on the host. */

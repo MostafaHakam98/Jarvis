@@ -899,13 +899,13 @@ export class RemoteControl {
       const tasks = autopilot.items.filter(item => item.kind === 'task' || item.state !== 'skipped');
       return { name: autopilot.name, repository: autopilot.repository, endpoint: autopilot.endpoint, acceptance: autopilot.acceptance, ...(autopilot.doneWhen ? { doneWhen: autopilot.doneWhen } : {}),
         ...(autopilot.roadmapFile ? { roadmapFile: autopilot.roadmapFile } : {}), ...(autopilot.roadmapSection ? { roadmapSection: autopilot.roadmapSection } : {}),
-        ...(autopilot.criteria?.length ? { criteria: autopilot.criteria } : {}), roadmap, playbook: autopilot.playbook, agent: autopilot.agent, fallbacks: autopilot.fallbacks,
+        ...(autopilot.criteria?.length ? { criteria: autopilot.criteria } : {}), ...(autopilot.contract ? { contract: autopilot.contract } : {}), ...(autopilot.contractDraft ? { contractDraft: autopilot.contractDraft } : {}), roadmap, playbook: autopilot.playbook, agent: autopilot.agent, fallbacks: autopilot.fallbacks,
         ...(autopilot.reviewer ? { reviewer: autopilot.reviewer } : {}), mode: autopilot.mode, rules: autopilot.rules, preset: presetOf(autopilot.rules), answerWithinHours: autopilot.answerWithinHours,
         whileWaiting: autopilot.whileWaiting, digestHours: autopilot.digestHours, destinations: autopilot.destinations, commit: autopilot.commit, ...(autopilot.branch ? { branch: autopilot.branch } : {}), ...(autopilot.pushBranches ? { pushBranches: true } : {}),
         ...(autopilot.afterItem ? { afterItem: autopilot.afterItem } : {}), ...(autopilot.workdir ? { workdir: relative(autopilot.repositoryPath, autopilot.workdir) || autopilot.workdir } : {}), limits: autopilot.limits, state: autopilot.state, ...(autopilot.hold ? { hold: autopilot.hold } : {}), ...(autopilot.verdict ? { verdict: autopilot.verdict } : {}),
         items: autopilot.items.map(item => {
           const mission = item.mission ? missions.find(entry => entry.id === item.mission) : undefined;
-          return { id: item.id, text: item.text, kind: item.kind, state: item.state, source: item.source, ...(item.until ? { until: item.until } : {}), ...(item.note ? { note: item.note } : {}),
+          return { id: item.id, text: item.text, kind: item.kind, state: item.state, source: item.source, ...(item.claims ? { claims: item.claims } : {}), ...(item.until ? { until: item.until } : {}), ...(item.note ? { note: item.note } : {}),
             ...(item.verdict ? { verdict: item.verdict } : {}), ...(item.commit ? { commit: item.commit } : {}), ...(item.reviewNote ? { reviewNote: item.reviewNote } : {}), ...(item.summary ? { summary: item.summary } : {}), ...(item.detail ? { detail: item.detail } : {}),
             ...(item.startedAt ? { startedAt: item.startedAt } : {}), ...(item.endedAt ? { endedAt: item.endedAt } : {}),
             ...(mission && ['active', 'waiting'].includes(item.state) ? { mission: { name: mission.name, state: mission.state, agent: mission.agent, steps: mission.steps.map(step => ({ title: step.title, state: step.state })), ...(mission.decision ? { waiting: mission.decision.kind } : {}) } } : {}),
@@ -915,7 +915,7 @@ export class RemoteControl {
         progress: { done: tasks.filter(item => item.state === 'done').length, total: tasks.length, failed: tasks.filter(item => item.state === 'failed').length, waiting: decisions.length },
         createdAt: autopilot.createdAt, ...(autopilot.startedAt ? { startedAt: autopilot.startedAt } : {}), ...(autopilot.finishedAt ? { finishedAt: autopilot.finishedAt } : {}),
         ...(autopilot.deadlineAt ? { deadlineAt: autopilot.deadlineAt } : {}), usedMinutes: Math.round(this.autopilots.workMs(autopilot) / 60_000), ...(autopilot.quotaUntil && autopilot.quotaUntil > now ? { quotaUntil: autopilot.quotaUntil } : {}),
-        cost: totalText(autopilot.items), waitedMinutes: Math.round(this.autopilots.waitedMs(autopilot) / 60_000),
+        cost: totalText(autopilot.items, false, autopilot.validationLedger), waitedMinutes: Math.round(this.autopilots.waitedMs(autopilot) / 60_000),
         ...(autopilot.digestHours && autopilot.state === 'running' ? { nextDigestAt: (autopilot.lastDigestAt ?? autopilot.startedAt ?? now) + autopilot.digestHours * 3_600_000 } : {}) };
     };
     return { paired: !!owner, connected: this.connected, autoAllowed: this.autoAllowed, repositories: repositories.map(repo => repo.name), ...(current ? { currentRepository: current } : {}),

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { AgentId } from '../../../vscode/src/agents/types.js';
+import { MAX_ASSERTIONS } from './validation-contract.js';
 import { parseProposals } from './roadmap.js';
 
 /**
@@ -23,6 +24,8 @@ export interface StepResult {
   checks: { command: string; passed: boolean }[];
   /** Roadmap additions and removals (ROADMAP+ and ROADMAP-), facts for later items (NOTE+) and questions for the owner. */
   add: string[]; drop: string[]; notes: string[]; questions: string[];
+  /** Approved assertion IDs this step claims, never validation evidence. Optional for version 1 compatibility. */
+  claims?: string[];
 }
 /** What Jarvis records with each step: how its result was read, and whether it asked the provider for the JSON result. */
 export interface StepResultRecord { path: ResultPath; requested: boolean; result?: StepResult; problem?: string }
@@ -42,7 +45,7 @@ const RESULT = z.object({
   summary: z.string().optional(),
   blockedReason: z.string().optional(),
   checks: z.array(z.object({ command: z.string(), passed: z.boolean() })).optional(),
-  roadmapAdd: strings.optional(), roadmapDrop: strings.optional(), notes: strings.optional(), questions: strings.optional(),
+  roadmapAdd: strings.optional(), roadmapDrop: strings.optional(), notes: strings.optional(), questions: strings.optional(), claims: strings.optional(),
 });
 const list = { type: 'array', items: { type: 'string' } } as const;
 /**
@@ -51,7 +54,7 @@ const list = { type: 'array', items: { type: 'string' } } as const;
  */
 export const STEP_RESULT_SCHEMA: Record<string, unknown> = {
   type: 'object', additionalProperties: false,
-  required: ['version', 'status', 'summary', 'blockedReason', 'checks', 'roadmapAdd', 'roadmapDrop', 'notes', 'questions'],
+  required: ['version', 'status', 'summary', 'blockedReason', 'checks', 'roadmapAdd', 'roadmapDrop', 'notes', 'questions', 'claims'],
   properties: {
     version: { type: 'integer', enum: [STEP_RESULT_VERSION], description: 'Always 1.' },
     status: { type: 'string', enum: ['done', 'blocked'], description: 'done when the step is complete; blocked only for something you cannot work around.' },
@@ -63,19 +66,25 @@ export const STEP_RESULT_SCHEMA: Record<string, unknown> = {
     roadmapAdd: { ...list, description: 'Roadmap items that are missing (what a ROADMAP+ line would say).' },
     roadmapDrop: { ...list, description: 'Existing roadmap items that are obsolete (what a ROADMAP- line would say).' },
     notes: { ...list, description: 'Facts later steps need (what a NOTE+ line would say). Never secret values.' },
+    claims: { ...list, description: 'Approved validation assertion IDs this step satisfies, such as A1. Claims are not proof.' },
     questions: { ...list, description: 'Questions for the owner; they are reported, not answered during the step.' },
   },
 };
 
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
 const clip = (text: string, max: number) => text.length > max ? `${text.slice(0, max - 1)}…` : text;
-const tidy = (items: string[] | undefined) => [...new Set((items ?? []).map(item => clip(oneLine(item), MAX_ITEM)).filter(Boolean))].slice(0, MAX_LIST);
-const MARKERS = /^\s*(?:[-*]\s*)?(?:STEP RESULT:|ROADMAP\s*[+-]|NOTE\+).*$/gim;
+const tidy = (items: string[] | undefined, max = MAX_LIST) => [...new Set((items ?? []).map(item => clip(oneLine(item), MAX_ITEM)).filter(Boolean))].slice(0, max);
+const MARKERS = /^\s*(?:[-*]\s*)?(?:STEP RESULT:|ROADMAP\s*[+-]|NOTE\+|CLAIM\+).*$/gim;
 /** The reply without its marker lines: what the agent said in its own words. */
 export function markerless(text: string): string { return text.replace(MARKERS, '').replace(/\n{3,}/g, '\n\n').trim(); }
 /** "NOTE+ <fact>" lines from agent replies. */
 export function parseNotes(text: string): string[] {
   return [...text.matchAll(/^\s*NOTE\+\s*(.+)$/gim)].map(match => match[1]!.trim()).filter(Boolean);
+}
+
+/** Assertion IDs on the text path; bullet prefixes are accepted just like STEP RESULT. */
+export function parseClaims(reply: string): string[] {
+  return tidy([...reply.matchAll(/^\s*(?:[-*]\s*)?CLAIM\+\s*(A[1-9][0-9]*)\s*$/gim)].map(match => match[1]!.toUpperCase()), MAX_ASSERTIONS);
 }
 
 /** The JSON object the reply ends with (alone, or in a fenced block), and the prose before it; undefined when there is none. */
@@ -107,7 +116,7 @@ export function readJsonResult(value: Record<string, unknown>): { result: StepRe
   const data = parsed.data; const reason = clip(oneLine(data.blockedReason ?? ''), MAX_REASON);
   return { result: { version: STEP_RESULT_VERSION, status: data.status, summary: clip((data.summary ?? '').trim(), MAX_SUMMARY), ...(data.status === 'blocked' && reason ? { reason } : {}),
     checks: (data.checks ?? []).slice(0, MAX_LIST).map(check => ({ command: clip(oneLine(check.command), MAX_ITEM), passed: check.passed })).filter(check => check.command),
-    add: tidy(data.roadmapAdd), drop: tidy(data.roadmapDrop), notes: tidy(data.notes), questions: tidy(data.questions) } };
+    add: tidy(data.roadmapAdd), drop: tidy(data.roadmapDrop), notes: tidy(data.notes), questions: tidy(data.questions), claims: tidy(data.claims?.map(id => id.toUpperCase()), MAX_ASSERTIONS) } };
 }
 /** The text path: the last "STEP RESULT" line counts (an agent may quote the format earlier), with the marker lines anywhere. */
 export function readTextResult(reply: string): { result: StepResult } | { problem: string } {
@@ -119,7 +128,7 @@ export function readTextResult(reply: string): { result: StepResult } | { proble
   const status = match[1]!.toLowerCase() as StepResult['status']; const reason = clip(oneLine(match[2]!), MAX_REASON);
   const proposals = parseProposals(reply, MAX_LIST);
   return { result: { version: STEP_RESULT_VERSION, status, summary: clip(markerless(reply), MAX_SUMMARY), ...(status === 'blocked' && reason ? { reason } : {}),
-    checks: [], add: proposals.add, drop: proposals.drop, notes: tidy(parseNotes(reply)), questions: [] } };
+    checks: [], add: proposals.add, drop: proposals.drop, notes: tidy(parseNotes(reply)), questions: [], claims: parseClaims(reply) } };
 }
 /**
  * Reads a step's reply. structured: Jarvis asked the provider for the JSON result, so a JSON object at the end of the reply

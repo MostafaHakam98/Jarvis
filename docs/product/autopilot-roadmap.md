@@ -112,18 +112,20 @@ Nothing in this section is work: Autopilot reads only the milestone section you 
 
 ## J5: Validation contract and milestone validators
 
-- [ ] Draft testable assertions for a section before its first item runs, approved under the plan rule
+- [x] Draft testable assertions for a section before its first item runs, approved under the separate contract rule
   The assertions come from the section's acceptance criteria and the endpoint. Store them with the Autopilot so they survive restarts. Text from the repository or an agent cannot add assertions without the owner's rule.
-- [ ] Let each item claim the assertions it satisfies, recorded with the item
-- [ ] Run a fresh read-only validator at the end of each section, using a provider other than the worker when one is available
+- [x] Let each item claim the assertions it satisfies, recorded with the item
+- [x] Run a fresh read-only validator at the end of each section, using a provider other than the worker when one is available
   The validator reports gaps and never edits. Reuse the reviewer's read-only mode and prove it with a permission test.
-- [ ] Turn validator gaps into fix items under the existing fix-round limit
+- [x] Turn validator gaps into fix items under their own validation fix-round limit
 - [ ] Gate: Review the J5 commits on the branch and publish them as a draft PR yourself
+
+Implemented in `validation-contract.ts`, `autopilot.ts` and the step-result, mission and pane paths. Contract approval defaults to Ask in Balanced and Close watch; the item-plan rule is unchanged. `limits.validationRounds` defaults to 2, separately from `endpointRounds`. Scripted engine and parser tests cover durable approvals, claims, permission mode, full assertion coverage, malformed replies, repairs, and the owner-only skip. The browser suite covers visible gaps and claims. A real-provider run and phone delivery remain manual acceptance in the [verification register](../verification/README.md).
 
 **Acceptance criteria**
 
-- [ ] A section cannot finish while an approved assertion is unmet, except through the owner's skip.
-- [ ] Gaps appear in the pane, in digests and in Telegram.
+- [x] A section cannot finish while an approved assertion is unmet, except through the owner's skip.
+- [x] Gaps appear in the pane, in digests and in Telegram.
 
 ## J6: Parallel items in isolated worktrees
 
