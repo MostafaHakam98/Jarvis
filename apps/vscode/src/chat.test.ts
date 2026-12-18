@@ -1585,3 +1585,24 @@ test('renaming a session keeps the Jarvis title across agent switches and snapsh
   assert.equal(chat.state.conversation?.title, 'Auth token expiry');
   chat.dispose();
 });
+
+test('a read-only background turn stays in plan mode: leaving it is declined without asking, while a phone chat in plan mode still asks', async () => {
+  const { chat, agents } = fixture();
+  chat.setMode('plan');
+  const answers: boolean[] = [];
+  agents.claude.script = async hooks => {
+    const answer = await hooks.ask({ kind: 'plan', plan: 'Edit the files' }, new AbortController().signal);
+    answers.push(answer.kind === 'plan' && answer.approve);
+    hooks.emit({ type: 'done', summary: '1s' });
+  };
+  await chat.send('Review the changes', false, undefined, { via: 'telegram', modeCeiling: 'ask', readOnly: true });
+  assert.equal(agents.claude.runs[0]!.mode, 'plan');
+  assert.deepEqual(answers, [false]);
+  assert.ok(!chat.transcript.some(entry => entry.kind === 'ask'), 'nobody is asked');
+  assert.ok(chat.transcript.some(entry => entry.kind === 'notice' && /kept this read-only turn in plan mode/.test(entry.text)));
+
+  const phone = chat.send('Plan it with me', false, undefined, { via: 'telegram', modeCeiling: 'ask' });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.ok(chat.transcript.some(entry => entry.kind === 'ask' && entry.state === 'pending'), 'a phone chat in plan mode still asks');
+  chat.stop(); await phone;
+});

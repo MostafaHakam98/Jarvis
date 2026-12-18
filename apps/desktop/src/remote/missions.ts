@@ -53,7 +53,8 @@ export interface Mission {
 /** session: one stable agent-session scope per mission, so each step does not add saved state. */
 /** full: an unattended Autopilot item; Jarvis approves the agent's requests within its refusal list. Only Autopilot sets it. */
 export type MissionMode = 'ask' | 'auto' | 'full';
-export interface MissionSpec { id: string; session: string; name: string; prompt: string; agent: AgentId; mode: MissionMode; repository: string; repositoryPath: string; allow?: UnattendedAllow;
+/** mode plan: a read-only background turn (the Autopilot reviewer); it cannot edit, and leaving plan mode is refused without asking. */
+export interface MissionSpec { id: string; session: string; name: string; prompt: string; agent: AgentId; mode: MissionMode | 'plan'; repository: string; repositoryPath: string; allow?: UnattendedAllow;
   /** Where the agent works when it is not repositoryPath (an Autopilot branch worktree inside the repository). Absent means repositoryPath. */
   workdir?: string;
   /**

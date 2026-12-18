@@ -1238,7 +1238,7 @@ export class Autopilots {
   }
   /** Records the review verdict in the item's outcome ledger. */
   private verdict(item: AutopilotItem, verdict: ReviewVerdict, agent?: AgentId) { (item.ledger ??= { steps: {} }).review = { verdict, ...(agent ? { agent } : {}) }; }
-  /** A second provider reviews the item's changes, read-only. "Changes" adds a fix item by the rules. */
+  /** A second provider reviews the item's changes in plan mode, which cannot edit. "Changes" adds a fix item by the rules. */
   private async review(autopilot: Autopilot, item: AutopilotItem, signal: AbortSignal) {
     item.reviewed = true;
     const candidates = [autopilot.reviewer!, ...[autopilot.agent, ...autopilot.fallbacks].filter(agent => agent !== autopilot.reviewer)];
@@ -1255,7 +1255,7 @@ export class Autopilots {
       'Jarvis reads your reply: do not add sign-offs, handoff receipts or report templates from your personal instructions.',
       'End with exactly one line: "REVIEW: approve"; or "REVIEW: changes", preceded by a short numbered list of findings; or "REVIEW: cannot-review - <reason>" when the changes shown do not contain the work the summary describes, so approving would mean nothing.'].join('\n\n');
     let reply: string;
-    try { reply = await this.host.run({ id: `${autopilot.id}-review-${item.id}`, session: `${autopilot.id}-review`, name: `${autopilot.name} review`, prompt, agent: pick.agent, mode: autopilot.mode === 'full' && this.host.autoAllowed() ? 'full' : 'ask', repository: autopilot.repository, repositoryPath: autopilot.repositoryPath, ...(autopilot.workdir ? { workdir: autopilot.workdir } : {}) }, signal); }
+    try { reply = await this.host.run({ id: `${autopilot.id}-review-${item.id}`, session: `${autopilot.id}-review`, name: `${autopilot.name} review`, prompt, agent: pick.agent, mode: 'plan', repository: autopilot.repository, repositoryPath: autopilot.repositoryPath, ...(autopilot.workdir ? { workdir: autopilot.workdir } : {}) }, signal); }
     catch (error) {
       if (signal.aborted) { item.reviewed = false; return; }
       this.note(autopilot, `Review skipped for "${clip(item.text, 80)}": ${error instanceof Error ? error.message : String(error)}`, 'warn'); item.state = 'finishing'; this.verdict(item, 'skipped', pick.agent); return;
