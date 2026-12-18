@@ -47,6 +47,7 @@ interface Card {
   root: HTMLElement; name: HTMLElement; state: HTMLElement; meta: HTMLElement; cost: HTMLElement; now: HTMLElement; strip: HTMLElement; hold: HTMLElement; quota: HTMLElement;
   details: HTMLDetailsElement; roadmap: HTMLElement; log: HTMLElement; rules: HTMLElement; checks: HTMLElement;
   start: HTMLButtonElement; pause: HTMLButtonElement; stop: HTMLButtonElement; edit: HTMLButtonElement; remove: HTMLButtonElement; chat: HTMLButtonElement;
+  copyReport: HTMLButtonElement; saveReport: HTMLButtonElement;
   keys: Record<string, string>; confirm?: { button: HTMLButtonElement; timer: ReturnType<typeof setTimeout>; label: string } | undefined;
 }
 
@@ -151,7 +152,7 @@ export class AutopilotView {
   }
   private paintBusy() {
     for (const card of this.cards.values()) {
-      for (const control of [card.start, card.pause, card.stop, card.edit, card.remove]) control.disabled = !!this.pending;
+      for (const control of [card.start, card.pause, card.stop, card.edit, card.remove, card.copyReport, card.saveReport]) control.disabled = !!this.pending;
       card.chat.disabled = !!this.pending || !this.snapshot?.paired || this.find(card.root.dataset.name!)?.repository !== this.snapshot?.currentRepository;
     }
     this.paintCheckActions();
@@ -264,7 +265,12 @@ export class AutopilotView {
       chat: button('Chat about this', 'secondary', () => this.send({ action: 'chat', name: autopilot.name })),
       start: button('Start', 'primary', () => this.send({ action: 'start', name: autopilot.name })),
       pause: button('Pause', 'secondary', () => { const current = this.find(autopilot.name); if (current) this.send({ action: current.state === 'paused' ? 'resume' : 'pause', name: autopilot.name }); }),
-      stop: button('Stop', 'ghost apDanger'), edit: button('Edit', 'secondary', () => { const current = this.find(autopilot.name); if (current) this.openEditor(current); }), remove: button('Remove', 'ghost apDanger') };
+      stop: button('Stop', 'ghost apDanger'), edit: button('Edit', 'secondary', () => { const current = this.find(autopilot.name); if (current) this.openEditor(current); }), remove: button('Remove', 'ghost apDanger'),
+      // The finished run's outcome report as Markdown: to the clipboard, or to a file you choose outside the repository.
+      copyReport: button('Copy report', 'secondary', () => this.send({ action: 'report', name: autopilot.name, deliver: 'copy' })),
+      saveReport: button('Save report…', 'secondary', () => this.send({ action: 'report', name: autopilot.name, deliver: 'save' })) };
+    card.copyReport.title = 'Copy the outcome report (items, cost per item, time waiting for you) as Markdown.';
+    card.saveReport.title = 'Save the outcome report as a Markdown file outside the repository.';
     // Stopping aborts open work and removing loses history: both take a second click.
     const confirm = (target: HTMLButtonElement, label: string, action: () => void) => target.addEventListener('click', () => {
       if (card.confirm?.button === target) { clearTimeout(card.confirm.timer); target.textContent = label; target.classList.remove('confirming'); card.confirm = undefined; action(); return; }
@@ -273,7 +279,7 @@ export class AutopilotView {
     });
     confirm(card.stop, 'Stop', () => this.send({ action: 'stop', name: autopilot.name }));
     confirm(card.remove, 'Remove', () => this.send({ action: 'remove', name: autopilot.name }));
-    const actions = node('div', '', 'apActions'); actions.append(card.chat, card.start, card.pause, card.edit, card.stop, card.remove);
+    const actions = node('div', '', 'apActions'); actions.append(card.chat, card.start, card.pause, card.edit, card.copyReport, card.saveReport, card.stop, card.remove);
     root.append(top, meta, cost, strip, now, hold, quota, actions, checks, details);
     this.cards.set(autopilot.name, card);
     return card;
@@ -320,7 +326,9 @@ export class AutopilotView {
     card.start.hidden = live; card.start.textContent = autopilot.state === 'draft' ? 'Start' : 'Start again';
     card.pause.hidden = !live; card.pause.textContent = autopilot.state === 'paused' ? 'Resume' : 'Pause';
     card.stop.hidden = !live; card.edit.hidden = autopilot.state === 'running'; card.remove.hidden = live;
+    card.copyReport.hidden = card.saveReport.hidden = autopilot.state !== 'done' && autopilot.state !== 'stopped';
     for (const control of [card.chat, card.start, card.pause, card.stop, card.edit, card.remove]) control.disabled = !!this.pending || !this.snapshot?.paired;
+    for (const control of [card.copyReport, card.saveReport]) control.disabled = !!this.pending;
     card.chat.disabled ||= autopilot.repository !== this.snapshot?.currentRepository;
     card.chat.title = autopilot.repository !== this.snapshot?.currentRepository ? 'Open this repository in Jarvis to chat about its Autopilot.' : 'Ask about progress or request a local preview with fresh Autopilot context.';
     this.section(card, 'roadmap', [autopilot.items, autopilot.state], () => card.roadmap.replaceChildren(...autopilot.items.map(item => this.itemRow(autopilot, item))));

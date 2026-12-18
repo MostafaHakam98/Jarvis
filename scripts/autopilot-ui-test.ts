@@ -134,6 +134,16 @@ try {
       await card.locator('button', { hasText: /^Stop$/ }).click();
       assert.equal(await card.locator('button.confirming').textContent(), 'Confirm stop');
       assert.notEqual((await posted(page)).at(-1)!.action, 'stop', 'the first click only arms it');
+      // A finished run offers its outcome report as Markdown: copied, or saved where you choose.
+      assert.ok(await card.locator('button', { hasText: 'Copy report' }).isHidden(), 'no report while the run is live');
+      await emit(page, { type: 'autopilot', snapshot: { ...snapshot, autopilots: [{ ...hive, state: 'done', verdict: 'partial', decisions: [], finishedAt: NOW }, aramco] } });
+      await card.locator('button', { hasText: 'Copy report' }).click();
+      assert.deepEqual((await posted(page)).at(-1), { type: 'autopilot', action: 'report', name: 'hive-frontend', deliver: 'copy' });
+      await emit(page, { type: 'autopilot', snapshot: { ...snapshot, autopilots: [{ ...hive, state: 'done', verdict: 'partial', decisions: [], finishedAt: NOW }, aramco] }, done: 'report', notice: 'Copied the outcome report of hive-frontend as Markdown.' });
+      await card.locator('button', { hasText: 'Save report' }).click();
+      assert.deepEqual((await posted(page)).at(-1), { type: 'autopilot', action: 'report', name: 'hive-frontend', deliver: 'save' });
+      await emit(page, { type: 'autopilot', snapshot, done: 'report' });
+      assert.ok(await card.locator('button', { hasText: 'Save report' }).isHidden(), 'the buttons follow the run state');
 
       // Ready for a real run: what is missing, with the fix one click away.
       const ready = pane.locator('.apReady');

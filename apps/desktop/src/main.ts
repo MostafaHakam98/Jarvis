@@ -1,5 +1,5 @@
 import { nativePowerProbe, powerReadiness } from '../../vscode/src/power-readiness.js';
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, powerSaveBlocker, protocol, session, shell, Tray } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, powerSaveBlocker, protocol, session, shell, Tray } from 'electron';
 import { readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { shellPath } from './shell-path.js';
@@ -161,6 +161,11 @@ function start() {
     awayChanged: away => { if (!win.isDestroyed()) win.webContents.send('jarvis', { type: 'awayStatus', away }); },
     routinesChanged: routines => { if (!win.isDestroyed()) win.webContents.send('jarvis', { type: 'routinesStatus', routines }); },
     autopilotChanged: message => { if (!win.isDestroyed()) win.webContents.send('jarvis', message); },
+    // Outcome reports: the clipboard, or a Markdown file you choose (offered in Documents, never the repository).
+    reportExport: { copy: async text => clipboard.writeText(text), savePath: async name => {
+      const result = await dialog.showSaveDialog(win, { title: 'Save the Autopilot outcome report', defaultPath: join(app.getPath('documents'), name), filters: [{ name: 'Markdown', extensions: ['md'] }] });
+      return result.canceled ? undefined : result.filePath;
+    } },
     settings, secrets, state, userData, speech: remoteSpeech, replies: remoteReplies,
     openRepository: path => { if (panel?.busy || panel?.queued) throw new Error('Stop the current request and clear queued work before switching repository.'); open(path); },
     routineSession: (task, path) => {

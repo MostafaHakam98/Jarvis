@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { stat } from 'node:fs/promises';
+import { stat, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, relative } from 'node:path';
 import { AwayMode, awaySummary, type AwayCheck } from '../../../vscode/src/away.js';
 import { appendFile } from 'node:fs/promises';
@@ -92,6 +92,8 @@ export interface RemoteControlOptions {
   replies?: Pick<RemoteReplies, 'render'>;
   openRepository?(path: string): Promise<void> | void;
   routineSession?(task: SessionTask, path: string): RoutineSession;
+  /** The Autopilot pane's report actions: copy Markdown to the clipboard, and ask where to save it (undefined when cancelled). */
+  reportExport?: { copy(text: string): Promise<void>; savePath(name: string): Promise<string | undefined> };
   adapter?(token: string, offset: { get(): number | undefined; set(value: number): void }, health: (online: boolean) => void): ChannelAdapter & { call?<T>(method: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<T> };
 }
 export interface RoutineSession {
@@ -415,14 +417,14 @@ export class RemoteControl {
     }
     return this.bridge.inbound(event);
   }
-  private async report(text: string, owner: Routine['owner']) {
+  private async report(text: string, owner: Routine['owner'], file = 'jarvis-report.md') {
     const pairing = this.bridge.pairing; const adapter = this.adapter;
     if (!pairing || !adapter) throw new Error('Telegram is not connected.');
     if (pairing.userId !== owner.userId || pairing.chatId !== owner.chatId) throw new Error('Pairing changed; the report remains saved for its owner.');
     const to: Sender = { channel: 'telegram', userId: pairing.userId, chatId: pairing.chatId };
     const parts = chunks(text);
     if (parts) await adapter.send(to, { kind: 'text', text, format: 'markdown' });
-    else await adapter.send(to, { kind: 'file', name: 'jarvis-report.md', bytes: Buffer.from(text), caption: text.slice(0, 200) });
+    else await adapter.send(to, { kind: 'file', name: file, bytes: Buffer.from(text), caption: text.slice(0, 200) });
   }
   /** SMTP settings come from the host's private environment, like the bot token. Undefined when email is not set up. */
   smtp(): SmtpConfig | undefined {
@@ -981,6 +983,18 @@ export class RemoteControl {
         await this.ask(`Jarvis Autopilot phone check from ${this.options.awayHost?.label ?? 'this host'}. Tap the button so Jarvis knows its questions reach you.`, 'autopilot-ping', [{ decision: id, option: 'continue' }], pairing);
         return reply({ notice: 'Test question sent. Answer it on your phone.' });
       }
+      case 'report': {
+        const autopilot = this.autopilots.find(need(request.name, 'an Autopilot'));
+        const markdown = this.autopilots.outcome(autopilot); const target = this.options.reportExport;
+        if (!target) throw new Error('This window cannot copy or save files. Use /autopilot report on your phone instead.');
+        if (request.deliver !== 'save') { await target.copy(markdown); return reply({ notice: `Copied the outcome report of ${autopilot.name} as Markdown.` }); }
+        const path = await target.savePath(`autopilot-${autopilot.name}-report.md`);
+        if (!path) return reply();
+        // The report describes the work; it never becomes part of it.
+        if ([autopilot.repositoryPath, autopilot.workdir].some(root => root && within(root, path))) throw new Error('Save the report outside the repository, so it never becomes part of the work.');
+        await writeFile(path, markdown, { mode: 0o600 });
+        return reply({ notice: `Saved the outcome report of ${autopilot.name} to ${path}.` });
+      }
       case 'allowAuto':
         await this.options.settings.update('remoteModeCeiling', 'auto');
         return reply({ notice: 'Phone requests and Autopilot may now edit without asking, within each repository. Change it back in settings ("Phone requests may").' });
@@ -993,6 +1007,7 @@ export class RemoteControl {
       'Let Jarvis suggest it: /autopilot draft <repository> -- <what you want done>. It is saved as a draft for you to review.',
       'Or write it: /autopilot new <name> <repository> -- <endpoint>, then one roadmap item per line ("- [ ] item", "- [ ] Gate: merge on GitLab"). It uses the Balanced rules, commits nothing, and asks before starting.',
       '/autopilot list | show <name> | start <name> | pause <name> | resume <name> | stop <name>',
+      '/autopilot report <name>: accepted, set-aside and dropped items, what each cost, the cost per accepted item and the time spent waiting for you.',
       '/autopilot worktree <name> starts it in a new worktree on its branch under .tmp/ when your main checkout has uncommitted changes; those changes are left alone.',
       '/decisions shows what is waiting for you; /decide <id> <option> answers.',
       'Rules, gates, reviews, quota fallbacks, commits and the roadmap file are set in the Autopilot view on the desktop or in VS Code.'].join('\n');
@@ -1023,6 +1038,11 @@ export class RemoteControl {
     }
     const autopilot = this.autopilots.find(target);
     if (action === 'show') return this.autopilots.summary(autopilot, 'digest');
+    if (action === 'report') {
+      // Rendered as Markdown; a report too long for a few messages arrives as a file.
+      await this.report(this.autopilots.outcome(autopilot), autopilot.owner, `autopilot-${autopilot.name}-report.md`);
+      return `${autopilot.name}: outcome report sent. The Autopilot pane can copy or save it as Markdown.`;
+    }
     if (action === 'start') {
       let checks: import('./autopilot-policy.js').ReadinessCheck[];
       try { ({ checks } = await this.autopilots.start(autopilot.name)); }
