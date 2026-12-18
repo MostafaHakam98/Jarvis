@@ -2068,8 +2068,20 @@ try {
 
     // Long content must not cause horizontal scrolling in a narrow sidebar.
     await page.setViewportSize({ width: 260, height: 600 });
-    await send(page, { type: 'entries', entries: [{ kind: 'tool', id: 'w', title: 'Run', detail: 'x'.repeat(300), status: 'running' }, { kind: 'assistant', id: 'w2', text: 'y'.repeat(400) }] });
+    await send(page, { type: 'entries', entries: [{ kind: 'tool', id: 'w', title: 'Run', detail: 'x'.repeat(300), status: 'running' },
+      { kind: 'tool', id: 'w1', title: `npm run ${'build:'.repeat(40)}`, status: 'done' },
+      { kind: 'tool', id: 'w3', title: 'Read', detail: 'File src/a.ts', fullDetail: '/home/u/app/src/a.ts', status: 'done' }, { kind: 'assistant', id: 'w2', text: 'y'.repeat(400) }] });
     await page.screenshot({ path: `.tmp/ui/${app}-${theme}-narrow.png` });
+    await page.click('.activity .activityHead');
+    const rows = await page.locator('.tool .toolHead').evaluateAll(heads => heads.map(head => {
+      const row = head.getBoundingClientRect(); const title = head.querySelector('.toolTitle')!; const state = head.querySelector('.toolState')!.getBoundingClientRect();
+      return { height: row.height, stateInside: state.width > 0 && state.left >= row.left && state.right <= row.right + 0.5, clipped: title.scrollWidth > title.clientWidth, tooltip: (head as HTMLElement).title };
+    }));
+    assert.equal(rows.length, 3);
+    for (const row of rows) { assert.ok(row.height <= 30, `tool rows stay one line: ${row.height}px`); assert.ok(row.stateInside, 'the step state stays on the row'); }
+    assert.ok(rows[1]!.clipped, 'a long title ends in an ellipsis instead of pushing the state off the row');
+    assert.equal(rows[1]!.tooltip, `npm run ${'build:'.repeat(40)}`, 'the tooltip keeps the whole title');
+    assert.equal(rows[2]!.tooltip, 'Read /home/u/app/src/a.ts', 'the tooltip shows the full path the detail shortens');
     assert.equal(await page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true, JSON.stringify(await page.evaluate('[...document.querySelectorAll("body *")].filter(node => node.getBoundingClientRect().right > innerWidth + 1).map(node => ({tag: node.tagName, class: node.className, width: node.getBoundingClientRect().width})).slice(0, 12)')));
     assert.ok(await page.locator('#log').evaluate(node => node.clientHeight >= 140), 'queues and attachments cannot collapse the transcript in a short pane');
     const footerReachable = await page.locator('#live').evaluate(node => {

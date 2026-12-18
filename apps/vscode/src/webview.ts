@@ -597,6 +597,8 @@ function renderEntry(entry: Entry): HTMLElement {
       const state = entry.status === 'running' ? '<span class="spinner" aria-label="Running"></span>' : icon(entry.status === 'done' ? 'check' : 'x');
       const head = element('button', 'toolHead', `<span class="toolIcon">${icon(glyph)}</span><span class="toolTitle">${escapeHtml(entry.title)}</span><span class="toolDetail">${escapeHtml(entry.detail ?? '')}</span><span class="toolState">${state}</span>`);
       head.setAttribute('aria-expanded', String(expanded.has(entry.id)));
+      // Long titles and details are cut short in the row; the tooltip keeps them whole, with full paths.
+      head.title = [entry.title, entry.fullDetail ?? entry.detail].filter(Boolean).join(' ');
       node.append(head);
       if (entry.output) {
         const output = element('pre', 'toolOutput', isEdit(entry.title) ? renderDiff(entry.output) : escapeHtml(entry.output));
