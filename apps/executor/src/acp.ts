@@ -8,13 +8,15 @@ import { AGENT_IDS, AGENT_NAMES, currentAgentState, UsageLimitReached, clip, typ
 import { handoffBrief, tokenCount } from '../../vscode/src/handoff-brief.js';
 import { brief, worthRefining, type Refiner } from '../../vscode/src/refine.js';
 import { APP_VERSION } from '../../vscode/src/version.js';
-import { describeAutopilots, type AutopilotStatusReading } from '../../desktop/src/remote/autopilot-status.js';
+import { describeAnswer, describeAutopilots, type AutopilotAnswerReading, type AutopilotStatusReading } from '../../desktop/src/remote/autopilot-status.js';
+import { describeSavedAutopilots, type SavedAutopilot } from '../../desktop/src/remote/saved-autopilots.js';
 
 /**
  * Jarvis as an Agent Client Protocol (ACP) agent over stdio, so ACP clients such as Yonder or Zed can start it like
  * claude-acp or codex-acp. It reuses Jarvis's provider adapters and prompt enhancement; the user's provider CLIs keep
  * their own logins. Full access and "Always allow" are not offered, because an ACP client may be a phone. Autopilot stays
- * in the Jarvis hosts: `/autopilot` only reads its status from the host that runs it.
+ * in the Jarvis hosts: `/autopilot` reads its status from the host that runs it, and `/autopilot decide` answers a waiting
+ * decision through that host's own decide path, as a Telegram button does.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = any;
@@ -28,9 +30,9 @@ const COMMANDS = [
   { name: 'agent', description: 'Switch the provider for this thread: claude, codex or antigravity.', input: { hint: 'claude | codex | antigravity' } },
   { name: 'enhance', description: 'Turn prompt enhancement on or off for this thread.', input: { hint: 'on | off' } },
   { name: 'jarvis', description: 'Show the provider, mode and enhancement this thread uses.' },
-  { name: 'autopilot', description: 'Show running Autopilots and the decisions they wait for (read-only).', input: { hint: 'optional Autopilot name' } },
+  { name: 'autopilot', description: 'Show running Autopilots and the decisions they wait for; answer one with decide <id> <option>.', input: { hint: 'name | decide <id> <option>' } },
 ];
-/** Telegram's /autopilot actions that change an Autopilot; the bridge only shows status. */
+/** Telegram's /autopilot actions that change an Autopilot; the bridge shows status and answers decisions only. */
 const AUTOPILOT_ACTIONS = new Set(['start', 'pause', 'resume', 'stop', 'remove', 'worktree', 'new', 'draft']);
 const REFINE_TIMEOUT = 30_000;
 const RECENT = 6;
@@ -50,6 +52,10 @@ export interface AcpOptions {
   enhance?: boolean;
   /** Read-only Autopilot status from the Jarvis host that runs Autopilots on this machine. */
   autopilots?(): Promise<AutopilotStatusReading>;
+  /** Answers a waiting Autopilot decision through that host's decide path, as a Telegram button does. */
+  decide?(id: string, option: string): Promise<AutopilotAnswerReading>;
+  /** Autopilots as the hosts last saved them, shown when no live host answers; read-only. */
+  savedAutopilots?(): SavedAutopilot[];
   log?(text: string): void;
   now?(): number;
 }
@@ -273,16 +279,34 @@ export class JarvisAcp {
     return true;
   }
 
-  /** `/autopilot [name]`: status only. It never changes an Autopilot or this thread. */
+  /**
+   * `/autopilot [name]` reads status; `/autopilot decide <id> <option>` answers one waiting decision, which the host checks
+   * exactly as a Telegram button. Neither changes this thread, and no other Autopilot action is taken from here.
+   */
   private async autopilot(argument: string): Promise<string> {
     const [first, second] = argument.split(/\s+/);
-    if (first && AUTOPILOT_ACTIONS.has(first)) return `The bridge shows Autopilot status only. Use Telegram (/autopilot ${first}${second ? ` ${second}` : ''}) or the Autopilot pane to ${first === 'new' || first === 'draft' ? 'define one' : `${first} it`}.`;
+    if (first === 'decide') {
+      const match = /^decide\s+(\S+)\s+(\S+)$/.exec(argument);
+      if (!match) return 'Use /autopilot decide <id> <option>, for example /autopilot decide 1a2b3c4d done. /autopilot <name> lists each waiting decision with its id and options.';
+      const id = match[1]!; const option = match[2]!;
+      if (!this.options.decide) return 'This bridge cannot answer Autopilot decisions.';
+      let reading: AutopilotAnswerReading;
+      try { reading = await this.options.decide(id, option); }
+      catch (error) { reading = { kind: 'problem', text: error instanceof Error ? error.message : String(error) }; }
+      return describeAnswer(reading, id, option);
+    }
+    if (first && AUTOPILOT_ACTIONS.has(first)) return `The bridge shows Autopilot status and answers decisions only. Use Telegram (/autopilot ${first}${second ? ` ${second}` : ''}) or the Autopilot pane to ${first === 'new' || first === 'draft' ? 'define one' : `${first} it`}.`;
     const name = first === 'list' ? undefined : first === 'show' ? second : first;
     if (!this.options.autopilots) return 'This bridge cannot read Autopilot status.';
     let reading: AutopilotStatusReading;
     try { reading = await this.options.autopilots(); }
     catch (error) { reading = { kind: 'problem', text: error instanceof Error ? error.message : String(error) }; }
-    return describeAutopilots(reading, name || undefined, (this.options.now ?? Date.now)());
+    const live = describeAutopilots(reading, name || undefined, (this.options.now ?? Date.now)());
+    // Without a live host (none holds Telegram, or it is an older build), show what the hosts saved instead of depending on one window.
+    if (reading.kind === 'status' || !this.options.savedAutopilots) return live;
+    let saved: SavedAutopilot[];
+    try { saved = this.options.savedAutopilots(); } catch { return live; }
+    return `${live}\n\n${describeSavedAutopilots(saved, name || undefined)}`;
   }
 
   private async prompt(params: Json) {

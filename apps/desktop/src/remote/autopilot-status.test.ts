@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type { AutopilotSnapshot, AutopilotView } from '../../../vscode/src/protocol.js';
-import { AUTOPILOT_STATUS_VERSION, autopilotStatus, describeAutopilots, parseAutopilotStatus, type AutopilotStatusReading } from './autopilot-status.js';
+import { AUTOPILOT_STATUS_VERSION, autopilotStatus, describeAnswer, describeAutopilots, parseAutopilotStatus, type AutopilotStatusReading } from './autopilot-status.js';
 
 const fixture = async () => JSON.parse(await readFile(resolve('apps/desktop/src/remote/fixtures/autopilot-status-v1.json'), 'utf8'));
 const NOW = 1797602400000;
@@ -34,6 +34,7 @@ test('the host builds a bounded status from its Autopilot pane snapshot', () => 
     { text: 'Merge on GitHub', kind: 'gate', state: 'waiting' },
   ]);
   assert.deepEqual(autopilot!.decisions[0]!.options, ['Done, continue', 'Skip it']);
+  assert.deepEqual(autopilot!.decisions[0]!.answers, ['done', 'skip'], 'the option to type for each button');
   assert.ok(autopilot!.decisions[0]!.text.length <= 600, 'decision text is clipped');
   assert.equal(autopilot!.workdir, '.tmp/autopilot-j7'); assert.equal(autopilot!.hold, 'Waiting for quota');
   assert.equal(JSON.stringify(status).includes('never sent'), false, 'standing instructions, logs and roadmap text stay on the host');
@@ -47,6 +48,11 @@ test('a recorded version 1 status is read, ignoring unknown fields and malformed
   assert.deepEqual(reading.status.autopilots.map(item => item.name), ['j7', 'docs', 'old']);
   assert.deepEqual(reading.status.autopilots[2]!.decisions, [], 'missing lists default to empty');
   assert.equal(reading.status.autopilots[0]!.decisions[1]!.mission, 'j7-3');
+  assert.deepEqual(reading.status.autopilots[0]!.decisions[0]!.answers, ['done', 'skip']);
+  assert.equal(reading.status.autopilots[0]!.decisions[1]!.answers, undefined, 'a host from before answering sends labels only');
+  const damaged = await fixture(); damaged.autopilots[0].decisions[0].answers = ['done', 7];
+  const read = parseAutopilotStatus(damaged);
+  assert.equal(read.kind === 'status' ? read.status.autopilots[0]!.decisions[0]!.answers : 'unread', undefined, 'damaged answers are dropped, not guessed');
 });
 
 test('newer, older and damaged status formats are reported, not misread', async () => {
@@ -65,7 +71,7 @@ test('/autopilot lists running and paused Autopilots with their current item and
     '- j7: running, 2 of 5 done, 1 failed. Now: Show running Autopilots and their waiting decisions in the Jarvis ACP bridge as read-only status (working; mission j7-2 running, 1 of 3 steps done, next: Add the status reader). Waiting for you: 2.',
     '- docs: paused (The repository approval changed.), 0 of 2 done.',
     'Not running: old (done).',
-    '/autopilot <name> shows one Autopilot with its waiting decisions. Answer in Telegram (/decisions, or /decide <id> <option>) or in the Autopilot pane. This view is read-only.',
+    '/autopilot <name> shows one Autopilot with its waiting decisions. Answer here with /autopilot decide <id> <option>, in Telegram (/decisions, or /decide <id> <option>) or in the Autopilot pane.',
   ].join('\n'));
 });
 
@@ -73,7 +79,7 @@ test('/autopilot <name> shows one Autopilot with each waiting decision and its o
   const reading = parseAutopilotStatus(await fixture());
   const text = describeAutopilots(reading, 'j7', NOW);
   assert.match(text, /^Autopilot j7 \(VS Code: Jarvis, live from the host that holds Telegram\):\nState: running; repository jarvis, branch FT-j7-autopilot-status-in-bridge-HA, worktree \.tmp\/autopilot-j7\./);
-  assert.match(text, /\nWaiting for you \(2\):\n1\. Gate \(holds the whole Autopilot\): Gate: Review the J7 commits.* Options: Done, continue \| Skip it\. Asked 2 h ago; id d-gate\.\n2\. Mission j7-3: Approve the plan for j7-3\? Options: Approve \| Abort\. Asked 30 min ago; id m-plan\./);
+  assert.match(text, /\nWaiting for you \(2\):\n1\. Gate \(holds the whole Autopilot\): Gate: Review the J7 commits.* Options: Done, continue \| Skip it\. Asked 2 h ago; id d-gate\. Answer: \/autopilot decide d-gate done\|skip\.\n2\. Mission j7-3: Approve the plan for j7-3\? Options: Approve \| Abort\. Asked 30 min ago; id m-plan\.\nAnswer here with \/autopilot decide <id> <option>, in Telegram/);
   assert.match(describeAutopilots(reading, 'docs', NOW), /State: paused \(The repository approval changed\.\).*\nNow: nothing in progress\.\nNothing is waiting for you\.$/s);
   assert.equal(describeAutopilots(reading, 'missing', NOW), 'No Autopilot named missing in VS Code: Jarvis. Autopilots: j7, docs, old.');
 });
@@ -86,4 +92,10 @@ test('/autopilot explains when no host holds Telegram, when there are no Autopil
   const finished: AutopilotStatusReading = { kind: 'status', status: { version: 1, host: 'Jarvis executor', at: NOW, autopilots: [
     { name: 'old', repository: 'r', state: 'stopped', endpoint: 'e', progress: { done: 1, total: 2, failed: 0, waiting: 0 }, current: [], decisions: [] }] } };
   assert.equal(describeAutopilots(finished, undefined, NOW), 'No Autopilot is running or paused in Jarvis executor.\nNot running: old (stopped).\n/autopilot <name> shows one Autopilot with its waiting decisions.');
+});
+
+test('/autopilot decide reports the host outcome, a refusal with its reason, and no host', () => {
+  assert.equal(describeAnswer({ kind: 'answered', host: 'Jarvis desktop', text: 'j7: gate passed; continuing.' }, 'd-gate', 'done'), 'Answered d-gate with done in Jarvis desktop: j7: gate passed; continuing.');
+  assert.equal(describeAnswer({ kind: 'problem', text: 'Jarvis desktop: Choose one of: done, skip.' }, 'd-gate', 'finish'), 'Not answered. Jarvis desktop: Choose one of: done, skip.');
+  assert.match(describeAnswer({ kind: 'none', last: 'Jarvis desktop' }, 'd-gate', 'done'), /^No Jarvis host on this machine holds the Telegram connection \(the last one, Jarvis desktop, is not running\), so there is no Autopilot decision to answer here\.$/);
 });

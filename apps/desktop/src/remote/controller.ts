@@ -519,6 +519,29 @@ export class RemoteControl {
     catch (error) { outcome = error instanceof Error ? error.message : String(error); }
     await adapter.send(to, { kind: 'resolve', key: found.key, text: outcome });
   }
+  /**
+   * An answer from the Jarvis ACP bridge (Yonder), which reaches this host over its authenticated local owner socket. It
+   * may answer exactly the decisions the Autopilot view and the bridge's /autopilot list, each of which Telegram sends to
+   * you with buttons: an Autopilot's own decisions and the mission decisions it escalated to you. Phone checks, deliveries,
+   * plain missions and the mission decisions an Autopilot answers itself are refused. The answer then takes the button's
+   * path: decideItem as the paired owner (the Autopilot must be yours, the decision still waiting and the option one it
+   * offers; a second answer finds nothing waiting), and on success the buttons of that question, when this host sent it,
+   * are retired and its message shows the outcome, as after a tap. A refused answer changes nothing and leaves the buttons.
+   */
+  async decideFromBridge(id: string, option: string): Promise<string> {
+    if (!this.bridge.pairing) throw new Error('Pair your phone first.');
+    const own = this.autopilots.decisions().find(item => item.decision.id === id);
+    const escalated = own ? undefined : this.missions.decisions().find(item => item.decision.id === id && !!this.autopilots.owns(item.mission) && this.autopilots.escalated(id));
+    if (!own && !escalated) throw new Error(`No Autopilot decision ${id} is waiting: it was answered already, it is not yours, or the id is wrong. /autopilot <name> lists what is waiting.`);
+    const key = own ? `autopilot:${id}` : `decision:${escalated!.mission.id}`;
+    const outcome = await this.decideItem(id, option.toLowerCase(), undefined);
+    // Only a question this host sent with buttons is retired; nothing new is sent to the phone.
+    let asked = false;
+    for (const [token, item] of this.decisionTokens) if (item.key === key) { this.decisionTokens.delete(token); asked = true; }
+    const adapter = this.adapter; const pairing = this.bridge.pairing;
+    if (asked && adapter && pairing && this.connected) void adapter.send({ channel: 'telegram', userId: pairing.userId, chatId: pairing.chatId }, { kind: 'resolve', key, text: `${outcome}\n(Answered from the Yonder bridge.)` }).catch(() => {});
+    return outcome;
+  }
   /** Answers a decision by its ID: a mission decision or a failed delivery. */
   private async decideItem(id: string, option: string, note: string | undefined): Promise<string> {
     const owner = this.bridge.pairing; if (!owner) throw new Error('Pair your phone first.');

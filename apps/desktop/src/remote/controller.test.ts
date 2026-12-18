@@ -722,3 +722,63 @@ test('approval changes are serialized: a later revocation wins over a pending Al
   assert.equal(approvedHere().length, 1, 'the later Allow wins');
   assert.ok(approvedHere()[0]!.identity);
 });
+
+test('an answer from the Yonder bridge takes the Telegram button path: the same record change, retired buttons, and repeats, other owners and phone checks refused', async () => {
+  const phone = { channel: 'telegram' as const, userId: '42', chatId: '42' };
+  const gate = 'Gate: Review the J7 commits and answer one real gate from your phone';
+  const host = async () => {
+    const f = await fixture();
+    f.state.data.global.remotePairing = { userId: '42', chatId: '42', pairedAt: 0 };
+    f.state.data.global.autopilots = [{ id: 'a1', name: 'j7', repository: 'jarvis', repositoryPath: f.userData, endpoint: 'Ship J7', acceptance: [], playbook: '', agent: 'claude', fallbacks: [], mode: 'auto',
+      rules: presetRules('balanced'), answerWithinHours: 0, whileWaiting: 'hold', digestHours: 0, destinations: ['telegram'], commit: false, limits: { ...DEFAULT_LIMITS },
+      owner: { userId: '42', chatId: '42' }, state: 'paused', hold: `Waiting for you: ${gate}`, seq: 1, endpointRounds: 0, usedMs: 0, createdAt: 1, updatedAt: 1, changes: 0, log: [], escalated: [],
+      items: [{ id: 'i1', text: gate, kind: 'gate', state: 'waiting', source: 'roadmap', passes: 0, retries: 0, extended: 0 }],
+      decisions: [{ id: 'd1', kind: 'gate', item: 'i1', text: gate, options: ['done', 'skip'], createdAt: 1, stop: true }] }];
+    f.stored.set(TELEGRAM_TOKEN_KEY, 'saved-token');
+    await f.settings.update('remoteEnabled', true); await f.control.refresh(); await tick(); await tick();
+    assert.equal(f.control.connected, true);
+    const ask = f.sent.find(item => item.kind === 'ask' && item.key === 'autopilot:d1') as Extract<Outbound, { kind: 'ask' }>;
+    assert.deepEqual(ask.choices.map(choice => choice.label), ['Done, continue', 'Skip'], 'Telegram sent the gate with its buttons');
+    return { ...f, ask, tap: (token: string, id: string) => f.started.at(-1)!.deliver({ kind: 'choice', from: phone, token, id }) };
+  };
+  // Timestamps and each fixture's own folder aside, the Autopilot record must end up exactly as a button tap leaves it.
+  const record = (f: { state: JsonFile<DesktopState> }) => JSON.stringify(f.state.data.global.autopilots, (key, value) => ['at', 'endedAt', 'updatedAt', 'repositoryPath'].includes(key) ? undefined : value);
+
+  const button = await host(); const bridge = await host();
+  try {
+    await button.tap(button.ask.choices[0]!.token, 'tap'); await tick();
+    assert.match((button.sent.filter(item => item.kind === 'resolve').at(-1) as Extract<Outbound, { kind: 'resolve' }>).text, /gate passed/);
+    assert.equal(await bridge.control.decideFromBridge('d1', 'DONE'), 'j7: gate passed; continuing.');
+    await tick();
+    assert.equal(record(bridge), record(button), 'the bridge answer changes the record exactly as the button did');
+    const autopilot = (bridge.state.data.global.autopilots as { decisions: unknown[]; hold?: string; items: { state: string; note?: string }[]; log: { text: string }[] }[])[0]!;
+    assert.deepEqual([autopilot.decisions, autopilot.hold, autopilot.items[0]!.state, autopilot.items[0]!.note], [[], undefined, 'done', 'Opened by you.']);
+    assert.match(autopilot.log.at(-1)!.text, /^You chose "Done, continue" for: Gate: Review/);
+    // The question's message on the phone shows the outcome and its buttons are retired, as after a tap.
+    assert.deepEqual(bridge.sent.filter(item => item.kind === 'resolve'), [{ kind: 'resolve', key: 'autopilot:d1', text: 'j7: gate passed; continuing.\n(Answered from the Yonder bridge.)' }]);
+    await bridge.tap(bridge.ask.choices[1]!.token, 'late-tap');
+    // A retired button is refused as Telegram refuses one after a tap; nothing is answered again.
+    assert.deepEqual(bridge.sent.at(-1), { kind: 'ack', id: 'late-tap', text: 'This request is no longer waiting.' });
+
+    const before = record(bridge);
+    await assert.rejects(bridge.control.decideFromBridge('d1', 'skip'), /^Error: No Autopilot decision d1 is waiting: it was answered already/, 'a repeated answer is refused');
+    await assert.rejects(button.control.decideFromBridge('d1', 'done'), /No Autopilot decision d1 is waiting/, 'an answer after a tap is refused');
+    await assert.rejects(bridge.control.decideFromBridge('ffffffff', 'done'), /No Autopilot decision ffffffff is waiting/);
+    assert.equal(record(bridge), before, 'a refused answer changes nothing');
+  } finally { button.control.stop(); bridge.control.stop(); }
+
+  const other = await host();
+  try {
+    await assert.rejects(other.control.decideFromBridge('d1', 'finish'), /Choose one of: done, skip\./, 'an option the gate does not offer');
+    other.state.data.global.remotePairing = { userId: '7', chatId: '7', pairedAt: 0 };
+    await assert.rejects(other.control.decideFromBridge('d1', 'done'), /it is not yours/, 'only the paired owner of the Autopilot answers');
+    other.state.data.global.remotePairing = { userId: '42', chatId: '42', pairedAt: 0 };
+    await other.control.autopilotAction({ action: 'ping' });
+    const ping = (other.control as unknown as { phone: { id: string } }).phone.id;
+    await assert.rejects(other.control.decideFromBridge(ping, 'continue'), /No Autopilot decision ping-/, 'a phone check is answered only on the phone');
+    assert.equal(other.control.autopilotSnapshot().phone?.answeredAt, undefined);
+    assert.equal((other.state.data.global.autopilots as { decisions: unknown[] }[])[0]!.decisions.length, 1, 'refused answers leave the gate waiting');
+    await other.tap(other.ask.choices[0]!.token, 'tap');
+    assert.match((other.sent.filter(item => item.kind === 'resolve').at(-1) as Extract<Outbound, { kind: 'resolve' }>).text, /gate passed/, 'its Telegram buttons still work');
+  } finally { other.control.stop(); }
+});

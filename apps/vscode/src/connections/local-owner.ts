@@ -4,12 +4,16 @@ import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { createHash, randomBytes } from 'node:crypto';
 import type { Pairing } from '../../../desktop/src/remote/bridge.js';
-import { parseAutopilotStatus, type AutopilotStatusReading } from '../../../desktop/src/remote/autopilot-status.js';
+import { parseAutopilotStatus, type AutopilotAnswerReading, type AutopilotStatusReading } from '../../../desktop/src/remote/autopilot-status.js';
 
 export interface ConnectionTransfer { token: string; pairing?: Pairing; offset?: number; bot?: string }
 type Owner = { pid: number; auth: string; label: string };
 export const DEFAULT_OWNER_DIRECTORY = join(homedir(), '.jarvis', 'connections', 'telegram');
 const MAX_STATUS = 512 * 1024;
+/** An answer may tick and commit the roadmap file before the host replies. */
+const DECIDE_MS = 60_000;
+/** Decision ids and option values: short words, never free text. */
+const ANSWER_WORD = /^[\w-]{1,64}$/;
 const lockOf = (directory: string) => join(directory, 'owner');
 function endpointOf(directory: string) {
   const name = `jarvis-${createHash('sha256').update(directory).digest('hex').slice(0, 24)}`;
@@ -20,33 +24,60 @@ function endpointOf(directory: string) {
 function ownerOf(directory: string): Owner | undefined {
   try { const value = JSON.parse(readFileSync(join(lockOf(directory), 'owner.json'), 'utf8')); return Number.isInteger(value.pid) && value.pid > 0 && typeof value.auth === 'string' && typeof value.label === 'string' ? value : undefined; } catch { return undefined; }
 }
-/**
- * Asks the host that holds Telegram for its read-only Autopilot status over the owner socket. Never hands over or takes
- * ownership. No owner file or no listener means no host holds Telegram on this machine, so no Autopilot runs here.
- */
-export function readAutopilotStatus(directory = DEFAULT_OWNER_DIRECTORY, timeoutMs = 5000): Promise<AutopilotStatusReading> {
+/** late: the host did not reply in time, so a request that changes something may still have taken effect. */
+type OwnerReply = { kind: 'none'; last?: string } | { kind: 'problem'; text: string; late?: true } | { kind: 'reply'; label: string; result: { error?: unknown; [key: string]: unknown } };
+/** One authenticated request to the host that holds Telegram. Never hands over or takes ownership. */
+function askOwner(directory: string, request: Record<string, string>, timeoutMs: number, what: string): Promise<OwnerReply> {
   const owner = ownerOf(directory);
   if (!owner) return Promise.resolve({ kind: 'none' });
   return new Promise(resolve => {
     const socket = createConnection(endpointOf(directory));
     let input = ''; let settled = false;
-    const finish = (reading: AutopilotStatusReading) => { if (settled) return; settled = true; socket.destroy(); resolve(reading); };
-    socket.setTimeout(timeoutMs, () => finish({ kind: 'problem', text: `${owner.label} did not answer. Try again.` }));
-    socket.on('connect', () => socket.write(JSON.stringify({ auth: owner.auth, action: 'status' }) + '\n'));
+    const finish = (reply: OwnerReply) => { if (settled) return; settled = true; socket.destroy(); resolve(reply); };
+    socket.setTimeout(timeoutMs, () => finish({ kind: 'problem', text: `${owner.label} did not answer. Try again.`, late: true }));
+    socket.on('connect', () => socket.write(JSON.stringify({ auth: owner.auth, ...request }) + '\n'));
     socket.on('error', error => finish(['ENOENT', 'ECONNREFUSED'].includes((error as NodeJS.ErrnoException).code ?? '') ? { kind: 'none', last: owner.label } : { kind: 'problem', text: `Could not reach ${owner.label}: ${error.message}` }));
     socket.on('data', chunk => {
       input += chunk.toString();
-      if (input.length > MAX_STATUS) { finish({ kind: 'problem', text: `${owner.label} sent more status than this bridge reads.` }); return; }
+      if (input.length > MAX_STATUS) { finish({ kind: 'problem', text: `${owner.label} sent a larger reply than this bridge reads.` }); return; }
       if (!input.includes('\n')) return;
-      let result: { error?: unknown; status?: unknown };
-      try { result = JSON.parse(input.split('\n')[0]!); } catch { finish({ kind: 'problem', text: `${owner.label} sent a status this bridge cannot read.` }); return; }
-      // Hosts from before the status action deny every action other than a handoff.
-      if (result.error === 'Access denied') finish({ kind: 'problem', text: `${owner.label} does not offer Autopilot status. It may be an older Jarvis build: update it and reload.` });
-      else if (typeof result.error === 'string') finish({ kind: 'problem', text: `${owner.label}: ${result.error}` });
-      else finish(parseAutopilotStatus(result.status));
+      let result: unknown;
+      try { result = JSON.parse(input.split('\n')[0]!); } catch { finish({ kind: 'problem', text: `${owner.label} sent ${what} this bridge cannot read.` }); return; }
+      finish(result && typeof result === 'object' ? { kind: 'reply', label: owner.label, result: result as Record<string, unknown> } : { kind: 'problem', text: `${owner.label} sent ${what} this bridge cannot read.` });
     });
     socket.on('end', () => finish({ kind: 'problem', text: `${owner.label} closed the connection before answering.` }));
   });
+}
+/**
+ * Asks the host that holds Telegram for its read-only Autopilot status over the owner socket. Never hands over or takes
+ * ownership. No owner file or no listener means no host holds Telegram on this machine, so no Autopilot runs here.
+ */
+export async function readAutopilotStatus(directory = DEFAULT_OWNER_DIRECTORY, timeoutMs = 5000): Promise<AutopilotStatusReading> {
+  const reply = await askOwner(directory, { action: 'status' }, timeoutMs, 'a status');
+  if (reply.kind === 'problem') return { kind: 'problem', text: reply.text };
+  if (reply.kind !== 'reply') return reply;
+  const { label, result } = reply;
+  // Hosts from before the status action deny every action other than a handoff.
+  if (result.error === 'Access denied') return { kind: 'problem', text: `${label} does not offer Autopilot status. It may be an older Jarvis build: update it and reload.` };
+  if (typeof result.error === 'string') return { kind: 'problem', text: `${label}: ${result.error}` };
+  return parseAutopilotStatus(result.status);
+}
+/**
+ * Answers one waiting Autopilot decision through the host that holds Telegram, as its paired owner. The host takes the
+ * answer through the same decide path as a Telegram button, with its ownership and staleness checks; a stale, repeated or
+ * unknown decision, or an option the decision does not offer, comes back as a problem with the host's reason.
+ */
+export async function answerAutopilotDecision(id: string, option: string, directory = DEFAULT_OWNER_DIRECTORY, timeoutMs = DECIDE_MS): Promise<AutopilotAnswerReading> {
+  if (!ANSWER_WORD.test(id) || !ANSWER_WORD.test(option)) return { kind: 'problem', text: 'A decision id and an option are single words, such as 1a2b3c4d done.' };
+  const reply = await askOwner(directory, { action: 'decide', id, option }, timeoutMs, 'an answer');
+  if (reply.kind === 'problem') return { kind: 'problem', text: reply.late ? `${reply.text.replace(/\. Try again\.$/, '')} in time; the answer may still have been taken. /autopilot <name> shows whether the decision is still waiting.` : reply.text };
+  if (reply.kind !== 'reply') return reply;
+  const { label, result } = reply;
+  // Hosts from before answering deny every action other than a handoff and the status, as they deny a wrong secret.
+  if (result.error === 'Access denied') return { kind: 'problem', text: `${label} did not accept the answer. It may be an older Jarvis build that cannot take answers from the bridge: update it and reload.` };
+  if (typeof result.error === 'string') return { kind: 'problem', text: `${label}: ${result.error}` };
+  if (typeof result.decided !== 'string') return { kind: 'problem', text: `${label} sent an answer this bridge cannot read.` };
+  return { kind: 'answered', host: label, text: result.decided };
 }
 /** Local-only single owner and explicit handoff. Credentials travel through an authenticated OS socket, never a state file. */
 export class LocalConnectionOwner {
@@ -54,8 +85,12 @@ export class LocalConnectionOwner {
   private closing: Promise<void> = Promise.resolve();
   private transferring = false;
   readonly directory: string;
-  /** status: read-only Autopilot status for the ACP bridge; it must not change any state. */
-  constructor(private readonly host: { label: string; busy(): boolean; snapshot(): Promise<ConnectionTransfer>; yield(): Promise<void>; status?(): unknown },
+  /**
+   * status: read-only Autopilot status for the ACP bridge; it must not change any state.
+   * decide: answers a waiting Autopilot decision for the ACP bridge through the host's own decide path, which checks the
+   * owner, that the decision is still waiting and that it offers the option; it throws the reason to report otherwise.
+   */
+  constructor(private readonly host: { label: string; busy(): boolean; snapshot(): Promise<ConnectionTransfer>; yield(): Promise<void>; status?(): unknown; decide?(id: string, option: string): Promise<string> },
     directory = DEFAULT_OWNER_DIRECTORY) { this.directory = directory; }
   private get lock() { return lockOf(this.directory); }
   private get endpoint() { return endpointOf(this.directory); }
@@ -79,11 +114,20 @@ export class LocalConnectionOwner {
         if (!input.includes('\n')) return;
         socket.pause();
         void (async () => {
-          let request: { auth?: string; action?: string; fingerprint?: string };
+          let request: { auth?: string; action?: string; fingerprint?: string; id?: unknown; option?: unknown };
           try { request = JSON.parse(input.split('\n')[0]!); } catch { socket.end('{"error":"Invalid request"}\n'); return; }
           if (request.auth === auth && request.action === 'status' && this.host.status) {
             // Read-only and independent of busy work and handoffs: it never yields or transfers anything.
             try { socket.end(JSON.stringify({ status: this.host.status() }) + '\n'); } catch { socket.end('{"error":"Could not read the Autopilot status."}\n'); }
+            return;
+          }
+          if (request.auth === auth && request.action === 'decide' && this.host.decide) {
+            // Answered while the host is busy, like a Telegram button; it never yields or transfers anything.
+            if (typeof request.id !== 'string' || typeof request.option !== 'string' || !ANSWER_WORD.test(request.id) || !ANSWER_WORD.test(request.option)) { socket.end('{"error":"Give a decision id and an option."}\n'); return; }
+            if (this.transferring) { socket.end(JSON.stringify({ error: `${this.host.label} is handing Telegram to another Jarvis session. Try again once it has moved.` }) + '\n'); return; }
+            socket.setTimeout(DECIDE_MS, () => socket.destroy());
+            try { socket.end(JSON.stringify({ decided: await this.host.decide(request.id, request.option) }) + '\n'); }
+            catch (error) { socket.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }) + '\n'); }
             return;
           }
           if (request.auth !== auth || request.action !== 'handoff') { socket.end('{"error":"Access denied"}\n'); return; }

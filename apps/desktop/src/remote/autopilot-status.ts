@@ -2,17 +2,19 @@ import type { AutopilotSnapshot, AutopilotView } from '../../../vscode/src/proto
 import type { AutopilotState, ItemState } from './autopilot-policy.js';
 
 /**
- * Read-only Autopilot status for surfaces outside the owning host, such as the Jarvis ACP bridge in Yonder. The host that
- * holds Telegram (and so runs the Autopilots) builds it from the same snapshot its Autopilot pane renders and answers it
- * on its existing local owner socket; nothing here changes an Autopilot. The format is versioned so a bridge and a host
- * from different builds report a mismatch instead of misreading each other.
+ * Autopilot status for surfaces outside the owning host, such as the Jarvis ACP bridge in Yonder. The host that holds
+ * Telegram (and so runs the Autopilots) builds it from the same snapshot its Autopilot pane renders and answers it on its
+ * existing local owner socket; reading it changes nothing. The format is versioned so a bridge and a host from different
+ * builds report a mismatch instead of misreading each other. Answering a decision is a separate request on the same socket
+ * (`answerAutopilotDecision()` in `apps/vscode/src/connections/local-owner.ts`) that the host takes through its own decide path.
  */
 export const AUTOPILOT_STATUS_VERSION = 1;
 const MAX_TEXT = 600; const MAX_DECISIONS = 10; const MAX_CURRENT = 3;
 const CURRENT: ItemState[] = ['active', 'review', 'finishing', 'waiting'];
 const LIVE: AutopilotState[] = ['running', 'paused'];
 
-export interface AutopilotStatusDecision { id: string; kind: string; text: string; options: string[]; createdAt: number; mission?: string; stop?: boolean }
+/** options: the labels Telegram shows on its buttons; answers: the option to type for each, in the same order (hosts from before answering omit it). */
+export interface AutopilotStatusDecision { id: string; kind: string; text: string; options: string[]; answers?: string[]; createdAt: number; mission?: string; stop?: boolean }
 export interface AutopilotStatusItem {
   text: string; kind: 'task' | 'gate'; state: ItemState;
   mission?: { name: string; state: string; step?: string; stepsDone: number; steps: number; waiting?: string };
@@ -28,6 +30,8 @@ export interface AutopilotStatusEntry {
 export interface AutopilotStatus { version: number; host: string; at: number; autopilots: AutopilotStatusEntry[] }
 /** What a reader found: no host holds Telegram on this machine, a status, or a problem to report instead of crashing. */
 export type AutopilotStatusReading = { kind: 'none'; last?: string } | { kind: 'status'; status: AutopilotStatus } | { kind: 'problem'; text: string };
+/** What an answer from the bridge came to: the host's outcome, no host, or a problem (a refused answer included). */
+export type AutopilotAnswerReading = { kind: 'answered'; host: string; text: string } | { kind: 'none'; last?: string } | { kind: 'problem'; text: string };
 
 const cut = (text: string, max = MAX_TEXT) => text.length <= max ? text : `${text.slice(0, max - 1)}…`;
 const line = (text: string) => text.replace(/\s+/g, ' ').trim();
@@ -44,7 +48,7 @@ function entry(view: AutopilotView): AutopilotStatusEntry {
     ...(view.hold ? { hold: cut(view.hold, 300) } : {}), ...(view.verdict ? { verdict: view.verdict } : {}), ...(view.branch ? { branch: view.branch } : {}), ...(view.workdir ? { workdir: view.workdir } : {}),
     progress: view.progress, current,
     decisions: view.decisions.slice(0, MAX_DECISIONS).map(decision => ({ id: decision.id, kind: decision.kind, text: cut(decision.text), options: decision.options.map(option => option.label),
-      createdAt: decision.createdAt, ...(decision.mission ? { mission: decision.mission } : {}), ...(decision.stop ? { stop: true } : {}) })),
+      answers: decision.options.map(option => option.value), createdAt: decision.createdAt, ...(decision.mission ? { mission: decision.mission } : {}), ...(decision.stop ? { stop: true } : {}) })),
     ...(view.startedAt ? { startedAt: view.startedAt } : {}), ...(view.quotaUntil ? { quotaUntil: view.quotaUntil } : {}) };
 }
 
@@ -77,6 +81,7 @@ export function parseAutopilotStatus(raw: unknown): AutopilotStatusReading {
       }),
       decisions: (Array.isArray(item.decisions) ? item.decisions : []).filter(isObject).filter(each => typeof each.id === 'string' && typeof each.text === 'string').map(each => ({
         id: text(each.id), kind: text(each.kind), text: text(each.text), options: (Array.isArray(each.options) ? each.options : []).filter((option): option is string => typeof option === 'string'),
+        ...(Array.isArray(each.answers) && each.answers.every(answer => typeof answer === 'string') ? { answers: each.answers as string[] } : {}),
         createdAt: count(each.createdAt), ...(typeof each.mission === 'string' ? { mission: each.mission } : {}), ...(each.stop === true ? { stop: true } : {}) })),
       ...(typeof item.startedAt === 'number' ? { startedAt: item.startedAt } : {}), ...(typeof item.quotaUntil === 'number' ? { quotaUntil: item.quotaUntil } : {}) };
   });
@@ -99,7 +104,10 @@ function itemText(item: AutopilotStatusItem): string {
     ...(mission ? [`mission ${mission.name} ${mission.state}${mission.steps ? `, ${mission.stepsDone} of ${mission.steps} steps done` : ''}${mission.step ? `, next: ${line(mission.step)}` : ''}`] : [])];
   return `${item.kind === 'gate' ? 'Gate: ' : ''}${line(item.text)} (${detail.join('; ')})`;
 }
-const ANSWER = 'Answer in Telegram (/decisions, or /decide <id> <option>) or in the Autopilot pane. This view is read-only.';
+const NO_HOST = (last?: string) => `No Jarvis host on this machine holds the Telegram connection${last ? ` (the last one, ${last}, is not running)` : ''}`;
+const ANSWER = 'Answer here with /autopilot decide <id> <option>, in Telegram (/decisions, or /decide <id> <option>) or in the Autopilot pane.';
+/** What to type for one decision, when the host says which option each button stands for. */
+const answerText = (decision: AutopilotStatusDecision) => decision.answers?.length ? ` Answer: /autopilot decide ${decision.id} ${decision.answers.join('|')}.` : '';
 
 /**
  * The bridge's `/autopilot` reply: running and paused Autopilots with their current item and waiting decisions, or one
@@ -107,7 +115,7 @@ const ANSWER = 'Answer in Telegram (/decisions, or /decide <id> <option>) or in 
  */
 export function describeAutopilots(reading: AutopilotStatusReading, name: string | undefined, now: number): string {
   if (reading.kind === 'problem') return `Could not read Autopilot status. ${reading.text}`;
-  if (reading.kind === 'none') return `No Jarvis host on this machine holds the Telegram connection${reading.last ? ` (the last one, ${reading.last}, is not running)` : ''}, so no Autopilot is running here. Autopilots run in the Jarvis desktop app, VS Code or the executor while it is connected to Telegram.`;
+  if (reading.kind === 'none') return `${NO_HOST(reading.last)}, so no Autopilot is running here. Autopilots run in the Jarvis desktop app, VS Code or the executor while it is connected to Telegram.`;
   const { status } = reading; const where = `${status.host}, live from the host that holds Telegram`;
   if (name) {
     const autopilot = status.autopilots.find(item => item.name === name);
@@ -118,7 +126,7 @@ export function describeAutopilots(reading: AutopilotStatusReading, name: string
       ...(autopilot.quotaUntil && autopilot.quotaUntil > now ? [`Waiting for provider quota until ${new Date(autopilot.quotaUntil).toISOString()}.`] : []),
       ...(autopilot.current.length ? autopilot.current.map(item => `Now: ${itemText(item)}.`) : ['Now: nothing in progress.']),
       ...(autopilot.decisions.length ? [`Waiting for you (${autopilot.decisions.length}):`, ...autopilot.decisions.map((decision, index) =>
-        `${index + 1}. ${decision.mission ? `Mission ${decision.mission}` : KIND[decision.kind] ?? decision.kind}${decision.stop ? ' (holds the whole Autopilot)' : ''}: ${line(decision.text)} Options: ${decision.options.join(' | ') || 'none'}. Asked ${ago(decision.createdAt, now)}; id ${decision.id}.`), ANSWER]
+        `${index + 1}. ${decision.mission ? `Mission ${decision.mission}` : KIND[decision.kind] ?? decision.kind}${decision.stop ? ' (holds the whole Autopilot)' : ''}: ${line(decision.text)} Options: ${decision.options.join(' | ') || 'none'}. Asked ${ago(decision.createdAt, now)}; id ${decision.id}.${answerText(decision)}`), ANSWER]
         : ['Nothing is waiting for you.'])].join('\n');
   }
   const live = status.autopilots.filter(item => LIVE.includes(item.state));
@@ -129,4 +137,11 @@ export function describeAutopilots(reading: AutopilotStatusReading, name: string
   return [live.length ? `Autopilots in ${where}:` : `No Autopilot is running or paused in ${status.host}.`, ...lines,
     ...(others.length ? [`Not running: ${others.map(item => `${item.name} (${item.state})`).join(', ')}.`] : []),
     `/autopilot <name> shows one Autopilot with its waiting decisions.${waiting ? ` ${ANSWER}` : ''}`].join('\n');
+}
+
+/** The bridge's `/autopilot decide <id> <option>` reply. */
+export function describeAnswer(reading: AutopilotAnswerReading, id: string, option: string): string {
+  if (reading.kind === 'answered') return `Answered ${id} with ${option} in ${reading.host}: ${reading.text}`;
+  if (reading.kind === 'none') return `${NO_HOST(reading.last)}, so there is no Autopilot decision to answer here.`;
+  return `Not answered. ${reading.text}`;
 }
