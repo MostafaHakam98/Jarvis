@@ -448,6 +448,28 @@ test('the session workdir: a mission runs in the branch worktree it names, and a
   assert.match(f.control.missions.find('away').decision?.text ?? '', /The worktree is not part of the approved repository/);
 });
 
+test('a background turn\'s usage and time join the outcome ledger of the Autopilot item whose mission ran it', async context => {
+  const f = await fixture({}, { openRepository: () => {}, routineSession: () => ({
+    workspace: { chats: () => [], create: () => undefined, send: async () => {}, handle: async () => {} },
+    observe: () => ({ dispose() {} }), dispose() {}, run: async () => 'No plan this time.', usage: () => ({ inputTokens: 300, outputTokens: 40, windows: [{ label: '5h', usedPercent: 10 }] }),
+  }) });
+  context.after(() => f.control.stop());
+  f.state.data.global.remotePairing = { userId: '42', chatId: '42', pairedAt: 0 };
+  f.stored.set(TELEGRAM_TOKEN_KEY, 'saved-token');
+  f.control.attach(undefined, f.userData); await f.control.allowCurrentFolder();
+  const repository = f.control.repositories.list()[0]!;
+  await f.settings.update('remoteEnabled', true); await f.control.refresh(); await tick(); await tick();
+  const autopilot = await f.control.autopilots.define({ name: 'forms', repository: repository.name, endpoint: 'Forms work locally', acceptance: [],
+    roadmap: '- [ ] Forms', playbook: '', agent: 'claude', fallbacks: [], mode: 'ask', rules: presetRules('balanced'),
+    answerWithinHours: 0, whileWaiting: 'hold', digestHours: 0, destinations: ['telegram'], commit: false, limits: { ...DEFAULT_LIMITS } }, repository.path);
+  const mission = await f.control.missions.create({ name: 'forms-1', repository: repository.name, repositoryPath: repository.path, objective: 'Build the forms.', agent: 'claude', mode: 'ask' });
+  autopilot.items[0]!.mission = mission.id;
+  await f.control.missions.tick();
+  const plan = f.control.autopilots.find('forms').items[0]!.ledger?.steps.plan;
+  assert.equal(plan?.turns, 1); assert.equal(plan?.inputTokens, 300); assert.equal(plan?.outputTokens, 40); assert.deepEqual(plan?.agents, ['claude']);
+  assert.ok(plan!.ms >= 0);
+});
+
 /**
  * A real repository whose main checkout is dirty and on another branch than the Autopilot's: one commit (with a .gitignore),
  * the main checkout on feature/main, and an uncommitted change to README.md. The remote runs and is paired, so the owner

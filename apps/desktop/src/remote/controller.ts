@@ -18,7 +18,7 @@ import { chunks, RemoteBridge, type AuditEvent, type Pairing, type RemoteStore, 
 import { RemoteRepositories } from './repositories.js';
 import { parseWorktrees, samePath, within } from './worktrees.js';
 import { duration, interval, Routines, type CatchUp, type Notify, type Routine, type RoutineMode, type SessionTask } from './routines.js';
-import { Missions, OPTION_LABEL, type DecisionOption, type Mission } from './missions.js';
+import { isLimit, Missions, OPTION_LABEL, type DecisionOption, type Mission } from './missions.js';
 import { DeliveryError, Outbox, type Owner } from './outbox.js';
 import { sendMail, SmtpError, smtpConfig, SMTP_FROM_ENV, SMTP_URL_ENV, type SmtpConfig } from './email.js';
 import { clipText, deliveryDecision, destinationLabel, EmailAddresses, JobSettings, missionDecision, missionItem, missionLine, parseDestinations, routineDetail, routineItem, routineLine, runLine } from './jobs.js';
@@ -171,11 +171,11 @@ export class RemoteControl {
       },
       provider: mission => this.autopilots?.provider(mission), limited: (mission, resetsAt) => this.autopilots?.limited(mission, resetsAt),
       run: (spec, signal) => this.runSession({ id: `mission-${spec.session}`, name: spec.name, agent: spec.agent, mode: spec.mode, prompt: spec.prompt, ...(spec.allow ? { allow: spec.allow } : {}) },
-        { repository: spec.repository, repositoryPath: spec.repositoryPath, ...(spec.workdir ? { workdir: spec.workdir } : {}), label: `Mission ${spec.name}` }, signal) });
+        { repository: spec.repository, repositoryPath: spec.repositoryPath, ...(spec.workdir ? { workdir: spec.workdir } : {}), label: `Mission ${spec.name}`, turn: spec.id }, signal) });
     this.autopilots = new Autopilots({ state: options.state, pairing: () => this.bridge.pairing, available: working, outbox: this.outbox, missions: this.missions,
       resolve: name => this.repositories.resolve(name), autoAllowed: () => this.autoAllowed, blocked: () => this.routines.busy, changed: () => this.jobsChanged(),
       run: (spec, signal) => this.runSession({ id: `autopilot-${spec.session}`, name: spec.name, agent: spec.agent, mode: spec.mode, prompt: spec.prompt },
-        { repository: spec.repository, repositoryPath: spec.repositoryPath, ...(spec.workdir ? { workdir: spec.workdir } : {}), label: `Autopilot ${spec.name}` }, signal),
+        { repository: spec.repository, repositoryPath: spec.repositoryPath, ...(spec.workdir ? { workdir: spec.workdir } : {}), label: `Autopilot ${spec.name}`, turn: spec.id }, signal),
       ask: async (autopilot, decision) => { await this.askAutopilot(autopilot, decision); this.announced.add(decision.id); },
       extraChecks: autopilot => this.autopilotChecks(autopilot),
       escalate: async mission => { const id = mission.decision?.id; await this.announce(mission); if (id) this.announced.add(id); } });
@@ -539,8 +539,9 @@ export class RemoteControl {
   /**
    * workdir: where a mission or Autopilot turn works when it is not the approved root (the worktree holding the
    * Autopilot's branch). The approval check stays on repositoryPath; the workdir must be one of its Git worktrees.
+   * turn: the mission or Autopilot spec id, so the turn's usage and time join the outcome ledger of the item it belongs to.
    */
-  private async runSession(task: SessionTask, scope: { repository: string; repositoryPath: string; workdir?: string; owner?: Owner; label: string }, signal: AbortSignal): Promise<string> {
+  private async runSession(task: SessionTask, scope: { repository: string; repositoryPath: string; workdir?: string; owner?: Owner; label: string; turn?: string }, signal: AbortSignal): Promise<string> {
     signal.throwIfAborted();
     const repo = this.repositories.resolve(scope.repository);
     if (repo.path !== scope.repositoryPath) throw new Error('The repository approval changed. Recreate the job for the approved folder.');
@@ -566,11 +567,13 @@ export class RemoteControl {
     // The refusal list treats paths outside this folder as outside the repository.
     bridge.attach(session.workspace, folder); this.routineBridges.add(bridge);
     const watcher = session.observe(event => { this.away.observe(event, { id: task.id, name: task.name, agent: task.agent, ...(scope.owner ? { owner: scope.owner } : {}) }); void bridge.turn(event); });
-    let ok = false;
+    let ok = false; let failure: unknown; const started = Date.now();
     try { const reply = await session.run(signal); ok = true; return reply; }
+    catch (error) { failure = error; throw error; }
     finally {
-      // Every background turn tells the quota governor what the provider reported about its plan windows.
-      try { this.autopilots.usage(task.agent, session.usage?.(), ok); } catch { /* usage is advisory */ }
+      // Every background turn tells the quota governor what the provider reported about its plan windows, and the
+      // outcome ledger what it cost.
+      try { this.autopilots.usage(task.agent, session.usage?.(), ok, scope.turn ? { id: scope.turn, ms: Date.now() - started, limited: !ok && isLimit(failure) } : undefined); } catch { /* usage is advisory */ }
       this.away.endRoutine(task.id); watcher.dispose(); await bridge.flush(); bridge.attach(undefined, undefined); this.routineBridges.delete(bridge); if (this.inputBridge === bridge) this.inputBridge = undefined; session.dispose();
     }
   }
