@@ -1,4 +1,5 @@
 import { RemoteControl, TELEGRAM_TOKEN_KEY, TELEGRAM_TOKEN_ENV, type RemoteControlOptions } from '../../../desktop/src/remote/controller.js';
+import { autopilotStatus } from '../../../desktop/src/remote/autopilot-status.js';
 import { LocalConnectionOwner, type ConnectionTransfer } from './local-owner.js';
 
 /** Shared connection entry point for desktop and VS Code. Future providers implement the same session actions. */
@@ -14,7 +15,8 @@ export class TelegramConnection implements SessionConnection {
   private connecting = false;
   constructor(private readonly options: RemoteControlOptions, host: { label: string; busy(): boolean; directory?: string }) {
     this.owner = new LocalConnectionOwner({ label: host.label, busy: () => host.busy() || this.control.routines.busy || this.control.missions.busy || this.control.autopilots.busy || this.control.bridge.busy,
-      snapshot: async () => this.snapshot(), yield: async () => { await this.disconnect(); } }, host.directory);
+      snapshot: async () => this.snapshot(), yield: async () => { await this.disconnect(); },
+      status: () => autopilotStatus(this.control.autopilotSnapshot(), host.label, Date.now()) }, host.directory);
     this.control = new RemoteControl({ ...options, ownership: {
       acquire: async token => {
         if (!await this.owner.acquire()) return false;

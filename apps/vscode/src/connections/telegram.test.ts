@@ -4,13 +4,14 @@ import { mkdtemp, readFile, stat, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { TelegramConnection } from './telegram.js';
-import { LocalConnectionOwner } from './local-owner.js';
+import { LocalConnectionOwner, readAutopilotStatus } from './local-owner.js';
 import { JsonFile } from '../../../desktop/src/store.js';
 import type { DesktopState } from '../../../desktop/src/platform.js';
 import { DesktopSettings } from '../../../desktop/src/settings.js';
 import { TELEGRAM_TOKEN_KEY } from '../../../desktop/src/remote/controller.js';
 import { TELEGRAM_CAPABILITIES } from '../../../desktop/src/remote/telegram.js';
 import type { Inbound } from '../../../desktop/src/remote/types.js';
+import { presetRules } from '../../../desktop/src/remote/autopilot-policy.js';
 
 async function host(directory: string, name: string, token?: string) {
   const root = await mkdtemp(join(tmpdir(), 'j-host-'));
@@ -115,4 +116,47 @@ test('simultaneous startup claims exactly one owner and a losing host cannot rem
   losing.release();
   const owner = JSON.parse(await readFile(join(directory, 'owner', 'owner.json'), 'utf8'));
   assert.equal(owner.label, results[0] ? 'A' : 'B');
+});
+
+test('the host that holds Telegram answers read-only Autopilot status on its owner socket', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'j-status-'));
+  assert.deepEqual(await readAutopilotStatus(directory), { kind: 'none' }, 'a machine where no host has run');
+  const desktop = await host(directory, 'Jarvis desktop', '123:secret');
+  t.after(async () => { desktop.connection.dispose(); await desktop.connection.owner.disposed(); });
+  desktop.state.data.global.remotePairing = { userId: '9', chatId: '9', pairedAt: 1 };
+  desktop.state.data.global.autopilots = [{ id: 'a1', name: 'j7', repository: 'jarvis', repositoryPath: '/fixture', endpoint: 'Ship J7', acceptance: [], playbook: '', agent: 'claude', fallbacks: [], mode: 'auto',
+    rules: presetRules('balanced'), answerWithinHours: 4, whileWaiting: 'continue', digestHours: 6, destinations: ['telegram'], commit: false, limits: { itemMinutes: 90, hours: 72, retries: 2, endpointRounds: 2, reserve: 10 },
+    owner: { userId: '9', chatId: '9' }, state: 'running', seq: 1, endpointRounds: 0, usedMs: 0, createdAt: 1, updatedAt: 1, changes: 0, log: [], escalated: [],
+    items: [{ id: 'i1', text: 'Show status', kind: 'task', state: 'waiting', source: 'roadmap', passes: 0, retries: 0, extended: 0 }],
+    decisions: [{ id: 'd1', kind: 'gate', text: 'Merge on GitHub', options: ['done', 'skip'], createdAt: 1, stop: false }] }];
+  await desktop.connection.connect('one');
+  // The pane snapshot behind the status may fill in empty default lists in memory; Autopilot and mission records stay as they were.
+  const records = () => JSON.stringify([desktop.state.data.global.autopilots, desktop.state.data.global.missions, desktop.state.data.global.remotePairing]);
+  const before = records();
+  desktop.setBusy(true);
+  const reading = await readAutopilotStatus(directory);
+  assert.equal(reading.kind, 'status', JSON.stringify(reading));
+  if (reading.kind !== 'status') return;
+  assert.equal(reading.status.host, 'Jarvis desktop');
+  assert.deepEqual(reading.status.autopilots.map(item => [item.name, item.state, item.decisions.map(decision => decision.options.join('|'))]), [['j7', 'running', ['Done, continue|Skip it']]]);
+  assert.equal(desktop.starts[0]!.signal.aborted, false, 'a status request never hands over Telegram, even while the host is busy');
+  assert.equal(desktop.connection.owner.owned, true);
+  assert.equal(records(), before, 'a status request changes no Autopilot state');
+
+  desktop.connection.dispose(); await desktop.connection.owner.disposed();
+  assert.deepEqual(await readAutopilotStatus(directory), { kind: 'none' }, 'a host that let go of Telegram removes its owner file');
+});
+
+test('Autopilot status reports a crashed owner and an older host instead of failing', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'j-status-'));
+  await mkdir(join(directory, 'owner')); await writeFile(join(directory, 'owner', 'owner.json'), JSON.stringify({ pid: 2147483647, auth: 'stale', label: 'Dead process' }));
+  assert.deepEqual(await readAutopilotStatus(directory), { kind: 'none', last: 'Dead process' });
+  // A host from before the status action offers handoffs only.
+  const older = new LocalConnectionOwner({ label: 'Older host', busy: () => false, snapshot: async () => ({ token: 'fixture' }), yield: async () => { throw new Error('must not yield'); } }, directory);
+  t.after(() => older.disposed());
+  assert.equal(await older.acquire(), true);
+  const reading = await readAutopilotStatus(directory);
+  assert.equal(reading.kind, 'problem');
+  assert.match(reading.kind === 'problem' ? reading.text : '', /Older host does not offer Autopilot status\. It may be an older Jarvis build/);
+  assert.equal(older.owned, true);
 });

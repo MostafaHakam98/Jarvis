@@ -4,26 +4,63 @@ import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { createHash, randomBytes } from 'node:crypto';
 import type { Pairing } from '../../../desktop/src/remote/bridge.js';
+import { parseAutopilotStatus, type AutopilotStatusReading } from '../../../desktop/src/remote/autopilot-status.js';
 
 export interface ConnectionTransfer { token: string; pairing?: Pairing; offset?: number; bot?: string }
 type Owner = { pid: number; auth: string; label: string };
+export const DEFAULT_OWNER_DIRECTORY = join(homedir(), '.jarvis', 'connections', 'telegram');
+const MAX_STATUS = 512 * 1024;
+const lockOf = (directory: string) => join(directory, 'owner');
+function endpointOf(directory: string) {
+  const name = `jarvis-${createHash('sha256').update(directory).digest('hex').slice(0, 24)}`;
+  // Linux filesystem sockets have a 107-byte path limit. VS Code profiles can exceed it.
+  // An abstract socket has a fixed short name; the private owner file supplies its authentication secret.
+  return process.platform === 'win32' ? `\\\\.\\pipe\\${name}` : process.platform === 'linux' ? `\0${name}` : join(lockOf(directory), 'bridge.sock');
+}
+function ownerOf(directory: string): Owner | undefined {
+  try { const value = JSON.parse(readFileSync(join(lockOf(directory), 'owner.json'), 'utf8')); return Number.isInteger(value.pid) && value.pid > 0 && typeof value.auth === 'string' && typeof value.label === 'string' ? value : undefined; } catch { return undefined; }
+}
+/**
+ * Asks the host that holds Telegram for its read-only Autopilot status over the owner socket. Never hands over or takes
+ * ownership. No owner file or no listener means no host holds Telegram on this machine, so no Autopilot runs here.
+ */
+export function readAutopilotStatus(directory = DEFAULT_OWNER_DIRECTORY, timeoutMs = 5000): Promise<AutopilotStatusReading> {
+  const owner = ownerOf(directory);
+  if (!owner) return Promise.resolve({ kind: 'none' });
+  return new Promise(resolve => {
+    const socket = createConnection(endpointOf(directory));
+    let input = ''; let settled = false;
+    const finish = (reading: AutopilotStatusReading) => { if (settled) return; settled = true; socket.destroy(); resolve(reading); };
+    socket.setTimeout(timeoutMs, () => finish({ kind: 'problem', text: `${owner.label} did not answer. Try again.` }));
+    socket.on('connect', () => socket.write(JSON.stringify({ auth: owner.auth, action: 'status' }) + '\n'));
+    socket.on('error', error => finish(['ENOENT', 'ECONNREFUSED'].includes((error as NodeJS.ErrnoException).code ?? '') ? { kind: 'none', last: owner.label } : { kind: 'problem', text: `Could not reach ${owner.label}: ${error.message}` }));
+    socket.on('data', chunk => {
+      input += chunk.toString();
+      if (input.length > MAX_STATUS) { finish({ kind: 'problem', text: `${owner.label} sent more status than this bridge reads.` }); return; }
+      if (!input.includes('\n')) return;
+      let result: { error?: unknown; status?: unknown };
+      try { result = JSON.parse(input.split('\n')[0]!); } catch { finish({ kind: 'problem', text: `${owner.label} sent a status this bridge cannot read.` }); return; }
+      // Hosts from before the status action deny every action other than a handoff.
+      if (result.error === 'Access denied') finish({ kind: 'problem', text: `${owner.label} does not offer Autopilot status. It may be an older Jarvis build: update it and reload.` });
+      else if (typeof result.error === 'string') finish({ kind: 'problem', text: `${owner.label}: ${result.error}` });
+      else finish(parseAutopilotStatus(result.status));
+    });
+    socket.on('end', () => finish({ kind: 'problem', text: `${owner.label} closed the connection before answering.` }));
+  });
+}
 /** Local-only single owner and explicit handoff. Credentials travel through an authenticated OS socket, never a state file. */
 export class LocalConnectionOwner {
   private server: Server | undefined;
   private closing: Promise<void> = Promise.resolve();
   private transferring = false;
   readonly directory: string;
-  constructor(private readonly host: { label: string; busy(): boolean; snapshot(): Promise<ConnectionTransfer>; yield(): Promise<void> },
-    directory = join(homedir(), '.jarvis', 'connections', 'telegram')) { this.directory = directory; }
-  private get lock() { return join(this.directory, 'owner'); }
-  private get endpoint() {
-    const name = `jarvis-${createHash('sha256').update(this.directory).digest('hex').slice(0, 24)}`;
-    // Linux filesystem sockets have a 107-byte path limit. VS Code profiles can exceed it.
-    // An abstract socket has a fixed short name; the private owner file supplies its authentication secret.
-    return process.platform === 'win32' ? `\\\\.\\pipe\\${name}` : process.platform === 'linux' ? `\0${name}` : join(this.lock, 'bridge.sock');
-  }
+  /** status: read-only Autopilot status for the ACP bridge; it must not change any state. */
+  constructor(private readonly host: { label: string; busy(): boolean; snapshot(): Promise<ConnectionTransfer>; yield(): Promise<void>; status?(): unknown },
+    directory = DEFAULT_OWNER_DIRECTORY) { this.directory = directory; }
+  private get lock() { return lockOf(this.directory); }
+  private get endpoint() { return endpointOf(this.directory); }
   get owned() { return !!this.server; }
-  private owner(): Owner | undefined { try { const value = JSON.parse(readFileSync(join(this.lock, 'owner.json'), 'utf8')); return Number.isInteger(value.pid) && value.pid > 0 && typeof value.auth === 'string' && typeof value.label === 'string' ? value : undefined; } catch { return undefined; } }
+  private owner(): Owner | undefined { return ownerOf(this.directory); }
   async acquire(): Promise<boolean> {
     await this.closing;
     if (this.server) return true;
@@ -44,6 +81,11 @@ export class LocalConnectionOwner {
         void (async () => {
           let request: { auth?: string; action?: string; fingerprint?: string };
           try { request = JSON.parse(input.split('\n')[0]!); } catch { socket.end('{"error":"Invalid request"}\n'); return; }
+          if (request.auth === auth && request.action === 'status' && this.host.status) {
+            // Read-only and independent of busy work and handoffs: it never yields or transfers anything.
+            try { socket.end(JSON.stringify({ status: this.host.status() }) + '\n'); } catch { socket.end('{"error":"Could not read the Autopilot status."}\n'); }
+            return;
+          }
           if (request.auth !== auth || request.action !== 'handoff') { socket.end('{"error":"Access denied"}\n'); return; }
           if (this.transferring || this.host.busy()) { socket.end(JSON.stringify({ error: `${this.host.label} has active or queued work. Finish or stop it before moving Telegram.` }) + '\n'); return; }
           this.transferring = true;
