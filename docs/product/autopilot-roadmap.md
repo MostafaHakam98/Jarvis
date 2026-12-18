@@ -127,7 +127,8 @@ Nothing in this section is work: Autopilot reads only the milestone section you 
 
 ## J7: Answer Autopilot from the phone through Yonder Dispatch
 
-- [ ] Gate: Publish and merge the Yonder ACP bridge branch FT-jarvis-yonder-acp-HA into devel (until `git fetch -q github devel && git merge-base --is-ancestor 5e88bb7 FETCH_HEAD`)
+- [x] Gate: Publish and merge the Yonder ACP bridge branch FT-jarvis-yonder-acp-HA into devel (until `git fetch -q github devel && git merge-base --is-ancestor 5e88bb7 FETCH_HEAD`)
+  Met: `5e88bb7` is an ancestor of `devel` and `github/devel` (checked 17 December 2026). Integration decision: Jarvis and Yonder stay separate codebases and processes connected over ACP (plus a small set of Jarvis extension methods); Yonder is the runtime and session fabric, Jarvis the orchestration layer. See the [comparison verdict](jarvis-yonder-comparison.md#verdict-integrate-through-the-acp-boundary-without-merging-codebases).
 - [ ] Show running Autopilots and their waiting decisions in the Jarvis ACP bridge as read-only status
   The bridge guide states that Autopilot stays in the Jarvis hosts. Plan how the bridge reaches the host that owns the Autopilots (reuse existing ownership and local IPC where possible; no new network listener), and start read-only.
 - [ ] Answer an Autopilot decision or gate from Dispatch with the same ownership and staleness checks as Telegram buttons

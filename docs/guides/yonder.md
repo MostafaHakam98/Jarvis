@@ -32,7 +32,7 @@ The existing laptop setup uses `~/.local/lib/jarvis-acp`, `~/.config/yonder/sett
 ## Thread controls and boundaries
 
 - `/jarvis` shows this thread's provider, mode, enhancement setting and native conversation ID.
-- `/agent claude`, `/agent codex` or `/agent antigravity` switches provider. The new provider starts a new conversation; earlier messages are not transferred.
+- `/agent claude`, `/agent codex` or `/agent antigravity` switches provider. The new provider starts a new conversation and receives a handoff brief with your next request: the previous provider's saved history (or this process's recent turns when that history cannot be read), within the same budget the Jarvis chat uses. The brief is saved with the thread and is sent again until a turn completes. Switching again before the new provider has answered keeps the existing brief.
 - `/enhance on` and `/enhance off` control enhancement. The default enhancer is Claude; `--enhance-with same` uses the selected provider. Enhancement failures fall back to the original request. Antigravity does not provide tool-free enhancement; choose Claude or Codex as the enhancer, or turn enhancement off.
 - Ask first, Auto and Plan are offered. Full access and persistent Always allow approvals are excluded. Provider support for Plan still applies.
 - State and provider conversation IDs are stored in `~/.local/share/jarvis-acp/sessions.json`. Provider-native history supplies replay; this is separate from Jarvis desktop history.

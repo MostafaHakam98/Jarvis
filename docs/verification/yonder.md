@@ -71,3 +71,37 @@ These checks used marker prompts only: no tools, approvals or file edits. Accoun
 HTTPS and HTTP pairing are verified from the laptop. Actual phone-browser pairing, microphone/voice and phone-to-laptop network-policy acceptance remain unverified. Renew the certificate before expiry and restart the hub when idle, following the [Yonder HTTPS guide](../guides/yonder.md#enable-https-for-phone-dispatch). No SSH machines or shared tailnet policy were changed.
 
 Hosted CI for the Autopilot checkpoint is failing separately, as recorded in the [checkpoint record](autopilot-checkpoint.md). This local bridge verification does not establish passing Linux/Windows GitHub Actions or a new desktop/extension installation.
+
+## Local source build and replacement, 17 December 2026
+
+The isolated source checkout is `/home/mostafahakam/Desktop/Personal/yonder-src/yonder`, remote `https://github.com/aabdlwahab/yonder.git`. A fresh `safe-git fetch origin main` confirmed `HEAD` and `origin/main` both at `5e60370175d8654bf52995036482eb20d6b439eb`; source status was clean. Discovery used the existing repository guide, local memory locations, installed apt metadata and `/etc/apt/sources.list.d/yonder.sources`.
+
+The inherited `script/build-linux-docker local` build finished successfully, with Cargo capped to two jobs via the isolated Cargo configuration. It produced the release editor/CLI, headless machine binary, tarball and `.deb`. The first Docker image attempt failed at apt dependency installation; the subsequent image and application build succeeded. This continuation verified the output and installed the local `.deb`, then restarted the hub only after checking all listed threads idle.
+
+| Check | Observed result in this continuation |
+| --- | --- |
+| `sudo -n dpkg -i .../yonder_1.30.0+20261216203317.g5e60370175_amd64.deb` | Passed; replaced `1.30.0+20261124112721.g28eefd7449` |
+| `dpkg-query -W yonder` and `/usr/bin/yonder --version` | Installed package `1.30.0+20261216203317.g5e60370175`; CLI reports full commit `5e60370175d8654bf52995036482eb20d6b439eb` |
+| Hub restart and executable identity | Active; `/proc/<MainPID>/exe` SHA-256 matches installed editor: `00843fb72cada3964826ec90762472394d146cdd2a7a9c5bc290c3eaaabf807b` |
+| `yonder-editor hub list --hub 100.83.195.54:7766` before and after restart | All 12 session entries preserved, idle |
+| Trusted HTTPS `GET /dispatch` | HTTP 200 at the configured hostname on port 8443 |
+| `yonder-editor hub send --hub 100.83.195.54:7766 dc489714 /jarvis` | Returned `Jarvis 1.1.0: Claude, mode Ask first, enhancement on, no conversation yet.` No provider turn or file tools invoked |
+| Network-disabled container `script/linux-smoke-test` using built archive | Process exited 0 and editor window appeared; screenshots were black, so rendering is unverified |
+| Full Rust tests, provider turns, SSH machines and real phone/push/voice | Not run in this continuation; existing evidence above remains historical |
+
+Package SHA-256: `dc222653aa64c162afadb72063dbb28cbda68d42691e25a27ed91ba0e048aaac`. Local evidence lives under `/home/mostafahakam/Desktop/Personal/yonder-src/logs/`: `build-outer-2.log`, `install.log`, `install-verification.json`, `bridge-status-after.log`, `smoke.log` and `SHA256SUMS`; full compiler output is `~/.cache/yonder-linux/build.log`. A pre-install binary backup is `/home/mostafahakam/Desktop/Personal/yonder-src/installed-backup-20261217/yonder-before.tar.gz`.
+
+No always-on remote runner was provisioned. The hub still runs on this laptop; closing it does not establish continued execution. The [comparison](../product/jarvis-yonder-comparison.md) and [strategy](../product/continuity-server-strategy.md) separate current implementation from those deployment and acceptance steps.
+
+## Handoff brief on `/agent`, 17 and 18 December 2026
+
+The bridge built from the working tree (`acp.cjs` SHA-256 `c69237c894824fe59782fa7a3af488bb6338af63859dc31cefdef032692ac0ad`) was installed into `~/.local/lib/jarvis-acp`. The `yonder-hub` service was restarted after all 12 listed threads were idle; the hub log shows it starting the Jarvis agent after the install. All turns ran in hub session `081b49c4` on machine `loq`:
+
+| Step | Observed |
+| --- | --- |
+| Claude marker turn | Replied `JARVIS_BRIEF_SOURCE_7Q` |
+| `/agent codex` | "Switched to Codex. It starts a new conversation and receives a handoff brief of the messages above with your next request (≈119 tokens)." The thread's saved state held a 473-character brief built from Claude's saved history, and no conversation |
+| `/enhance off`, then a question only the brief answers | 17 December: Codex usage limit; the turn failed and the brief stayed saved. The Codex session file contained the handoff header, the Claude token and the "The user's new message:" separator |
+| Same question, 18 December | Codex replied `JARVIS_BRIEF_SOURCE_7Q`; the saved brief was cleared after the turn completed |
+
+The brief was sent with both the failed and the successful turn, as designed: it is kept until a turn completes. Enhancement was turned off for the question so the enhancer, which does not see the brief, could not rewrite it. No hub errors were logged.

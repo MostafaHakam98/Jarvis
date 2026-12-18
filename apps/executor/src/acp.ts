@@ -5,6 +5,7 @@ import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import { ActionFailure } from '@jarvis/audio/errors';
 import { AGENT_IDS, AGENT_NAMES, currentAgentState, UsageLimitReached, clip, type Agent, type AgentEvent, type AgentId, type Answer, type Ask, type HistoryMessage, type ImageInput, type Mode } from '../../vscode/src/agents/types.js';
+import { handoffBrief, tokenCount } from '../../vscode/src/handoff-brief.js';
 import { brief, worthRefining, type Refiner } from '../../vscode/src/refine.js';
 import { APP_VERSION } from '../../vscode/src/version.js';
 
@@ -31,7 +32,8 @@ const RECENT = 6;
 const MAX_SAVED = 500;
 const MAX_OUTPUT = 20_000;
 
-export interface SavedSession { id: string; cwd: string; agent: AgentId; mode: Mode; enhance: boolean; conversation?: string; title?: string; updatedAt: number }
+/** `handoff`: the brief a newly selected provider receives with its first turn, kept until that turn succeeds. */
+export interface SavedSession { id: string; cwd: string; agent: AgentId; mode: Mode; enhance: boolean; conversation?: string; handoff?: string; title?: string; updatedAt: number }
 export interface AcpOptions {
   input: Readable; output: Writable;
   /** Provider adapters for one thread. Adapters retain live conversation state and cannot be shared across threads. */
@@ -218,16 +220,37 @@ export class JarvisAcp {
 
   private say(sessionId: string, message: string) { this.update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: message } }); }
 
+  /**
+   * What the previous provider's conversation said, for the next provider's brief: its saved history when it can be
+   * read, otherwise the recent turns this process saw.
+   */
+  private async said(live: Live): Promise<HistoryMessage[]> {
+    const { saved } = live;
+    if (saved.conversation) {
+      try {
+        const history = await this.providersFor(saved).agents[saved.agent].history(saved.cwd, saved.conversation);
+        if (history.length) return history;
+      } catch (error) { this.options.log?.(`Could not read ${AGENT_NAMES[saved.agent]} history for the handoff: ${String(error)}`); }
+    }
+    return live.recent;
+  }
+
   /** Jarvis's own commands. Returns true when the prompt was one of them. */
-  private command(live: Live, prompt: string): boolean {
+  private async command(live: Live, prompt: string): Promise<boolean> {
     const match = /^\/(agent|enhance|jarvis)\b\s*(.*)$/i.exec(prompt.trim());
     if (!match) return false;
     const [, name, rawArgument] = match; const argument = (rawArgument ?? '').trim().toLowerCase(); const saved = live.saved;
     if (name!.toLowerCase() === 'agent') {
       if (!AGENT_IDS.includes(argument as AgentId)) { this.say(saved.id, `Use /agent claude, /agent codex or /agent antigravity. This thread uses ${AGENT_NAMES[saved.agent]}.`); return true; }
       if (argument !== saved.agent) {
+        const from = AGENT_NAMES[saved.agent];
+        const said = await this.said(live);
+        // Switching again before the new provider has answered keeps the earlier brief: that provider saw nothing new.
+        if (said.length) saved.handoff = handoffBrief({ from, said }).text;
         saved.agent = argument as AgentId; delete saved.conversation; live.recent = [];
-        this.say(saved.id, `Switched to ${AGENT_NAMES[saved.agent]}. It starts a new conversation and has not seen the messages above.`);
+        this.say(saved.id, saved.handoff
+          ? `Switched to ${AGENT_NAMES[saved.agent]}. It starts a new conversation and receives a handoff brief of the messages above with your next request (≈${tokenCount(Math.ceil(saved.handoff.length / 4))} tokens).`
+          : `Switched to ${AGENT_NAMES[saved.agent]}. It starts a new conversation; there were no earlier messages to hand over.`);
       } else this.say(saved.id, `This thread already uses ${AGENT_NAMES[saved.agent]}.`);
     } else if (name!.toLowerCase() === 'enhance') {
       if (argument !== 'on' && argument !== 'off') { this.say(saved.id, `Use /enhance on or /enhance off. Enhancement is ${saved.enhance ? 'on' : 'off'}.`); return true; }
@@ -249,8 +272,11 @@ export class JarvisAcp {
     if (!input.text && !input.images.length) throw new RpcError(-32602, 'The prompt is empty.');
     live.messageId = randomUUID();
     this.state(saved.id, 'running');
-    if (this.command(live, input.text)) { this.state(saved.id, 'idle'); return { stopReason: 'end_turn' }; }
+    // Held while /agent reads the previous provider's history, so a second prompt cannot start meanwhile.
     const abort = new AbortController(); live.running = abort;
+    let handled: boolean;
+    try { handled = await this.command(live, input.text); } catch (error) { live.running = undefined; this.state(saved.id, 'idle'); throw error; }
+    if (handled) { live.running = undefined; this.state(saved.id, 'idle'); return { stopReason: 'end_turn' }; }
     const streamed = new Set<string>(); const tools = new Set<string>(); const replies: string[] = [];
     try {
       const { agents, refiner } = this.providersFor(saved);
@@ -262,11 +288,16 @@ export class JarvisAcp {
         saved.title = clip(input.text.split('\n')[0] ?? 'Jarvis thread', 80);
         if (this.reportState) this.update(saved.id, { sessionUpdate: 'session_info_update', title: saved.title });
       }
-      await agent.run({ text: request, mode: saved.mode, cwd: saved.cwd, ...(input.images.length ? { images: input.images } : {}), ...(saved.conversation ? { conversationId: saved.conversation } : {}) }, {
+      const handoff = saved.handoff;
+      const sent = handoff ? `${handoff}\n\n---\nThe user's new message:\n\n${request}` : request;
+      await agent.run({ text: sent, mode: saved.mode, cwd: saved.cwd, ...(input.images.length ? { images: input.images } : {}), ...(saved.conversation ? { conversationId: saved.conversation } : {}) }, {
         emit: event => { if (!abort.signal.aborted) this.forward(live, event, streamed, tools, replies); },
         ask: (ask, signal) => this.ask(saved.id, ask, signal),
       }, abort.signal);
-      return { stopReason: abort.signal.aborted ? 'cancelled' : 'end_turn' };
+      if (abort.signal.aborted) return { stopReason: 'cancelled' };
+      // Starting a provider session is not delivery: the brief is kept until a turn completes.
+      if (handoff && saved.handoff === handoff) delete saved.handoff;
+      return { stopReason: 'end_turn' };
     } catch (error) {
       if (abort.signal.aborted) return { stopReason: 'cancelled' };
       if (error instanceof UsageLimitReached) throw new RpcError(-32000, `${error.message}${error.resetsAt ? ` It resets at ${new Date(error.resetsAt).toISOString()}.` : ''}`);
