@@ -126,7 +126,7 @@ export function describeAutopilots(reading: AutopilotStatusReading, name: string
       ...(autopilot.quotaUntil && autopilot.quotaUntil > now ? [`Waiting for provider quota until ${new Date(autopilot.quotaUntil).toISOString()}.`] : []),
       ...(autopilot.current.length ? autopilot.current.map(item => `Now: ${itemText(item)}.`) : ['Now: nothing in progress.']),
       ...(autopilot.decisions.length ? [`Waiting for you (${autopilot.decisions.length}):`, ...autopilot.decisions.map((decision, index) =>
-        `${index + 1}. ${decision.mission ? `Mission ${decision.mission}` : KIND[decision.kind] ?? decision.kind}${decision.stop ? ' (holds the whole Autopilot)' : ''}: ${line(decision.text)} Options: ${decision.options.join(' | ') || 'none'}. Asked ${ago(decision.createdAt, now)}; id ${decision.id}.${answerText(decision)}`), ANSWER]
+        `${index + 1}. ${decision.mission ? `Mission ${decision.mission}` : KIND[decision.kind] ?? decision.kind}${decision.stop ? ' (holds the whole Autopilot)' : ''}: ${line(decision.text)} Options: ${decision.options.join(' | ') || 'none'}. Asked ${ago(decision.createdAt, now)}; id ${decision.id}.${answerText(decision)}`), '', ANSWER]
         : ['Nothing is waiting for you.'])].join('\n');
   }
   const live = status.autopilots.filter(item => LIVE.includes(item.state));
@@ -134,7 +134,8 @@ export function describeAutopilots(reading: AutopilotStatusReading, name: string
   if (!status.autopilots.length) return `No Autopilots in ${status.host}.`;
   const lines = live.map(autopilot => `- ${autopilot.name}: ${stateText(autopilot)}, ${progressText(autopilot)}.${autopilot.current[0] ? ` Now: ${itemText(autopilot.current[0])}.` : ''}${autopilot.decisions.length ? ` Waiting for you: ${autopilot.decisions.length}.` : ''}`);
   const waiting = live.reduce((sum, autopilot) => sum + autopilot.decisions.length, 0);
-  return [live.length ? `Autopilots in ${where}:` : `No Autopilot is running or paused in ${status.host}.`, ...lines,
+  // A blank line ends each Markdown list; without it Yonder renders the next line inside the last item.
+  return [live.length ? `Autopilots in ${where}:` : `No Autopilot is running or paused in ${status.host}.`, ...lines, ...(lines.length ? [''] : []),
     ...(others.length ? [`Not running: ${others.map(item => `${item.name} (${item.state})`).join(', ')}.`] : []),
     `/autopilot <name> shows one Autopilot with its waiting decisions.${waiting ? ` ${ANSWER}` : ''}`].join('\n');
 }
