@@ -14,7 +14,7 @@ Desktop (`apps/desktop/src/main.ts`), VS Code (`apps/vscode/src/extension.ts`), 
 | Pane isolation, native/remote routing and account guards | `apps/vscode/src/workspace.ts`, `panel.ts` |
 | Agent adapters, capabilities, usage and authentication | `apps/vscode/src/agents/` |
 | Several logins per provider (a CLI home each); routing around used-up and signed-out logins | `agents/accounts.ts` (registry and shared quota records), `agents/failover.ts` (policy); host wiring in `panel.ts`; `Chat` asks `ChatFailover` before each turn and when one fails; phone `/account` in `remote/bridge.ts` |
-| Jarvis as a stdio ACP agent, per-thread providers and Yonder state updates | `apps/executor/src/acp.ts`, `acp-main.ts`; separate from the workspace/Telegram host |
+| Jarvis as a stdio ACP agent, per-thread providers and Yonder state updates | `apps/executor/src/acp.ts`, `acp-main.ts`; separate from the workspace/Telegram host, whose Autopilot status it reads with `/autopilot` (`remote/autopilot-status.ts`) |
 | Context enhancement and composer options | `apps/vscode/src/refine.ts`, `composer-options.ts` |
 | Workspace file recovery | `apps/vscode/src/checkpoints.ts` and checkpoint views |
 | Browser context, MCP management, editor suggestions | `browser-preview.ts`, `mcp-manager.ts`, `inline-completion.ts` |
@@ -27,7 +27,7 @@ Desktop (`apps/desktop/src/main.ts`), VS Code (`apps/vscode/src/extension.ts`), 
 | Repository identity (root commits, normalized remote, path fallback) shared by both hosts | `apps/vscode/src/repository-identity.ts` |
 | Path-keyed store locations and the workspace identity index (host-free) | `apps/vscode/src/workspace-stores.ts` |
 
-Telegram uses outbound long polling, paired private-sender authorization and an Ask/Auto ceiling. Only one host owns a bot locally; authenticated OS-socket handoff transfers secrets directly to the receiver's secret store. That local ownership mechanism does not coordinate different machines. Use a separate server bot initially.
+Telegram uses outbound long polling, paired private-sender authorization and an Ask/Auto ceiling. Only one host owns a bot locally; authenticated OS-socket handoff transfers secrets directly to the receiver's secret store. The same socket answers a read-only `status` request with a versioned Autopilot summary built from the pane snapshot; the ACP bridge reads it for `/autopilot` and it never yields or changes anything. That local ownership mechanism does not coordinate different machines. Use a separate server bot initially.
 
 Desktop secret storage uses the OS keyring and refuses its plaintext fallback. VS Code uses SecretStorage; the executor reads its token from a private environment file. Credentials are not portable conversation context. No “Always allow” or Full access is exposed from the phone.
 

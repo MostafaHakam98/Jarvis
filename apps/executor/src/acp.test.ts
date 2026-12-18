@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import type { Agent, AgentId, TurnHooks, TurnInput } from '../../vscode/src/agents/types.js';
 import type { Refiner } from '../../vscode/src/refine.js';
 import { JarvisAcp, promptInput } from './acp.js';
+import { parseAutopilotStatus, type AutopilotStatusReading } from '../../desktop/src/remote/autopilot-status.js';
 
 type Json = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -34,9 +35,10 @@ function fakeAgent(id: AgentId, runs: TurnInput[], behaviour?: (input: TurnInput
   };
 }
 
-function harness(store: string, runs: TurnInput[], options: { refiner?: Refiner; behaviour?: Parameters<typeof fakeAgent>[2] } = {}) {
+function harness(store: string, runs: TurnInput[], options: { refiner?: Refiner; behaviour?: Parameters<typeof fakeAgent>[2]; autopilots?: () => Promise<AutopilotStatusReading> } = {}) {
   const input = new PassThrough(); const output = new PassThrough();
-  const server = new JarvisAcp({ input, output, store, agents: () => ({ claude: fakeAgent('claude', runs, options.behaviour), codex: fakeAgent('codex', runs, options.behaviour), antigravity: fakeAgent('antigravity', runs, options.behaviour) }), ...(options.refiner ? { refiner: () => options.refiner } : {}) });
+  const server = new JarvisAcp({ input, output, store, agents: () => ({ claude: fakeAgent('claude', runs, options.behaviour), codex: fakeAgent('codex', runs, options.behaviour), antigravity: fakeAgent('antigravity', runs, options.behaviour) }), ...(options.refiner ? { refiner: () => options.refiner } : {}),
+    ...(options.autopilots ? { autopilots: options.autopilots, now: () => 1797602400000 } : {}) });
   const received: Json[] = []; const waiters: { test(message: Json): boolean; resolve(message: Json): void }[] = [];
   createInterface({ input: output }).on('line', line => {
     const message = JSON.parse(line); received.push(message);
@@ -231,4 +233,48 @@ test('saved Gemini ACP threads reopen as Antigravity without resuming the replac
     await client.request('session/prompt', { sessionId: 'legacy', prompt: [{ type: 'text', text: 'hi' }] });
     assert.equal(runs[0]!.conversationId, undefined);
   } finally { await client.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('/autopilot shows read-only Autopilot status from the owning host without a provider turn', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'jarvis-acp-autopilot-')); const store = join(directory, 'sessions.json');
+  const runs: TurnInput[] = []; let reads = 0;
+  let reading: () => Promise<AutopilotStatusReading> = async () => parseAutopilotStatus(JSON.parse(readFileSync('apps/desktop/src/remote/fixtures/autopilot-status-v1.json', 'utf8')));
+  const client = harness(store, runs, { autopilots: () => { reads++; return reading(); } });
+  const reply = (sessionId: string) => client.updates(sessionId).filter(update => update.sessionUpdate === 'agent_message_chunk').at(-1).content.text;
+  try {
+    await client.request('initialize', { protocolVersion: 2 });
+    const sessionId = (await client.request('session/new', { cwd: '/work/repo' })).result.sessionId;
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const advertised = client.updates(sessionId).find(update => update.sessionUpdate === 'available_commands_update').availableCommands;
+    assert.ok(advertised.some((command: Json) => command.name === 'autopilot' && /read-only/.test(command.description)));
+
+    assert.equal((await client.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/autopilot' }] })).result.stopReason, 'end_turn');
+    assert.match(reply(sessionId), /^Autopilots in VS Code: Jarvis, live from the host that holds Telegram:\n- j7: running, 2 of 5 done, 1 failed\. Now: .*Waiting for you: 2\.\n- docs: paused/);
+    await client.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/autopilot J7' }] });
+    assert.match(reply(sessionId), /^Autopilot j7 [\s\S]*Waiting for you \(2\):\n1\. Gate \(holds the whole Autopilot\)[\s\S]*Options: Done, continue \| Skip it/);
+    await client.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/autopilot show docs' }] });
+    assert.match(reply(sessionId), /^Autopilot docs /);
+
+    await client.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/autopilot stop j7' }] });
+    assert.match(reply(sessionId), /shows Autopilot status only\. Use Telegram \(\/autopilot stop j7\) or the Autopilot pane to stop it\./);
+    assert.equal(reads, 3, 'an action is refused without asking the host');
+
+    reading = async () => { throw new Error('socket exploded'); };
+    await client.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/autopilot' }] });
+    assert.equal(reply(sessionId), 'Could not read Autopilot status. socket exploded');
+    reading = async () => ({ kind: 'none' });
+    await client.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/autopilot' }] });
+    assert.match(reply(sessionId), /^No Jarvis host on this machine holds the Telegram connection/);
+
+    assert.equal(runs.length, 0, 'no provider turn runs for /autopilot');
+    assert.deepEqual(client.updates(sessionId).filter(update => update.sessionUpdate === 'state_update').map(update => update.state).slice(-2), ['running', 'idle']);
+  } finally { await client.close(); rmSync(directory, { recursive: true, force: true }); }
+
+  const bareDirectory = mkdtempSync(join(tmpdir(), 'jarvis-acp-'));
+  const bare = harness(join(bareDirectory, 'sessions.json'), runs);
+  try {
+    const sessionId = (await bare.request('session/new', { cwd: '/work/repo' })).result.sessionId;
+    await bare.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/autopilot' }] });
+    assert.equal(bare.updates(sessionId).filter(update => update.sessionUpdate === 'agent_message_chunk').at(-1).content.text, 'This bridge cannot read Autopilot status.');
+  } finally { await bare.close(); rmSync(bareDirectory, { recursive: true, force: true }); }
 });

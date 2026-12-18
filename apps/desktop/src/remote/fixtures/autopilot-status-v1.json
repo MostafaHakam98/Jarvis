@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "host": "VS Code: Jarvis",
+  "at": 1797602400000,
+  "futureField": "ignored by version 1 readers",
+  "autopilots": [
+    {
+      "name": "j7",
+      "repository": "jarvis",
+      "state": "running",
+      "endpoint": "Answer Autopilot from the phone through Yonder Dispatch",
+      "branch": "FT-j7-autopilot-status-in-bridge-HA",
+      "workdir": ".tmp/autopilot-j7",
+      "progress": { "done": 2, "total": 5, "failed": 1, "waiting": 2 },
+      "current": [
+        {
+          "text": "Show running Autopilots and their waiting decisions in the Jarvis ACP bridge as read-only status",
+          "kind": "task",
+          "state": "active",
+          "mission": { "name": "j7-2", "state": "running", "step": "Add the status reader", "stepsDone": 1, "steps": 3 }
+        }
+      ],
+      "decisions": [
+        {
+          "id": "d-gate",
+          "kind": "gate",
+          "text": "Gate: Review the J7 commits, install the bridge, and answer one real gate from your phone",
+          "options": ["Done, continue", "Skip it"],
+          "createdAt": 1797595200000,
+          "stop": true
+        },
+        {
+          "id": "m-plan",
+          "kind": "plan",
+          "text": "Approve the plan for j7-3?",
+          "options": ["Approve", "Abort"],
+          "createdAt": 1797600600000,
+          "mission": "j7-3"
+        }
+      ],
+      "startedAt": 1797580800000
+    },
+    {
+      "name": "docs",
+      "repository": "jarvis",
+      "state": "paused",
+      "hold": "The repository approval changed.",
+      "endpoint": "Docs are current",
+      "progress": { "done": 0, "total": 2, "failed": 0, "waiting": 0 },
+      "current": [],
+      "decisions": []
+    },
+    { "name": "old", "repository": "jarvis", "state": "done", "verdict": "reached", "endpoint": "Shipped", "progress": { "done": 3, "total": 3, "failed": 0, "waiting": 0 } },
+    { "name": 42, "state": "running" }
+  ]
+}

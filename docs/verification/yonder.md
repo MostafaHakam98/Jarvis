@@ -105,3 +105,11 @@ The bridge built from the working tree (`acp.cjs` SHA-256 `c69237c894824fe59782f
 | Same question, 18 December | Codex replied `JARVIS_BRIEF_SOURCE_7Q`; the saved brief was cleared after the turn completed |
 
 The brief was sent with both the failed and the successful turn, as designed: it is kept until a turn completes. Enhancement was turned off for the question so the enhancer, which does not see the brief, could not rewrite it. No hub errors were logged.
+
+## Read-only Autopilot status with `/autopilot`, 18 December 2026
+
+Automated evidence: `npm run typecheck`, `npm test` (751 tests) and `npm run build` passed on the branch. The tests cover the status built from a pane snapshot (bounded, without standing instructions, logs or roadmap text), the recorded version 1 fixture `apps/desktop/src/remote/fixtures/autopilot-status-v1.json`, newer, older and damaged formats, a real owner socket answering while its host is busy without handing over Telegram or changing Autopilot records, a crashed owner, a host without the status action, and `/autopilot`, `/autopilot <name>`, `/autopilot show <name>` and a refused `/autopilot stop <name>` in an ACP thread with no provider turn.
+
+The built `acp.cjs`, driven over stdio with an empty `HOME`, advertised `agent,enhance,jarvis,autopilot`, answered `/autopilot` with "No Jarvis host on this machine holds the Telegram connection, so no Autopilot is running here." and refused `/autopilot stop j7`, both ending the turn without a provider.
+
+Not yet observed: the bridge installed into `~/.local/lib/jarvis-acp` reading a real desktop, VS Code or executor host built with the status action, and the command from Dispatch on the phone. A host installed before this change answers that it does not offer the status. These checks belong to the J7 gate.
