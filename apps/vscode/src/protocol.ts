@@ -30,7 +30,8 @@ export type HostMessage =
   | { type: 'mcpList'; agent: import('./agents/types.js').AgentId; servers: import('./mcp-manager.js').McpServer[]; error?: string }
   | { type: 'mcpAuth'; state: import('./mcp-manager.js').McpAuthState }
   | { type: 'browserPreviewState'; open: boolean; url: string }
-  | { type: 'checkpointReady'; id: string }
+  /** id: the last task's checkpoint when that task changed files; without one, Review changes is hidden. */
+  | { type: 'checkpointReady'; id?: string }
   | { type: 'checkpointList'; items: import('./checkpoints.js').CheckpointSummary[] }
   | { type: 'checkpointReview'; review: import('./checkpoints.js').CheckpointReview }
   | { type: 'account'; state: AccountState }

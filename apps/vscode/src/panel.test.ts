@@ -111,6 +111,7 @@ test('real panel automatically checkpoints an agent edit and routes review/resto
   const { mkdir, writeFile, readFile } = await import('node:fs/promises');
   const { execFile } = await import('node:child_process');
   const { promisify } = await import('node:util');
+  const { UsageLimitReached } = await import('./agents/types.js');
   const root = await mkdtemp(join(tmpdir(),'jarvis-checkpoint-panel-'));
   t.after(()=>rm(root,{recursive:true,force:true}));
   const cwd=join(root,'repo');await mkdir(cwd);
@@ -123,13 +124,15 @@ test('real panel automatically checkpoints an agent edit and routes review/resto
     folder:{name:'fixture',path:cwd},storage:join(root,'storage'),resource:name=>join(root,name),remote:true,
     settings:{...settings,onDidChange:()=>({dispose(){}})},workspaceState:memory(),globalState:memory(),
     secrets:{async get(){return undefined;},async store(){},async delete(){},onDidChange:()=>({dispose(){}})},
-    post(){},onMessage:()=>({dispose(){}}),onHidden:()=>({dispose(){}}),async copy(){},async pick(){return undefined;},
+    post:message=>{posted.push(message);},onMessage:()=>({dispose(){}}),onHidden:()=>({dispose(){}}),async copy(){},async pick(){return undefined;},
     async chooseFiles(){return[];},async saveFile(){},async openSettings(){},async voiceKey(){},progress:(_,task)=>task(),
   };
+  const posted:HostMessage[]=[];let refuse=false;
   const agent=(id:AgentId):Agent=>({id,label:id,async check(){},async list(){return[];},async history(){return[];},async complete(){return'';},dispose(){},
-    async run(){await writeFile(join(cwd,'a.ts'),'agent changed it');}});
+    async run(){if(refuse)throw new UsageLimitReached('Claude usage limit reached.');await writeFile(join(cwd,'a.ts'),'agent changed it');}});
   const panel=new JarvisPanel(platform,undefined,undefined,{claude:agent('claude'),codex:agent('codex'),antigravity:agent('antigravity')});
   try {
+    await panel.handle({type:'ready'});
     await panel.sendRemote('Edit a.ts',{via:'telegram',modeCeiling:'ask'});
     const items=await panel.listCheckpoints();assert.equal(items.length,1);assert.equal(items[0]!.complete,true);
     assert.equal(items[0]!.limited, true);
@@ -139,6 +142,12 @@ test('real panel automatically checkpoints an agent edit and routes review/resto
     assert.equal(review.changes[0]!.before,'my starting edit');
     await panel.restoreCheckpoint(items[0]!.id,['a.ts'],true);
     assert.equal(await readFile(join(cwd,'a.ts'),'utf8'),'my starting edit');
+    const ready=()=>posted.filter((message):message is Extract<HostMessage,{type:'checkpointReady'}>=>message.type==='checkpointReady');
+    assert.deepEqual(ready().at(-1),{type:'checkpointReady',id:items[0]!.id},'an edit offers Review changes');
+    // A refused turn that changed nothing hides Review changes instead of pointing at an empty diff.
+    refuse=true;await panel.sendRemote('Edit again',{via:'telegram',modeCeiling:'ask'});
+    assert.deepEqual(ready().at(-1),{type:'checkpointReady'});
+    assert.equal(platform.workspaceState.get('jarvis.lastCheckpoint'),undefined,'and it stays hidden when the view reopens');
   } finally {panel.dispose();}
 });
 
