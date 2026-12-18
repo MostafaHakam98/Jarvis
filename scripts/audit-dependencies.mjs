@@ -22,7 +22,10 @@ packagingGlobMitigation();
 // (the latest) pins, and rimraf 2 under electron-winstaller's temp. electron-builder packs with createPackageFromStreams,
 // which never crawls with glob, and rimraf passes no ignore patterns, so the bypass cannot occur here. Recheck when
 // electron-builder moves to @electron/asar 4 (glob ^14.0.2).
-if (Date.now() >= Date.parse('2027-01-05T00:00:00Z')) throw new Error('Build-tool advisory exception expired: recheck GHSA-c6wh-w8c3-cv3g and electron-builder.');
+// Rechecked 2026-12-18: electron-builder 26.18.0 (latest) and 26.18.1 (v26) still pin @electron/asar 3.4.1; only the
+// 27.0.0 prereleases use ^4.3.2. app-builder-lib still calls only createPackageFromStreams and statFile, and temp's
+// rimraf calls pass only maxBusyTries, so the bypass stays unreachable. Renewed for two months.
+if (Date.now() >= Date.parse('2027-03-05T00:00:00Z')) throw new Error('Build-tool advisory exception expired: recheck GHSA-c6wh-w8c3-cv3g and electron-builder.');
 const expected = new Set(['glob','@electron/asar','@electron/universal','app-builder-lib','dmg-builder','electron-builder','electron-builder-squirrel-windows','electron-winstaller','rimraf','temp']);
 let advisory = false;
 for (const [name, entry] of Object.entries(report.vulnerabilities)) {
@@ -34,4 +37,4 @@ for (const [name, entry] of Object.entries(report.vulnerabilities)) {
   }
 }
 if (!advisory) throw new Error('Expected build-tool advisory was not present; review the exception.');
-console.log(`Runtime audit clean. ${report.metadata.vulnerabilities.total} build-tool entries remain reported for GHSA-c6wh-w8c3-cv3g; reviewed as unreachable, expires 2027-01-05. This is NOT a clean whole-tree scan.`);
+console.log(`Runtime audit clean. ${report.metadata.vulnerabilities.total} build-tool entries remain reported for GHSA-c6wh-w8c3-cv3g; reviewed as unreachable, expires 2027-03-05. This is NOT a clean whole-tree scan.`);
