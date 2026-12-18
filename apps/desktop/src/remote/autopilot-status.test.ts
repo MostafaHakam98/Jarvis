@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type { AutopilotSnapshot, AutopilotView } from '../../../vscode/src/protocol.js';
-import { AUTOPILOT_STATUS_VERSION, autopilotStatus, describeAnswer, describeAutopilots, parseAutopilotStatus, type AutopilotStatusReading } from './autopilot-status.js';
+import { AUTOPILOT_STATUS_VERSION, autopilotStatus, autopilotNotices, describeAnswer, describeAutopilots, parseAutopilotStatus, type AutopilotStatusDecision, type AutopilotStatusReading } from './autopilot-status.js';
 
 const fixture = async () => JSON.parse(await readFile(resolve('apps/desktop/src/remote/fixtures/autopilot-status-v1.json'), 'utf8'));
 const NOW = 1797602400000;
@@ -98,4 +98,29 @@ test('/autopilot decide reports the host outcome, a refusal with its reason, and
   assert.equal(describeAnswer({ kind: 'answered', host: 'Jarvis desktop', text: 'j7: gate passed; continuing.' }, 'd-gate', 'done'), 'Answered d-gate with done in Jarvis desktop: j7: gate passed; continuing.');
   assert.equal(describeAnswer({ kind: 'problem', text: 'Jarvis desktop: Choose one of: done, skip.' }, 'd-gate', 'finish'), 'Not answered. Jarvis desktop: Choose one of: done, skip.');
   assert.match(describeAnswer({ kind: 'none', last: 'Jarvis desktop' }, 'd-gate', 'done'), /^No Jarvis host on this machine holds the Telegram connection \(the last one, Jarvis desktop, is not running\), so there is no Autopilot decision to answer here\.$/);
+});
+
+test('Autopilot notices: oldest first, two choices map to the approval buttons, other decisions are text with what to type', async () => {
+  const reading = parseAutopilotStatus(await fixture());
+  assert.equal(reading.kind, 'status');
+  const status = reading.kind === 'status' ? reading.status : undefined!;
+  const extra: AutopilotStatusDecision[] = [
+    { id: 'd-old', kind: 'quota', text: 'Every provider is out of quota. Continue when quota returns?', options: ['Continue'], answers: ['continue'], createdAt: 1, stop: true },
+    { id: 'm-step', kind: 'step-failed', mission: 'j7-4', text: 'Step 2 "Tests" failed: exit 1', options: ['Retry', 'Skip', 'Abort'], answers: ['retry', 'skip', 'abort'], createdAt: NOW },
+  ];
+  const withExtra = { ...status, autopilots: status.autopilots.map(autopilot => autopilot.name === 'j7' ? { ...autopilot, decisions: [...autopilot.decisions, ...extra] } : autopilot) };
+  const notices = autopilotNotices(withExtra);
+  assert.deepEqual(notices.map(notice => notice.id), ['d-old', 'd-gate', 'm-plan', 'm-step'], 'oldest first, only running and paused Autopilots');
+  const [quota, gate, plan, step] = notices;
+  assert.deepEqual(gate!.choices, [{ value: 'done', label: 'Done, continue' }, { value: 'skip', label: 'Skip it' }]);
+  assert.equal(gate!.title, 'answer Autopilot j7: Gate');
+  assert.match(gate!.description, /Approve once: Done, continue\. Reject: Skip it\.$/, 'the phone keeps the end of the description, so the mapping goes last');
+  assert.match(gate!.text, /^Autopilot j7 needs you \(Gate, holds the whole Autopilot\): Gate: Review the J7 commits.*\nOptions: Done, continue \| Skip it\.\nOn the phone, Approve once: Done, continue\. Reject: Skip it\.\nAnswer: \/autopilot decide d-gate done\|skip\. Telegram and the Autopilot pane can answer it too; the first valid answer wins\.$/s);
+  assert.deepEqual(quota!.choices, [{ value: 'continue', label: 'Continue' }]);
+  assert.match(quota!.description, /Approve once: Continue\. Reject does nothing; there is no second choice\.$/);
+  assert.equal(plan!.choices, undefined, 'a host that does not name its options cannot be answered with buttons');
+  assert.match(plan!.text, /This host does not say what to type for each option; answer it in Telegram or the Autopilot pane\./);
+  assert.equal(step!.choices, undefined);
+  assert.equal(step!.what, 'Autopilot j7: Mission j7-4 (id m-step)');
+  assert.match(step!.text, /It has 3 choices, more than the phone's two buttons, so type the answer here\.\nAnswer: \/autopilot decide m-step retry\|skip\|abort\./);
 });

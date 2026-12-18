@@ -36,15 +36,16 @@ function fakeAgent(id: AgentId, runs: TurnInput[], behaviour?: (input: TurnInput
   };
 }
 
-function harness(store: string, runs: TurnInput[], options: { refiner?: Refiner; behaviour?: Parameters<typeof fakeAgent>[2]; autopilots?: () => Promise<AutopilotStatusReading>; decide?: (id: string, option: string) => Promise<AutopilotAnswerReading>; savedAutopilots?: () => SavedAutopilot[] } = {}) {
+function harness(store: string, runs: TurnInput[], options: { refiner?: Refiner; behaviour?: Parameters<typeof fakeAgent>[2]; autopilots?: () => Promise<AutopilotStatusReading>; decide?: (id: string, option: string) => Promise<AutopilotAnswerReading>; savedAutopilots?: () => SavedAutopilot[]; notices?: string; hold?: boolean } = {}) {
   const input = new PassThrough(); const output = new PassThrough();
   const server = new JarvisAcp({ input, output, store, agents: () => ({ claude: fakeAgent('claude', runs, options.behaviour), codex: fakeAgent('codex', runs, options.behaviour), antigravity: fakeAgent('antigravity', runs, options.behaviour) }), ...(options.refiner ? { refiner: () => options.refiner } : {}),
-    ...(options.autopilots ? { autopilots: options.autopilots, now: () => 1797602400000 } : {}), ...(options.decide ? { decide: options.decide } : {}), ...(options.savedAutopilots ? { savedAutopilots: options.savedAutopilots } : {}) });
-  const received: Json[] = []; const waiters: { test(message: Json): boolean; resolve(message: Json): void }[] = [];
+    ...(options.autopilots ? { autopilots: options.autopilots, now: () => 1797602400000 } : {}), ...(options.decide ? { decide: options.decide } : {}), ...(options.savedAutopilots ? { savedAutopilots: options.savedAutopilots } : {}), ...(options.notices ? { notices: options.notices } : {}) });
+  const received: Json[] = []; const held: Json[] = []; const waiters: { test(message: Json): boolean; resolve(message: Json): void }[] = [];
   createInterface({ input: output }).on('line', line => {
     const message = JSON.parse(line); received.push(message);
-    // The client answers permission requests: allow, unless a test says otherwise.
-    if (message.method === 'session/request_permission') {
+    // The client answers permission requests: allow, unless the test holds them to answer itself.
+    if (message.method === 'session/request_permission' && options.hold) held.push(message);
+    else if (message.method === 'session/request_permission') {
       const allow = message.params.options.find((option: Json) => option.kind === 'allow_once');
       input.write(`${JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { outcome: { outcome: 'selected', optionId: allow.optionId } } })}\n`);
     }
@@ -60,7 +61,8 @@ function harness(store: string, runs: TurnInput[], options: { refiner?: Refiner;
   const notify = (method: string, params: Json) => input.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`);
   const updates = (sessionId: string) => received.filter(message => message.method === 'session/update' && message.params.sessionId === sessionId).map(message => message.params.update);
   const close = async () => { input.end(); await server.done; };
-  return { request, notify, updates, received, close };
+  const answer = (message: Json, optionId: string) => input.write(`${JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { outcome: { outcome: 'selected', optionId } } })}\n`);
+  return { request, notify, updates, received, close, server, held, answer };
 }
 
 test('ACP prompt blocks become Jarvis text and images', () => {
@@ -331,5 +333,162 @@ test('/autopilot shows what the hosts saved when no live host answers, and only 
     await client.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/autopilot' }] });
     assert.doesNotMatch(last(), /read from disk/, 'a live host answers alone');
     assert.equal(runs.length, 0, 'no provider turn');
+  } finally { await client.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+function noticeStatus(decisions: Json[]): AutopilotStatusReading {
+  return { kind: 'status', status: { version: 1, host: 'VS Code: HIVE', at: 1, autopilots: [
+    { name: 'port', repository: 'hive', state: 'running', endpoint: 'npm test', progress: { done: 3, total: 19, failed: 0, waiting: 1 }, current: [], decisions },
+    { name: 'old', repository: 'hive', state: 'stopped', endpoint: 'x', progress: { done: 1, total: 1, failed: 0, waiting: 0 }, current: [],
+      decisions: [{ id: 'd-stopped', kind: 'gate', text: 'Never shown', options: ['Done', 'Skip'], answers: ['done', 'skip'], createdAt: 0 }] }] } };
+}
+const GATE = { id: 'd-gate', kind: 'gate', text: 'Gate: Merge PR #62 yourself', options: ['Done, continue', 'Skip it'], answers: ['done', 'skip'], createdAt: 1 };
+const STEP = { id: 'm-step', kind: 'step-failed', mission: 'port-4', text: 'Step 2 failed', options: ['Retry', 'Skip', 'Abort'], answers: ['retry', 'skip', 'abort'], createdAt: 2 };
+const REVIEW = { id: 'd-review', kind: 'review', text: 'codex asked for changes', options: ['Fix it', 'Ignore'], answers: ['fix', 'ignore'], createdAt: 3, stop: true };
+const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+
+test('Autopilot notices: posted in the chosen thread, two choices asked with the approval buttons and answered through the host, one at a time', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'jarvis-acp-notices-')); const notices = join(directory, 'notices.json');
+  const runs: TurnInput[] = []; const decided: [string, string][] = [];
+  let reading = noticeStatus([GATE, STEP, REVIEW]);
+  let answer: AutopilotAnswerReading = { kind: 'answered', host: 'VS Code: HIVE', text: 'port: gate skipped.' };
+  const client = harness(join(directory, 'sessions.json'), runs, { notices, hold: true, autopilots: async () => reading, decide: async (id, option) => { decided.push([id, option]); return answer; } });
+  const chunks = (sessionId: string) => client.updates(sessionId).filter(update => update.sessionUpdate === 'agent_message_chunk').map(update => update.content.text as string);
+  const states = (sessionId: string) => client.updates(sessionId).filter(update => update.sessionUpdate === 'state_update').map(update => update.state as string);
+  try {
+    await client.request('initialize', { protocolVersion: 2 });
+    const other = (await client.request('session/new', { cwd: '/work/a' })).result.sessionId;
+    const sessionId = (await client.request('session/new', { cwd: '/work/b' })).result.sessionId;
+    await client.request('session/prompt', { sessionId: other, prompt: [{ type: 'text', text: '/autopilot notify' }] });
+    assert.equal(chunks(other).at(-1), 'Autopilot notices are off. /autopilot notify here sends them to this thread.');
+    await client.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/autopilot notify here' }] });
+    assert.match(chunks(sessionId).at(-1)!, /^Autopilot notices come to this thread\. .*Approve once is the first choice, Reject the second\./s);
+    await settle(); await client.server.checkNotices();
+
+    // The gate is asked with the buttons; the 3-choice step is posted as text; the review waits its turn.
+    assert.equal(client.held.length, 1);
+    const asked = client.held[0];
+    assert.equal(asked.params.sessionId, sessionId);
+    assert.equal(asked.params.toolCall.title, 'answer Autopilot port: Gate');
+    assert.match(asked.params.description, /Merge PR #62 yourself Approve once: Done, continue\. Reject: Skip it\.$/);
+    assert.deepEqual(asked.params.options, [{ optionId: 'done', name: 'Done, continue', kind: 'allow_once' }, { optionId: 'skip', name: 'Skip it', kind: 'reject_once' }]);
+    assert.ok(chunks(sessionId).some(text => /^Autopilot port needs you \(Gate\): Gate: Merge PR #62 yourself\n/.test(text)));
+    assert.ok(chunks(sessionId).some(text => /^Autopilot port needs you \(Mission port-4\): Step 2 failed\n[\s\S]*Answer: \/autopilot decide m-step retry\|skip\|abort\./.test(text)));
+    assert.ok(!chunks(sessionId).some(text => text.includes('codex asked for changes')), 'one question asks at a time');
+    assert.ok(!client.received.some(message => JSON.stringify(message).includes('d-stopped')), 'a stopped Autopilot is not announced');
+    assert.equal(chunks(other).length, 1, 'nothing goes to another thread');
+    assert.equal(states(sessionId).at(-1), 'requires_action');
+    assert.deepEqual(JSON.parse(readFileSync(notices, 'utf8')).told.map((item: Json) => item.id), ['m-step']);
+
+    // Checking again posts nothing new.
+    const before = chunks(sessionId).length;
+    await client.server.checkNotices();
+    assert.equal(chunks(sessionId).length, before); assert.equal(client.held.length, 1);
+
+    // Reject on the phone is the second choice; it goes to the host's decide path.
+    reading = noticeStatus([STEP, REVIEW]); // the host no longer lists the gate once it is answered
+    client.answer(asked, 'skip'); await settle();
+    assert.deepEqual(decided, [['d-gate', 'skip']]);
+    assert.ok(chunks(sessionId).includes('Answered d-gate with skip in VS Code: HIVE: port: gate skipped.'));
+    assert.ok(!chunks(sessionId).some(text => text.startsWith('Autopilot port: Gate (id d-gate) is no longer waiting')), 'answered here, so not marked as answered elsewhere');
+    assert.equal(client.held.length, 2, 'the next two-choice decision is asked as soon as the first is answered');
+    assert.deepEqual(client.held[1].params.options.map((option: Json) => option.optionId), ['fix', 'ignore']);
+    assert.match(chunks(sessionId).find(text => text.includes('codex asked for changes'))!, /holds the whole Autopilot/);
+
+    // A stale answer (Telegram won first) is refused by the host, reported, and not asked again while the host still lists it.
+    answer = { kind: 'problem', text: 'VS Code: HIVE: No Autopilot decision d-review is waiting: it was answered already, it is not yours, or the id is wrong.' };
+    client.answer(client.held[1], 'fix'); await settle();
+    assert.match(chunks(sessionId).at(-1)!, /^Not answered\. VS Code: HIVE: No Autopilot decision d-review is waiting/);
+    await client.server.checkNotices();
+    assert.equal(client.held.length, 2, 'a refused answer is not asked again at every check');
+    assert.deepEqual(decided, [['d-gate', 'skip'], ['d-review', 'fix']]);
+    assert.equal(states(sessionId).at(-1), 'idle');
+    assert.equal(runs.length, 0, 'notices and answers never start a provider turn');
+  } finally { await client.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('Autopilot notices: a question answered elsewhere is withdrawn and marked, a late phone answer changes nothing, and off stops them', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'jarvis-acp-notices-')); const notices = join(directory, 'notices.json');
+  const runs: TurnInput[] = []; const decided: string[] = [];
+  let reading: AutopilotStatusReading = noticeStatus([GATE, STEP]);
+  const client = harness(join(directory, 'sessions.json'), runs, { notices, hold: true, autopilots: async () => reading, decide: async id => { decided.push(id); return { kind: 'answered', host: 'h', text: 'ok' }; } });
+  const chunks = (sessionId: string) => client.updates(sessionId).filter(update => update.sessionUpdate === 'agent_message_chunk').map(update => update.content.text as string);
+  try {
+    await client.request('initialize', { protocolVersion: 2 });
+    const sessionId = (await client.request('session/new', { cwd: '/work/b' })).result.sessionId;
+    await client.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/autopilot notify here' }] });
+    await settle(); await client.server.checkNotices();
+    const asked = client.held[0];
+
+    // No host answers for a while: nothing is withdrawn or posted.
+    reading = { kind: 'none', last: 'VS Code: HIVE' };
+    const before = chunks(sessionId).length;
+    await client.server.checkNotices();
+    assert.equal(chunks(sessionId).length, before);
+    assert.ok(!client.received.some(message => message.method === '$/cancel_request'));
+
+    // Telegram answered both: the asking request is cancelled by its id, and each is marked as no longer waiting.
+    reading = noticeStatus([]);
+    await client.server.checkNotices();
+    const cancel = client.received.find(message => message.method === '$/cancel_request');
+    assert.deepEqual(cancel.params, { requestId: asked.id, sessionId });
+    assert.ok(chunks(sessionId).includes('Autopilot port: Gate (id d-gate) is no longer waiting: it was answered in Telegram or the Autopilot pane, or its wait ran out.'));
+    assert.ok(chunks(sessionId).includes('Autopilot port: Mission port-4 (id m-step) is no longer waiting: it was answered in Telegram or the Autopilot pane, or its wait ran out.'));
+    assert.deepEqual(JSON.parse(readFileSync(notices, 'utf8')).told, []);
+    client.answer(asked, 'done'); await settle();
+    assert.deepEqual(decided, [], 'a late answer to a withdrawn question never reaches the host');
+
+    // A decision answered from this thread is not reported as answered elsewhere.
+    reading = noticeStatus([STEP]);
+    await client.server.checkNotices();
+    await client.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/autopilot decide m-step retry' }] });
+    reading = noticeStatus([]);
+    await settle(); await client.server.checkNotices();
+    assert.equal(chunks(sessionId).filter(text => text.startsWith('Autopilot port: Mission port-4 (id m-step) is no longer waiting')).length, 1);
+
+    // Off withdraws what is asking and stops notices.
+    reading = noticeStatus([GATE]);
+    await client.server.checkNotices();
+    const second = client.held.at(-1);
+    await client.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/autopilot notify off' }] });
+    assert.equal(chunks(sessionId).at(-1), 'Autopilot notices are off. Telegram and the Autopilot pane still ask as before.');
+    assert.ok(client.received.some(message => message.method === '$/cancel_request' && message.params.requestId === second.id));
+    assert.throws(() => readFileSync(notices), /ENOENT/);
+    reading = noticeStatus([{ ...GATE, id: 'd-new' }]);
+    const heldBefore = client.held.length;
+    await client.server.checkNotices();
+    assert.equal(client.held.length, heldBefore);
+    assert.equal(runs.length, 0);
+  } finally { await client.close(); rmSync(directory, { recursive: true, force: true }); }
+
+  const bareDirectory = mkdtempSync(join(tmpdir(), 'jarvis-acp-'));
+  const bare = harness(join(bareDirectory, 'sessions.json'), []);
+  try {
+    const sessionId = (await bare.request('session/new', { cwd: '/work/repo' })).result.sessionId;
+    await bare.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/autopilot notify here' }] });
+    assert.equal(bare.updates(sessionId).filter(update => update.sessionUpdate === 'agent_message_chunk').at(-1).content.text, 'This bridge cannot send Autopilot notices.');
+  } finally { await bare.close(); rmSync(bareDirectory, { recursive: true, force: true }); }
+});
+
+test('Autopilot notices wait while a turn runs in the notice thread and go out when it ends', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'jarvis-acp-notices-'));
+  let release!: () => void; const blocked = new Promise<void>(resolve => { release = resolve; });
+  let reading = noticeStatus([]);
+  const client = harness(join(directory, 'sessions.json'), [], { notices: join(directory, 'notices.json'), hold: true, autopilots: async () => reading, behaviour: async () => { await blocked; } });
+  try {
+    await client.request('initialize', { protocolVersion: 2 });
+    const sessionId = (await client.request('session/new', { cwd: '/work/b' })).result.sessionId;
+    await client.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/autopilot notify here' }] });
+    await settle();
+    const turn = client.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'a long question' }] });
+    await settle();
+    reading = noticeStatus([GATE]);
+    await client.server.checkNotices();
+    assert.equal(client.held.length, 0, 'nothing is asked while the turn runs');
+    release(); assert.equal((await turn).result.stopReason, 'end_turn');
+    await settle();
+    assert.equal(client.held.length, 1, 'the notice goes out when the turn ends');
+    const states = client.updates(sessionId).filter(update => update.sessionUpdate === 'state_update').map(update => update.state);
+    assert.equal(states.at(-1), 'requires_action');
   } finally { await client.close(); rmSync(directory, { recursive: true, force: true }); }
 });

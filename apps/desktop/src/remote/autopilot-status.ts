@@ -139,6 +139,40 @@ export function describeAutopilots(reading: AutopilotStatusReading, name: string
     `/autopilot <name> shows one Autopilot with its waiting decisions.${waiting ? ` ${ANSWER}` : ''}`].join('\n');
 }
 
+/**
+ * One waiting decision as the bridge posts it in its Autopilot notice thread. `choices` is set when Yonder's two approval
+ * buttons can answer it: the host names what to type for each option (`answers`) and there are one or two. The first
+ * choice is then "Approve once" and the second "Reject"; `title` and `description` are what the phone shows, and the
+ * description ends with that mapping because Yonder keeps its last 400 characters. Other decisions are posted as text.
+ */
+export interface AutopilotNotice { id: string; what: string; text: string; choices?: { value: string; label: string }[]; title: string; description: string }
+
+/** The notices for every waiting decision of a running or paused Autopilot, oldest first. */
+export function autopilotNotices(status: AutopilotStatus): AutopilotNotice[] {
+  return status.autopilots.filter(autopilot => LIVE.includes(autopilot.state))
+    .flatMap(autopilot => autopilot.decisions.map(decision => ({ autopilot, decision })))
+    .sort((a, b) => a.decision.createdAt - b.decision.createdAt)
+    .map(({ autopilot, decision }) => {
+      const kind = decision.mission ? `Mission ${decision.mission}` : KIND[decision.kind] ?? decision.kind;
+      const what = `Autopilot ${autopilot.name}: ${kind} (id ${decision.id})`;
+      const answers = decision.answers ?? [];
+      const choices = answers.length >= 1 && answers.length <= 2 && answers.length === decision.options.length
+        ? answers.map((value, index) => ({ value, label: decision.options[index]! })) : undefined;
+      const buttons = choices ? `Approve once: ${choices[0]!.label}.${choices[1] ? ` Reject: ${choices[1].label}.` : ' Reject does nothing; there is no second choice.'}` : '';
+      const how = choices ? `On the phone, ${buttons}`
+        : answers.length ? `It has ${answers.length} choices, more than the phone's two buttons, so type the answer here.`
+          : 'This host does not say what to type for each option; answer it in Telegram or the Autopilot pane.';
+      return {
+        id: decision.id, what, ...(choices ? { choices } : {}),
+        text: [`Autopilot ${autopilot.name} needs you (${kind}${decision.stop ? ', holds the whole Autopilot' : ''}): ${cut(line(decision.text), 1200)}`,
+          `Options: ${decision.options.join(' | ') || 'none'}.`, how,
+          `${answerText(decision).trim()} Telegram and the Autopilot pane can answer it too; the first valid answer wins.`.trim()].join('\n'),
+        title: `answer Autopilot ${autopilot.name}: ${kind}`,
+        description: `${cut(line(decision.text), 300)} ${buttons}`.trim(),
+      };
+    });
+}
+
 /** The bridge's `/autopilot decide <id> <option>` reply. */
 export function describeAnswer(reading: AutopilotAnswerReading, id: string, option: string): string {
   if (reading.kind === 'answered') return `Answered ${id} with ${option} in ${reading.host}: ${reading.text}`;

@@ -20,7 +20,8 @@ Usage: node acp.cjs [--agent claude|codex|antigravity] [--enhance auto|off] [--e
 Provider CLIs: JARVIS_CLAUDE_PATH, JARVIS_CODEX_PATH, JARVIS_ANTIGRAVITY_PATH (default: claude, codex, agy on PATH).
 Models: JARVIS_CLAUDE_MODEL, JARVIS_CODEX_MODEL, JARVIS_ANTIGRAVITY_MODEL. Threads are kept in DIR/sessions.json (default ~/.local/share/jarvis-acp).
 /autopilot shows Autopilot status, and /autopilot decide <id> <option> answers a waiting decision, through the Jarvis host
-that holds Telegram on this machine, as the same user.`;
+that holds Telegram on this machine, as the same user. /autopilot notify here sends that host's Autopilot questions to the
+thread (DIR/notices.json), checked every 15 seconds while the thread is open.`;
 
 function main() {
   const { values } = parseArgs({ options: { agent: { type: 'string' }, enhance: { type: 'string' }, 'enhance-with': { type: 'string' }, 'enhance-model': { type: 'string' }, data: { type: 'string' }, help: { type: 'boolean' }, version: { type: 'boolean' } }, strict: true, allowPositionals: false });
@@ -33,9 +34,10 @@ function main() {
   const enhance = (values.enhance ?? 'auto') !== 'off';
   const env = process.env;
   const accounts = sharedAccounts();
+  const data = resolve(values.data ?? join(homedir(), '.local/share/jarvis-acp'));
   const server = new JarvisAcp({
     input: process.stdin, output: process.stdout, defaultAgent: agent, enhance,
-    store: join(resolve(values.data ?? join(homedir(), '.local/share/jarvis-acp')), 'sessions.json'),
+    store: join(data, 'sessions.json'), notices: join(data, 'notices.json'), noticeIntervalMs: 15_000,
     agents: cwd => ({
       claude: new ClaudeAgent(() => env.JARVIS_CLAUDE_PATH || 'claude', () => env.JARVIS_CLAUDE_MODEL || '', undefined, () => accounts.env('claude')),
       codex: new CodexAgent(() => env.JARVIS_CODEX_PATH || 'codex', () => env.JARVIS_CODEX_MODEL || '', undefined, cwd, () => accounts.env('codex')),
