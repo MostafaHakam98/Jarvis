@@ -90,19 +90,25 @@ Nothing in this section is work: Autopilot reads only the milestone section you 
 
 ## J4: Structured step results instead of text markers
 
-- [ ] Define one versioned JSON schema for step results shared by missions and Autopilot
+- [x] Define one versioned JSON schema for step results shared by missions and Autopilot
   Fields: status, summary, checks claimed, roadmap additions and removals, questions for the owner. Validate with a small hand-written validator rather than a new dependency unless one is proposed first.
-- [ ] Request schema-constrained output from Codex and Claude where the installed CLI supports it, detected at run time
+  Done in `apps/desktop/src/remote/step-result.ts` (version 1, plus `notes` so `NOTE+` facts survive the JSON path). The validator uses zod, which the VS Code app already depends on and bundles into the desktop app, so no dependency was added.
+- [x] Request schema-constrained output from Codex and Claude where the installed CLI supports it, detected at run time
   Confirm the current flags from the installed CLIs and their official documentation during planning, and record the versions checked. Antigravity keeps the text path.
-- [ ] Keep the text-marker parser as the fallback and record which path each step used
+  Checked read-only on 18 December 2026, without a paid turn, against the installed CLIs and the SDK typings (not the online documentation): Claude Code 2.1.332 (`claude --help` lists `--json-schema <schema>`), Claude Agent SDK 0.3.308 (`outputFormat: { type: 'json_schema', schema }` becomes `--json-schema`; the success result carries `structured_output`; the CLI adds a `StructuredOutput` tool that only returns the result), Codex CLI 0.165.0 (`codex exec --output-schema <FILE>`; `codex app-server generate-ts` lists `outputSchema` on `turn/start`; the initialize reply's `userAgent` carries the version). Detection: Claude tries the option and, when the CLI refuses it as unknown before a session starts, runs the step without it on the text path; Codex sends it from version 0.165.0 as read from the app-server, since an older server would ignore the field silently. Antigravity, which replaced Gemini, keeps the text path.
+- [x] Keep the text-marker parser as the fallback and record which path each step used
   `ROADMAP+` and `ROADMAP-` lines must keep working through the fallback.
-- [ ] Turn a malformed result into a decision for the owner instead of guessing its meaning
+  Each mission step records its path (structured, text or malformed); Autopilot adds each run's path to the step's entry in the outcome ledger and the outcome report.
+- [x] Turn a malformed result into a decision for the owner instead of guessing its meaning
+  An unreadable result, a text reply without a `STEP RESULT` line included, becomes the step-failed decision (Retry, Skip, Abort) with the reason; Autopilot answers it by the failure rule.
 - [ ] Gate: Review the J4 commits on the branch and publish them as a draft PR yourself
+  Open: this is the owner's review; nothing is published by the work itself.
 
 **Acceptance criteria**
 
-- [ ] Fixture tests cover valid, partial and malformed results from each provider.
-- [ ] No provider gains permissions it did not have before.
+- [x] Fixture tests cover valid, partial and malformed results from each provider.
+- [x] No provider gains permissions it did not have before.
+  Tests compare each adapter's permission mode, sandbox and approval policy with and without the schema in every mode. A real step per provider confirming the JSON result is still to be run (see the verification register).
 
 ## J5: Validation contract and milestone validators
 

@@ -59,7 +59,7 @@ async function fixture(context: { after(action: () => Promise<void>): void }, op
     run: turn,
     verify: async command => { commands.push(command); const passed = results[command]?.shift() ?? true; return { exitCode: passed ? 0 : 1, passed, output: passed ? 'ok' : `FAIL in ${command}`, durationMs: 3 }; },
     provider: mission => autopilots.provider(mission), limited: (mission, resetsAt) => autopilots.limited(mission, resetsAt),
-    blocked: () => autopilots.busy });
+    result: (mission, step) => autopilots.result(mission, step), blocked: () => autopilots.busy });
   autopilots = new Autopilots({ state, outbox, missions, now: () => now, pairing: () => pairing, available: () => true, autoAllowed: () => true,
     resolve: name => ({ path: `/repos/${name}` }),
     run: turn,
@@ -882,6 +882,32 @@ test('when nothing can run and questions wait, you are told at once, not in the 
   assert.equal(stalls().length, 1, 'told once per stall');
 });
 
+test('a JSON step result feeds roadmap proposals, notes and questions; an unreadable one goes through the failure rule', async context => {
+  const roadmap = '# Roadmap\n- [ ] Settings page\n- [ ] Dashboard widgets\n';
+  const f = await fixture(context, { files: { 'docs/roadmap.md': roadmap } });
+  await f.autopilots.define(f.spec({ roadmapFile: 'docs/roadmap.md', roadmap: undefined, rules: presetRules('hands-off') }), '/repos/hive');
+  const json = (extra: Record<string, unknown>) => JSON.stringify({ version: 1, status: 'done', summary: 'Built the settings page.', blockedReason: '', checks: [],
+    roadmapAdd: [], roadmapDrop: [], notes: [], questions: [], ...extra });
+  f.override(
+    // First run: a result of an unknown version. The failure rule retries with the reason; nothing is taken as done.
+    spec => spec.id.includes('-step-') && spec.name.startsWith('hive-fe-1') ? `Done.\n\n${json({ version: 7 })}` : '',
+    spec => spec.id.includes('-step-') && spec.name.startsWith('hive-fe-1')
+      ? `Built it. ROADMAP+ Text in the prose is not read\n\n${json({ roadmapAdd: ['Settings validation errors'], notes: ['Fixtures live in tests/fixtures'], questions: ['Keep the old settings URL?'] })}` : '');
+  await f.autopilots.start('hive-fe');
+  await f.until(() => f.autopilots.find('hive-fe').state === 'done', 'done');
+  const autopilot = f.autopilots.find('hive-fe');
+  const first = autopilot.items[0]!;
+  assert.deepEqual(first.ledger!.steps['step-1']!.results, { malformed: 1, structured: 1 }, 'both runs of the step are recorded with their path');
+  assert.equal(first.summary, 'Built the settings page.');
+  assert.ok(f.specs.some(spec => spec.name.startsWith('hive-fe-1') && /Jarvis could not read the step result: its JSON result was invalid \(version 7/.test(spec.prompt)), 'the retry says why');
+  assert.deepEqual(items(autopilot).slice(0, 2), ['Settings page:done', 'Settings validation errors:done']);
+  assert.ok(!autopilot.items.some(item => /prose/.test(item.text)), 'only the JSON fields propose roadmap changes');
+  assert.match(f.files.get('/repos/hive/docs/roadmap.md')!, /- \[x\] Settings validation errors/);
+  assert.deepEqual(autopilot.notes, ['Fixtures live in tests/fixtures']);
+  assert.match(autopilot.log.map(entry => entry.text).join('\n'), /The agent asks about "Settings page": Keep the old settings URL\?/);
+  assert.match(f.autopilots.outcome(autopilot), /step results 1 JSON, 1 unreadable/);
+});
+
 test('facts from NOTE+ lines brief later items, the rules survive a long brief, and work time includes missions', async context => {
   const f = await fixture(context);
   await f.autopilots.define(f.spec({ endpoint: 'E'.repeat(2000), playbook: 'P'.repeat(4000) }), '/repos/hive');
@@ -1263,6 +1289,7 @@ test('outcome ledger: each item records turns, tokens, time, provider and review
     assert.equal(item.ledger!.steps.review!.counted, 0, 'the review reported no tokens'); assert.equal(item.ledger!.steps.review!.inputTokens, undefined, 'and none are stored');
     assert.deepEqual(item.ledger!.review, { verdict: 'approved', agent: 'codex' });
     assert.equal(itemTally(item)!.turns, 3); assert.equal(itemTally(item)!.ms, 3 * 60_000);
+    assert.deepEqual(item.ledger!.steps['step-1']!.results, { text: 1 }, 'the step records which path its result was read through');
     assert.ok(item.ledger!.firstAt! <= item.startedAt! && item.endedAt! > item.ledger!.firstAt!, 'wall time runs from the first start to the end');
   }
   const { tally } = runTally(autopilot.items);
@@ -1272,7 +1299,7 @@ test('outcome ledger: each item records turns, tokens, time, provider and review
   assert.match(final, /Cost so far: 11\.6k tokens \+ unknown \(2 of 6 turns unreported\) · 6 turns · 6 min agent time\./);
   assert.match(final, /✓ Settings page \(verified, c1\) · 5\.8k tokens \+ unknown \(1 of 3 turns unreported\) · 3 turns · 3 min agent time/);
   const report = f.autopilots.outcome(autopilot);
-  assert.match(report, /## Accepted \(2\)\n- \*\*Settings page\*\*: 5,800 tokens \+ unknown \(1 of 3 turns unreported\) \(in 5,000 \/ out 800\) .* · claude, codex · review approved by codex · mission verified · commit c1/);
+  assert.match(report, /## Accepted \(2\)\n- \*\*Settings page\*\*: 5,800 tokens \+ unknown \(1 of 3 turns unreported\) \(in 5,000 \/ out 800\) .* · claude, codex · step results 1 text · review approved by codex · mission verified · commit c1/);
   assert.match(report, /- Cost per accepted item: at least 5,800 tokens/);
   // A record saved before the ledger existed still loads, and its cost reads as not recorded rather than zero.
   const saved = JSON.parse(JSON.stringify(f.state.data.global.autopilots)) as Autopilot[];

@@ -43,7 +43,12 @@ export type SubagentMode = 'auto' | 'off';
  * it is sent at system level (Claude system prompt, Codex developer instructions, Antigravity ACP system prompt) where it
  * stays in the provider's prompt cache instead of being repeated in every message.
  */
-export interface RunOptions { model?: string; provider?: string; effort?: Effort; skills?: SkillChoice[]; subagents?: SubagentMode; instructions?: string }
+/**
+ * outputSchema: a JSON Schema the turn's final reply should follow (a mission step's result). Adapters whose installed CLI
+ * can constrain output apply it (Claude Code's --json-schema, Codex's turn/start outputSchema) and end the turn with the
+ * JSON as the last reply; others ignore it. It never changes the turn's permission mode, sandbox or approval policy.
+ */
+export interface RunOptions { model?: string; provider?: string; effort?: Effort; skills?: SkillChoice[]; subagents?: SubagentMode; instructions?: string; outputSchema?: Record<string, unknown> }
 /** ask: approve each change. auto: edits in the workspace run without asking. full: nothing needs approval. plan: read and propose only. */
 export type Mode = 'ask' | 'auto' | 'full' | 'plan';
 

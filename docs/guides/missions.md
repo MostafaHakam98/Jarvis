@@ -17,11 +17,22 @@ Lines that start with `- ` become acceptance criteria. In the desktop app or VS 
 1. **Plan (read-only).** The agent runs in Ask mode and is told not to modify anything. It returns 1 to 8 steps (up to 12 with a larger budget), each with optional dependencies, a deterministic verification command, a checkpoint flag, an optional final verification and risks.
 2. **Approve.** Jarvis sends the plan with every verification command. Approving allows Jarvis to run those commands in the repository. Choose **Re-plan** (`/mission replan <name> -- <notes>`) to ask for changes.
 3. **Execute one step at a time.** Each step starts a fresh agent session briefed with a compact capsule: objective, acceptance criteria, constraints (stay in the repository, do not push, merge, deploy or contact anyone) and the recorded results of earlier steps. Raw transcripts are not passed between steps.
-4. **Verify.** After the agent replies `STEP RESULT: done`, Jarvis runs the step's command with a 10-minute limit. The command's exit code decides **verified** or **failed**. A failed check gets one automatic repair attempt, briefed with the command's output; after that, Jarvis asks you.
+4. **Verify.** After the agent reports the step done (see [Step results](#step-results)), Jarvis runs the step's command with a 10-minute limit. The command's exit code decides **verified** or **failed**. A failed check gets one automatic repair attempt, briefed with the command's output; after that, Jarvis asks you.
 5. **Checkpoints.** Steps flagged as checkpoints pause afterwards for **Continue** or **Abort**.
 6. **Finish.** When all steps are done or skipped, the final verification runs. The outcome report lists each step as verified, claimed (not independently verified) or skipped, with commands and exit codes. Its verdict is `verified`, `partially verified` or `unverified`. The report goes through the same durable outbox as job reports. Missions never push or merge.
 
-An agent that replies `STEP RESULT: blocked - <reason>` stops the step and asks you, instead of guessing.
+An agent that reports the step blocked stops the step and asks you, instead of guessing.
+
+## Step results
+
+Each step ends with a result in one versioned shape (version 1): status (`done` or `blocked`, with the reason), a short summary, the checks the agent says it ran, roadmap additions and removals, notes for later steps, and questions for you. Jarvis reads it through one of two paths and records which one with the step:
+
+- **Structured (JSON).** Claude and Codex steps ask the provider to end the turn with the result as schema-constrained JSON. Claude Code applies it through the Agent SDK's output format (`--json-schema`); a CLI that does not know the option refuses it before any model request, and the step continues on the text path. Codex applies it through `outputSchema` on the turn, from Codex 0.165.0, the version whose app-server protocol was checked; Jarvis reads the version from the app-server when it starts, and older or unknown versions use the text path. Requesting the JSON result changes no permission mode, sandbox or approval policy: the only tool it adds on Claude, the one that returns the result, reads and writes nothing.
+- **Text.** Antigravity, and any step whose reply did not end with a JSON result, is read from its last `STEP RESULT: done` or `STEP RESULT: blocked - <reason>` line, with `ROADMAP+` and `ROADMAP-` lines and `NOTE+` lines anywhere in the reply.
+
+A result neither path can read is **unreadable**: a JSON result that fails validation (another version, an unknown status, a field of the wrong type), a `STEP RESULT` line that says neither done nor blocked, or a reply with no result at all. Jarvis does not guess what such a step came to: nothing is verified, and you get the usual **Retry**, **Skip** or **Abort** decision, with the reason. A retry tells the agent why its result could not be read. A partial JSON result (version and status, other fields left out) is read as given, with the missing fields empty.
+
+The agent's questions appear in the mission log and under **Questions from the agent** in the outcome report. The checks it lists are claims; the step's own verification is what Jarvis runs.
 
 ## The decision queue
 
@@ -36,7 +47,7 @@ Everything waiting for you appears together:
 | --- | --- |
 | Plan ready | Approve plan, Re-plan, Abort |
 | Checkpoint | Continue, Abort |
-| Step failed or blocked | Retry, Skip, Abort |
+| Step failed, blocked or its result unreadable | Retry, Skip, Abort |
 | Interrupted by a restart | Retry, Skip, Abort (planning: Retry, Abort) |
 | Budget or deadline reached | Extend budget (doubles the minutes), Abort |
 | Final verification failed | Retry, Skip (finish anyway), Abort |
