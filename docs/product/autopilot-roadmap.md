@@ -38,13 +38,16 @@ Nothing in this section is work: Autopilot reads only the milestone section you 
   Readiness currently blocks on a dirty tree. Offer a one-click action that runs `git worktree add` under the repository's ignored `.tmp/` with the Autopilot's branch, then starts there. Never stash, reset or commit the user's changes. Show the worktree path on the card.
 - [x] Warn when a roadmap section name matches more than one heading, and prefer an exact heading match
   `hasSection()` and `parseRoadmap()` in `apps/desktop/src/remote/roadmap.ts` take the first heading whose text contains the section, so `M1` also matches `M10`. Prefer a heading whose first word or whole text equals the section; keep the current substring match as the fallback; show the warning in the pane preview and in readiness. Tests in `roadmap.test.ts`.
-- [ ] Gate: Review the J1 commits on the branch and publish them as a draft PR yourself
+- [x] Gate: Review the J1 commits on the branch and publish them as a draft PR yourself
+  Met: PR #10, merged 11 December 2026.
 
 **Acceptance criteria**
 
-- [ ] A run whose branch is checked out in another worktree commits its roadmap ticks together with each item.
-- [ ] A dirty main checkout is never modified by Autopilot.
-- [ ] `npm run check` passes and the guide describes the new behavior.
+- [x] A run whose branch is checked out in another worktree commits its roadmap ticks together with each item.
+  Covered by "branch worktree: missions run there and roadmap ticks are read, written and committed there" in `apps/desktop/src/remote/autopilot.test.ts`.
+- [x] A dirty main checkout is never modified by Autopilot.
+  Covered by the worktree tests in `apps/desktop/src/remote/autopilot.test.ts` and `controller.test.ts` (start in a new worktree, the main checkout and its earlier change are left alone).
+- [x] `npm run check` passes and the guide describes the new behavior.
 
 ## J2: Repository identity that survives moves and renames
 
@@ -57,13 +60,17 @@ Nothing in this section is work: Autopilot reads only the milestone section you 
 - [x] Document the remaining Saycraft compatibility identifiers with a costed migration plan, without changing any
   Write `docs/development/identifiers.md`: for the VS Code package ID, view IDs, state keys and the desktop application ID, list what each would detach (secret storage, archives, speech models, layout, autostart) and what an export and import path would need. The decision stays with the owner.
 - [x] Decide whether the J2 folder move should also copy the per-path Code checkpoints (`checkpoints/<hash(real path)>/` in VS Code global storage, `Checkpoints.init()` in `apps/vscode/src/checkpoints.ts`), or document that they stay at the old path.
-- [ ] Gate: Review the J2 commits, install the build, then move ~/Desktop/Personal/Saycraft to ~/Desktop/Personal/Jarvis yourself while no Autopilot runs
+- [x] Gate: Review the J2 commits, install the build, then move ~/Desktop/Personal/Saycraft to ~/Desktop/Personal/Jarvis yourself while no Autopilot runs
+  Met: PR #12, merged 12 December 2026; the folder now lives at `~/Desktop/Personal/Jarvis`.
 
 **Acceptance criteria**
 
-- [ ] Tests prove that a moved folder finds its chats, Telegram connection and work records, and that a different repository with the same remote does not.
-- [ ] A moved approved repository still needs a desktop confirmation before any work runs in it.
-- [ ] After the manual folder move, the verification register records what survived.
+- [x] Tests prove that a moved folder finds its chats, Telegram connection and work records, and that a different repository with the same remote does not.
+  Covered by `apps/vscode/src/workspace-stores.test.ts`.
+- [x] A moved approved repository still needs a desktop confirmation before any work runs in it.
+  Covered by "a moved approved repository: the phone stays refused and cannot re-approve; ..." in `apps/desktop/src/remote/controller.test.ts`.
+- [x] After the manual folder move, the verification register records what survived.
+  Recorded 18 December 2026: the move did not copy chats or work records; they remain in the old path's stores (see the J2 row of the [verification register](../verification/README.md)).
 
 ## J3: Outcome ledger for every accepted item
 
@@ -87,7 +94,7 @@ Nothing in this section is work: Autopilot reads only the milestone section you 
   Fields: status, summary, checks claimed, roadmap additions and removals, questions for the owner. Validate with a small hand-written validator rather than a new dependency unless one is proposed first.
   Done in `apps/desktop/src/remote/step-result.ts` (version 1, plus `notes` so `NOTE+` facts survive the JSON path). The validator uses zod, which the VS Code app already depends on and bundles into the desktop app, so no dependency was added.
 - [x] Request schema-constrained output from Codex and Claude where the installed CLI supports it, detected at run time
-  Confirm the current flags from the installed CLIs and their official documentation during planning, and record the versions checked. Gemini keeps the text path.
+  Confirm the current flags from the installed CLIs and their official documentation during planning, and record the versions checked. Antigravity keeps the text path.
   Checked read-only on 18 December 2026, without a paid turn, against the installed CLIs and the SDK typings (not the online documentation): Claude Code 2.1.332 (`claude --help` lists `--json-schema <schema>`), Claude Agent SDK 0.3.308 (`outputFormat: { type: 'json_schema', schema }` becomes `--json-schema`; the success result carries `structured_output`; the CLI adds a `StructuredOutput` tool that only returns the result), Codex CLI 0.165.0 (`codex exec --output-schema <FILE>`; `codex app-server generate-ts` lists `outputSchema` on `turn/start`; the initialize reply's `userAgent` carries the version). Detection: Claude tries the option and, when the CLI refuses it as unknown before a session starts, runs the step without it on the text path; Codex sends it from version 0.165.0 as read from the app-server, since an older server would ignore the field silently. Antigravity, which replaced Gemini, keeps the text path.
 - [x] Keep the text-marker parser as the fallback and record which path each step used
   `ROADMAP+` and `ROADMAP-` lines must keep working through the fallback.
