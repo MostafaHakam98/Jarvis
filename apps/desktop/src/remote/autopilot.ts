@@ -9,9 +9,11 @@ import type { DesktopState } from '../platform.js';
 import type { JsonFile } from '../store.js';
 import type { Pairing } from './bridge.js';
 import type { Outbox } from './outbox.js';
-import { runCommand, MAX_ACTIVE, type DecisionOption, type Evidence, type Mission, type MissionSpec, type Missions } from './missions.js';
+import { runCommand, MAX_ACTIVE, type DecisionOption, type Evidence, type Mission, type MissionSpec, type MissionStep, type Missions } from './missions.js';
 import { hasSection, insertItems, parseItem, parseProposals, parseRoadmap, roadmapKey, roadmapSections, sectionWarning, setMark, type RoadmapMark } from './roadmap.js';
 import { choose, observe, quotaLines, refused, succeeded, type QuotaBook } from './quota.js';
+import { costText, itemTally, outcomeReport, recordResult, recordTurn, totalText, type ItemLedger, type ReviewVerdict } from './ledger.js';
+import { markerLines, markerless, parseNotes } from './step-result.js';
 import { baseFor, changes, excluding, parseWorktrees, pathspecFile, samePath, snapshot, within, type WorktreeChange, type WorktreeState } from './worktrees.js';
 import { AUTOPILOT_OPTION_LABEL, DEFAULT_ANSWER_HOURS, DEFAULT_LIMITS, PRESETS, PROTECTED_BRANCHES, RULE_KEYS, presetOf, presetRules,
   RULES, type AutopilotDraft, type AutopilotOption, type AutopilotState, type ItemState, type Limits, type Preset, type ReadinessCheck, type RoadmapPreview, type RuleAction, type RuleKey } from './autopilot-policy.js';
@@ -44,6 +46,8 @@ export interface AutopilotItem {
   folded?: string;
   /** Why the reviewer could not review the item, when it said so. */
   reviewNote?: string;
+  /** The outcome ledger: agent turns, tokens and time per mission step, and the review verdict. Absent in older records. */
+  ledger?: ItemLedger;
 }
 export interface AutopilotDecision {
   /** order: an item was set aside and the items after it build on it (whileWaiting "hold"), so they wait for your answer. */
@@ -94,6 +98,8 @@ export interface Autopilot extends Omit<AutopilotSpec, 'roadmap'> {
    * file, made before or after a tick, are never committed.
    */
   roadmapOwn?: string;
+  /** Time this run spent with at least one question waiting for you, and since when one has been waiting now. */
+  waitedMs?: number; waitingSince?: number;
 }
 export interface AutopilotHost {
   state: JsonFile<DesktopState>; pairing(): Pairing | undefined; available(): boolean; outbox: Outbox; missions: Missions;
@@ -132,9 +138,13 @@ export function sameReason(a: string, b: string, threshold = 0.6): boolean {
   const shared = [...left].filter(word => right.has(word)).length;
   return shared / Math.min(left.size, right.size) >= threshold;
 }
-/** "NOTE+ <fact>" lines from agent replies. */
-export function parseNotes(text: string): string[] {
-  return [...text.matchAll(/^\s*NOTE\+\s*(.+)$/gim)].map(match => match[1]!.trim()).filter(Boolean);
+export { parseNotes };
+/**
+ * A step's roadmap proposals and notes as marker lines: from its JSON result's fields, or from its reply when the result
+ * was read through the text markers (and in records made before step results).
+ */
+function stepMarkers(step: MissionStep): string {
+  return step.result?.path === 'structured' && step.result.result ? markerLines(step.result.result) : step.report ?? '';
 }
 const clip = (text: string, max: number) => text.length > max ? `${text.slice(0, max - 1)}…` : text;
 /** A short fingerprint of a file's text, to tell whether it is still exactly as Autopilot left it. */
@@ -602,6 +612,7 @@ export class Autopilots {
     const now = this.now();
     if (autopilot.state === 'done' || autopilot.state === 'stopped' || autopilot.state === 'draft') {
       autopilot.startedAt = now; autopilot.usedMs = 0; autopilot.endpointRounds = 0; delete autopilot.verdict; delete autopilot.finishedAt; delete autopilot.endpointEvidence;
+      delete autopilot.waitedMs; delete autopilot.waitingSince;
       // A tick left uncommitted by an earlier run stays yours: a new run never commits it.
       delete autopilot.roadmapPending; delete autopilot.roadmapOwn;
       for (const item of autopilot.items) if (item.state === 'failed') { item.state = 'todo'; item.passes = 0; item.retries = 0; delete item.blocked; }
@@ -674,7 +685,7 @@ export class Autopilots {
       }
       if (['active', 'waiting', 'review', 'finishing'].includes(item.state)) { item.state = item.kind === 'gate' ? 'todo' : 'failed'; item.note = 'Stopped by you.'; }
     }
-    autopilot.decisions = []; autopilot.escalated = []; autopilot.state = 'stopped'; delete autopilot.hold; autopilot.finishedAt = this.now();
+    autopilot.decisions = []; autopilot.escalated = []; autopilot.state = 'stopped'; delete autopilot.hold; autopilot.finishedAt = this.now(); this.waitClock(autopilot);
     // Stopping never commits: a roadmap tick still waiting for an item commit stays for you, and the log says where.
     if (autopilot.roadmapPending) this.note(autopilot, `A roadmap tick is still uncommitted in ${this.place(autopilot, this.dir(autopilot))}; it stays for you.`, 'warn');
     this.note(autopilot, 'Stopped by you. Changes already made stay in the repository.', 'warn');
@@ -711,7 +722,7 @@ export class Autopilots {
     if (!decision) throw new Error('That decision is no longer waiting. Use /decisions.');
     if (!decision.options.includes(option)) throw new Error(`Choose one of: ${decision.options.join(', ')}.`);
     autopilot.decisions = autopilot.decisions.filter(item => item.id !== decision.id);
-    this.holdForStops(autopilot);
+    this.holdForStops(autopilot); this.waitClock(autopilot);
     const item = decision.item ? autopilot.items.find(entry => entry.id === decision.item) : undefined;
     const who = by === 'you' ? 'You chose' : 'No answer in time; Jarvis chose';
     let reply = `${autopilot.name}: ${AUTOPILOT_OPTION_LABEL[option].toLowerCase()}.`;
@@ -752,7 +763,7 @@ export class Autopilots {
   private async ask(autopilot: Autopilot, decision: Omit<AutopilotDecision, 'id' | 'createdAt'>) {
     if (autopilot.decisions.some(item => item.kind === decision.kind && item.item === decision.item)) return;
     const full: AutopilotDecision = { ...decision, id: randomBytes(4).toString('hex'), createdAt: this.now() };
-    autopilot.decisions.push(full);
+    autopilot.decisions.push(full); this.waitClock(autopilot);
     if (full.stop) autopilot.hold = `Waiting for you: ${clip(full.text, 120)}`;
     this.note(autopilot, `Waiting for you: ${clip(full.text, 160)}`, 'warn');
     await this.host.ask?.(autopilot, full).catch(() => {});
@@ -772,10 +783,41 @@ export class Autopilots {
 
   // ---- Quota ------------------------------------------------------------------------------------------------------
 
-  /** Every background turn reports the provider's plan windows here. */
-  usage(agent: AgentId, usage: Usage | undefined, ok: boolean) {
+  /**
+   * Every background turn reports the provider's plan windows here. turn: the turn's spec id, how long it took and whether
+   * a usage limit refused it. A turn of an item's mission ("<mission id>-plan", "<mission id>-step-2") or its review joins
+   * that item's outcome ledger under its step; other turns (drafts, routines) only pace quota.
+   */
+  usage(agent: AgentId, usage: Usage | undefined, ok: boolean, turn?: { id: string; ms: number; limited?: boolean }) {
     observe(this.quota, agent, usage, this.now()); if (ok) succeeded(this.quota, agent);
+    if (turn) this.ledger(agent, usage, turn);
     void this.host.state.save();
+  }
+  /** A mission step's result was read: its path joins the item's outcome ledger under that step, next to its turns. */
+  result(mission: Mission, step: MissionStep) {
+    if (!mission.autopilot || !step.result) return;
+    const autopilot = this.all().find(entry => entry.id === mission.autopilot);
+    const item = autopilot?.items.find(entry => entry.mission === mission.id);
+    if (!autopilot || !item) return;
+    recordResult(item.ledger ??= { steps: {} }, `step-${step.id}`, step.result.path);
+    autopilot.changes++;
+  }
+  private ledger(agent: AgentId, usage: Usage | undefined, turn: { id: string; ms: number; limited?: boolean }) {
+    for (const autopilot of this.all()) for (const item of autopilot.items) {
+      const step = item.mission && turn.id.startsWith(`${item.mission}-`) ? turn.id.slice(item.mission.length + 1) : turn.id === `${autopilot.id}-review-${item.id}` ? 'review' : undefined;
+      if (!step) continue;
+      recordTurn(item.ledger ??= { steps: {} }, step, { agent, usage, ms: turn.ms, at: this.now(), limited: turn.limited });
+      autopilot.changes++;
+      return;
+    }
+  }
+  /** The time this run has spent with a question waiting for you, the current wait included. */
+  waitedMs(autopilot: Autopilot): number { return (autopilot.waitedMs ?? 0) + (autopilot.waitingSince !== undefined ? Math.max(0, this.now() - autopilot.waitingSince) : 0); }
+  /** Starts the waiting clock when the first question opens and stops it when the last one closes, so overlapping questions count once. */
+  private waitClock(autopilot: Autopilot) {
+    const open = this.live(autopilot) && (autopilot.decisions.length > 0 || autopilot.escalated.length > 0);
+    if (open && autopilot.waitingSince === undefined) autopilot.waitingSince = this.now();
+    if (!open && autopilot.waitingSince !== undefined) { autopilot.waitedMs = this.waitedMs(autopilot); delete autopilot.waitingSince; }
   }
   /** Before each unit of mission work: a paused Autopilot starts nothing, and the provider must have quota left. */
   provider(mission: Mission): { agent: AgentId } | { until: number } | undefined {
@@ -833,6 +875,7 @@ export class Autopilots {
         }
         await this.timeouts(autopilot);
         this.stall(autopilot);
+        this.waitClock(autopilot);
         this.digest(autopilot);
       }
       if (JSON.stringify(running) !== before) await this.save();
@@ -952,7 +995,7 @@ export class Autopilots {
       return;
     }
     const step = decision.step ? mission.steps.find(entry => entry.id === decision.step) : undefined;
-    if (step?.report) this.learn(autopilot, step.report);
+    if (step) this.learn(autopilot, stepMarkers(step));
     if (decision.kind === 'step-failed' && step?.problem?.startsWith(BLOCKED)) {
       const reason = step.problem.slice(BLOCKED.length);
       if (item.blocked?.decision !== decision.id) {
@@ -977,7 +1020,7 @@ export class Autopilots {
       return;
     }
     item.state = 'waiting';
-    autopilot.escalated.push({ id: decision.id, mission: mission.id, at: this.now(), stop: action === 'stop' });
+    autopilot.escalated.push({ id: decision.id, mission: mission.id, at: this.now(), stop: action === 'stop' }); this.waitClock(autopilot);
     if (action === 'stop') autopilot.hold = `Waiting for you: ${decision.kind} on "${clip(item.text, 80)}"`;
     const after = action === 'stop' ? 'everything else waits' : autopilot.whileWaiting === 'hold' ? 'later items wait' : 'other items continue';
     this.note(autopilot, `Asked you about ${decision.kind} on "${clip(item.text, 80)}" (${after}): ${clip(oneLine(decision.text), 200)}`, 'warn');
@@ -1133,6 +1176,7 @@ export class Autopilots {
       const mission = await this.host.missions.create({ name, repository: autopilot.repository, repositoryPath: autopilot.repositoryPath, ...(autopilot.workdir ? { workdir: autopilot.workdir } : {}), objective: this.objective(autopilot, item),
         agent, mode, autopilot: autopilot.id, quiet: true, ...(autopilot.pushBranches ? { allow: { branches: true } } : {}), budget: { maxSteps: 8, maxMinutes: autopilot.limits.itemMinutes, stepMinutes: Math.min(60, autopilot.limits.itemMinutes) } });
       item.mission = mission.id; item.missionName = mission.name; item.state = 'active'; item.passes++; item.startedAt = this.now(); delete item.endedAt;
+      (item.ledger ??= { steps: {} }).firstAt ??= item.startedAt;
       this.note(autopilot, `Started "${clip(item.text, 120)}" with ${agent}${item.passes > 1 ? ` (pass ${item.passes})` : ''}.`);
     } catch (error) {
       item.state = 'failed'; item.note = error instanceof Error ? error.message : String(error); item.passes++;
@@ -1142,10 +1186,12 @@ export class Autopilots {
   /** A mission finished: record it, apply roadmap proposals, then review or finish the item. */
   private async completed(autopilot: Autopilot, item: AutopilotItem, mission: Mission) {
     item.verdict = mission.verdict ?? 'unverified'; item.endedAt = this.now();
-    const reports = mission.steps.map(step => step.report ?? '').join('\n');
-    const last = [...mission.steps].reverse().find(step => step.report)?.report ?? '';
-    item.summary = clip(oneLine(last.replace(/STEP RESULT:.*$/gim, '').replace(/^\s*(?:ROADMAP\s*[+-]|NOTE\+).*$/gim, '')), 600);
+    const reports = mission.steps.map(stepMarkers).join('\n');
+    const last = [...mission.steps].reverse().find(step => step.report);
+    item.summary = clip(oneLine(last?.result?.path === 'structured' && last.result.result?.summary ? last.result.result.summary : markerless(last?.report ?? '')), 600);
     this.note(autopilot, `Finished "${clip(item.text, 100)}" (${item.verdict}).`, item.verdict === 'verified' ? 'good' : 'info');
+    const questions = mission.steps.flatMap(step => step.result?.result?.questions ?? []);
+    if (questions.length) this.note(autopilot, `The agent asks about "${clip(item.text, 80)}": ${clip(questions.join(' '), 400)}`, 'warn');
     this.learn(autopilot, reports);
     const proposals = parseProposals(reports);
     if (proposals.add.length || proposals.drop.length) {
@@ -1190,16 +1236,18 @@ export class Autopilots {
     autopilot.items.splice(autopilot.items.indexOf(item) + 1, 0, added);
     this.note(autopilot, `Added: ${text}`);
   }
+  /** Records the review verdict in the item's outcome ledger. */
+  private verdict(item: AutopilotItem, verdict: ReviewVerdict, agent?: AgentId) { (item.ledger ??= { steps: {} }).review = { verdict, ...(agent ? { agent } : {}) }; }
   /** A second provider reviews the item's changes, read-only. "Changes" adds a fix item by the rules. */
   private async review(autopilot: Autopilot, item: AutopilotItem, signal: AbortSignal) {
     item.reviewed = true;
     const candidates = [autopilot.reviewer!, ...[autopilot.agent, ...autopilot.fallbacks].filter(agent => agent !== autopilot.reviewer)];
     const executor = this.host.missions.list().find(mission => mission.id === item.mission)?.agent ?? autopilot.agent;
     const pick = choose(this.quota, candidates[0]!, candidates.slice(1).filter(agent => agent !== executor), autopilot.limits.reserve, this.now());
-    if (!pick.agent) { this.note(autopilot, `Review skipped for "${clip(item.text, 80)}": no reviewer has quota.`, 'warn'); item.state = 'finishing'; return; }
+    if (!pick.agent) { this.note(autopilot, `Review skipped for "${clip(item.text, 80)}": no reviewer has quota.`, 'warn'); item.state = 'finishing'; this.verdict(item, 'skipped'); return; }
     let diff = '';
     try { diff = await this.changesText(autopilot, item); } catch { diff = '(Git diff unavailable: inspect the files the summary names.)'; }
-    if (!diff.trim()) { item.state = 'finishing'; item.reviewNote = 'No changes were found in any worktree.'; this.note(autopilot, `No changes to review for "${clip(item.text, 80)}" in any worktree.`, 'warn'); return; }
+    if (!diff.trim()) { item.state = 'finishing'; item.reviewNote = 'No changes were found in any worktree.'; this.verdict(item, 'skipped'); this.note(autopilot, `No changes to review for "${clip(item.text, 80)}" in any worktree.`, 'warn'); return; }
     const prompt = [`Review the changes made for roadmap item "${item.text}" of Autopilot "${autopilot.name}". This is a read-only review: do not modify files, run builds or contact anyone.`,
       `Endpoint: ${clip(autopilot.endpoint, 400)}`, ...(autopilot.playbook ? [`Owner's standing instructions:\n${clip(autopilot.playbook, 800)}`] : []),
       `Executor's summary: ${item.summary ?? 'none'}`, `Changes (every worktree that changed during the item, each against where it stood when the item started):\n${diff}`,
@@ -1210,7 +1258,7 @@ export class Autopilots {
     try { reply = await this.host.run({ id: `${autopilot.id}-review-${item.id}`, session: `${autopilot.id}-review`, name: `${autopilot.name} review`, prompt, agent: pick.agent, mode: autopilot.mode === 'full' && this.host.autoAllowed() ? 'full' : 'ask', repository: autopilot.repository, repositoryPath: autopilot.repositoryPath, ...(autopilot.workdir ? { workdir: autopilot.workdir } : {}) }, signal); }
     catch (error) {
       if (signal.aborted) { item.reviewed = false; return; }
-      this.note(autopilot, `Review skipped for "${clip(item.text, 80)}": ${error instanceof Error ? error.message : String(error)}`, 'warn'); item.state = 'finishing'; return;
+      this.note(autopilot, `Review skipped for "${clip(item.text, 80)}": ${error instanceof Error ? error.message : String(error)}`, 'warn'); item.state = 'finishing'; this.verdict(item, 'skipped', pick.agent); return;
     }
     // The last verdict line counts: a reviewer may quote the format earlier in its reply.
     const last = [...reply.matchAll(/REVIEW:\s*(approve|changes|cannot[- ]?review)\b[ \t:-]*(.*)$/gim)].at(-1);
@@ -1218,12 +1266,13 @@ export class Autopilots {
     item.state = 'finishing';
     if (verdict === 'cannotreview' || !verdict) {
       const why = verdict ? clip(oneLine(last![2] || 'no reason given'), 300) : 'it gave no REVIEW verdict';
-      item.reviewNote = why;
+      item.reviewNote = why; this.verdict(item, 'not reviewed', pick.agent);
       this.note(autopilot, `${pick.agent} could not review "${clip(item.text, 80)}": ${why}`, 'warn');
       this.notify(autopilot, `"${clip(item.text, 120)}" is not reviewed: ${pick.agent} could not review it (${why}). Check that item yourself before publishing.`);
       return;
     }
-    if (verdict === 'approve') { this.note(autopilot, `${pick.agent} approved "${clip(item.text, 80)}".`, 'good'); return; }
+    if (verdict === 'approve') { this.verdict(item, 'approved', pick.agent); this.note(autopilot, `${pick.agent} approved "${clip(item.text, 80)}".`, 'good'); return; }
+    this.verdict(item, 'changes', pick.agent);
     const findings = clip(reply.slice(0, last!.index).trim(), 2000);
     const action = autopilot.rules.review;
     this.note(autopilot, `${pick.agent} asked for changes on "${clip(item.text, 80)}".`, 'warn');
@@ -1376,7 +1425,7 @@ export class Autopilots {
   private async finish(autopilot: Autopilot, verdict: NonNullable<Autopilot['verdict']>) {
     // A roadmap tick still waiting for an item commit is committed alone before the run ends; a failure pauses instead.
     if (autopilot.roadmapPending && autopilot.commit && autopilot.roadmapFile && !await this.commitRoadmapNow(autopilot, 'ticks made outside an item')) { await this.save(); return; }
-    autopilot.state = 'done'; autopilot.verdict = verdict; autopilot.finishedAt = this.now(); delete autopilot.hold; autopilot.decisions = [];
+    autopilot.state = 'done'; autopilot.verdict = verdict; autopilot.finishedAt = this.now(); delete autopilot.hold; autopilot.decisions = []; this.waitClock(autopilot);
     this.note(autopilot, `Finished: endpoint ${verdict === 'reached' ? 'reached' : verdict === 'partial' ? 'partly reached' : 'not reached'}.`, verdict === 'reached' ? 'good' : 'warn');
     await this.save(); await this.report(autopilot, verdict);
   }
@@ -1391,13 +1440,19 @@ export class Autopilots {
       ? `Autopilot ${autopilot.name}: ${autopilot.state === 'stopped' ? 'stopped' : autopilot.verdict === 'reached' ? 'endpoint reached' : autopilot.verdict === 'partial' ? 'endpoint partly reached' : 'endpoint not reached'}`
       : `Autopilot ${autopilot.name}: ${autopilot.hold ? autopilot.hold : autopilot.state}`;
     const waiting = [...autopilot.decisions.map(item => item.text), ...autopilot.escalated.map(entry => this.host.missions.list().find(mission => mission.id === entry.mission)?.decision?.text ?? '').filter(Boolean)];
+    const waited = this.waitedMs(autopilot);
+    // Each item that ran shows what it cost; unreported usage reads as unknown, never as zero.
+    const cost = (item: AutopilotItem) => item.kind === 'task' && (item.mission || item.ledger) ? ` · ${costText(itemTally(item))}` : '';
     return [head, `Endpoint: ${clip(autopilot.endpoint, 300)}`, `${this.progress(autopilot)} ${Math.round(this.workMs(autopilot) / MINUTE)} min of Jarvis work on ${autopilot.repository}.`,
+      `Cost so far: ${totalText(autopilot.items)}${waited ? `. Waiting for you: ${Math.round(waited / MINUTE)} min` : ''}.`,
       ...(waiting.length ? ['Waiting for you:', ...waiting.map(text => `- ${clip(oneLine(text), 200)}`)] : []),
       ...(autopilot.endpointEvidence ? [`Endpoint check \`${autopilot.doneWhen}\`: ${autopilot.endpointEvidence.passed ? 'passed' : 'failed'}`] : []),
-      'Roadmap:', ...items.map(item => `${ICON[item.state]} ${clip(item.text, 120)}${item.verdict && item.state === 'done' ? ` (${item.verdict}${item.commit ? `, ${item.commit}` : ''})` : ''}${item.state === 'failed' && item.note ? ` (${clip(item.note, 100)})` : ''}`),
+      'Roadmap:', ...items.map(item => `${ICON[item.state]} ${clip(item.text, 120)}${item.verdict && item.state === 'done' ? ` (${item.verdict}${item.commit ? `, ${item.commit}` : ''})` : ''}${item.state === 'failed' && item.note ? ` (${clip(item.note, 100)})` : ''}${cost(item)}`),
       ...(kind === 'digest' ? ['Recent:', ...autopilot.log.slice(-8).map(entry => `- ${new Date(entry.at).toISOString().slice(11, 16)} ${entry.text}`)] : []),
       'Autopilot never pushes or merges by itself. Review the commits before publishing.'].join('\n');
   }
+  /** The outcome report as Markdown (/autopilot report and the pane's copy or save): items by outcome with their cost. */
+  outcome(autopilot: Autopilot): string { return outcomeReport(autopilot, { now: this.now(), workMs: this.workMs(autopilot), waitedMs: this.waitedMs(autopilot) }); }
   private async report(autopilot: Autopilot, label: string) {
     this.host.outbox.enqueue({ source: `autopilot ${autopilot.name}`, owner: autopilot.owner, destinations: autopilot.destinations, subject: `Autopilot ${autopilot.name}: ${label}`, text: this.summary(autopilot) });
     await this.save(); await this.host.outbox.flush().catch(() => {});

@@ -30,6 +30,22 @@ Not run for this release: live provider requests (`npm run test:live`), native V
 
 The hosted Linux and Windows workflows run on the pushed release revision and retain the packages as artifacts; the GitHub release attaches them. Installed payload verification against the published hashes is tracked in #37. Source completion alone does not establish installation.
 
+### Evidence recorded 18 December 2026 (#37)
+
+Hosted CI on the release commit `3cd322d`, both successful with the `linux` and `windows-package` jobs passing:
+
+- [Run 49900839956](https://github.com/MostafaHakam98/Jarvis/actions/runs/49900839956): push to `devel`, 16 December 2026 20:46 UTC. `release-manifest.json` names it as the Linux and Windows artifact run.
+- [Run 49904504348](https://github.com/MostafaHakam98/Jarvis/actions/runs/49904504348): push of tag `v1.1.0`, 16 December 2026 21:04 UTC.
+
+Published assets: `jarvis-1.1.0.vsix`, `jarvis_1.1.0_amd64.deb` and `jarvis-executor-1.1.0.tar.gz`, downloaded from the GitHub release, match `SHA256SUMS` (`sha256sum -c`), and `release-manifest.json` names the same release commit. The AppImage and Windows packages were not downloaded.
+
+Installed payloads on the release laptop do not match the published ones, so the installed-payload check is still open:
+
+- The installed `jarvis-desktop` 1.1.0 package (installed 17 December 2026 01:59) is internally intact (`dpkg --verify` reports nothing), but its file list differs from the published `.deb` in four entries: `dist/main.cjs`, `dist/webview.js`, `dist/style.css` and the packaged changelog. It is a local build that carries the same version number, not the release package.
+- The installed VS Code extension `saycraft-local.saycraft-vscode` 1.1.0 is a newer local development build, not the published VSIX.
+
+To close the check, install the published `.deb` and VSIX (which replaces those local builds), then compare again; or accept local builds as the installed state and record that instead. This is an owner decision because it replaces newer local builds with older published ones.
+
 ## Remaining platform boundaries
 
 As for 1.0.0: actual Windows provider sign-in, hardware microphone quality, phone-browser voice and external always-on executor acceptance require their devices and accounts (#35, #36, #39). The Chrome side panel's documented gaps are tracked in #42.

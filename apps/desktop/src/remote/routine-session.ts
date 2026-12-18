@@ -39,7 +39,8 @@ export function routineSession(task: SessionTask, platform: Platform, ceiling: (
       signal.addEventListener('abort', stop, { once: true });
       try {
         signal.throwIfAborted();
-        await panel.sendRemote(task.prompt, { via: 'telegram', ...(task.mode === 'full' ? { modeCeiling: 'full' as const, unattended: true, ...(task.allow ? { allow: task.allow } : {}) } : { modeCeiling: ceiling() }) });
+        await panel.sendRemote(task.prompt, { via: 'telegram', ...(task.mode === 'full' ? { modeCeiling: 'full' as const, unattended: true, ...(task.allow ? { allow: task.allow } : {}) } : { modeCeiling: ceiling() }),
+          ...(task.outputSchema ? { outputSchema: task.outputSchema } : {}) });
         signal.throwIfAborted();
         if (!finished) throw new Error('The routine produced no completion status.');
         if (finished.outcome !== 'done') {

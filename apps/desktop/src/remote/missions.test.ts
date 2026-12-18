@@ -308,3 +308,67 @@ test('a mission workdir carries into every agent turn and verification, while th
   assert.ok(g.specs.every(spec => !('workdir' in spec)), 'plain missions build specs without a workdir');
   assert.deepEqual(plain, ['/repos/app', '/repos/app'], 'plain missions verify in the repository path');
 });
+
+const result = (extra: Record<string, unknown> = {}) => JSON.stringify({ version: 1, status: 'done', summary: 'Fixed the bound.', blockedReason: '', checks: [{ command: 'npm test', passed: true }],
+  roadmapAdd: [], roadmapDrop: [], notes: [], questions: [], ...extra });
+
+test('steps ask Claude and Codex for the JSON step result, never Antigravity, and the request changes nothing else', async context => {
+  for (const agent of ['claude', 'codex', 'antigravity'] as const) {
+    const f = await fixture(context); await f.create({ agent, mode: 'full', allow: { branches: true } });
+    f.reply(plan([{ title: 'Fix', instructions: 'Fix it.' }])); await f.missions.tick(); await f.missions.decide('fix-bug', undefined, 'approve');
+    f.reply(agent === 'antigravity' ? 'Fixed.\nSTEP RESULT: done' : `Fixed.\n\n${result()}`); await f.missions.tick();
+    const [planner, step] = f.specs;
+    assert.equal(planner!.outputSchema, undefined, 'planning keeps its own JSON plan');
+    assert.equal(!!step!.outputSchema, agent !== 'antigravity', `${agent} step result request`);
+    // The same spec as before step results apart from the schema: mode and allowances are untouched.
+    assert.equal(step!.mode, 'full'); assert.deepEqual(step!.allow, { branches: true });
+    const { outputSchema: _schema, ...rest } = step!;
+    assert.deepEqual(Object.keys(rest).sort(), ['agent', 'allow', 'id', 'mode', 'name', 'prompt', 'repository', 'repositoryPath', 'session']);
+    if (agent === 'antigravity') assert.doesNotMatch(step!.prompt, /JSON step result/);
+    else assert.match(step!.prompt, /JSON step result \(version 1\)[\s\S]*"STEP RESULT: done"/, 'the text markers stay the fallback');
+    const recorded = f.missions.find('fix-bug').steps[0]!;
+    assert.equal(recorded.state, 'claimed');
+    assert.deepEqual([recorded.result?.path, recorded.result?.requested], agent === 'antigravity' ? ['text', false] : ['structured', true]);
+  }
+});
+
+test('a structured result carries its questions and blocked reason; an unreadable result asks the owner instead of guessing', async context => {
+  const f = await fixture(context);
+  const results: string[] = [];
+  Object.assign(f.host, { result: (_mission: Mission, step: Mission['steps'][number]) => results.push(`${step.id}:${step.result?.path}`) });
+  await f.create();
+  f.reply(plan([{ title: 'One', instructions: 'First.', verify: 'npm test' }, { title: 'Two', instructions: 'Second.' }, { title: 'Three', instructions: 'Third.' }]));
+  await f.missions.tick(); await f.missions.decide('fix-bug', undefined, 'approve');
+  f.reply(`Looked at it.\n\n${result({ questions: ['Keep page size 20?'] })}`); await f.missions.tick();
+  let mission = f.missions.find('fix-bug');
+  assert.equal(mission.steps[0]!.state, 'verified', 'Jarvis still runs the verification itself');
+  assert.match(mission.steps[0]!.report!, /Looked at it\.\n\nFixed the bound\./); assert.doesNotMatch(mission.steps[0]!.report!, /"version"/);
+  assert.match(mission.log.map(item => item.text).join('\n'), /Step 1 asks you: Keep page size 20\?/);
+
+  // A JSON result of another version is not guessed at: the step waits for the owner.
+  f.reply(`Done.\n\n${result({ version: 2 })}`); await f.missions.tick();
+  mission = f.missions.find('fix-bug');
+  assert.equal(mission.steps[1]!.state, 'failed'); assert.equal(mission.decision!.kind, 'step-failed'); assert.deepEqual(mission.decision!.options, ['retry', 'skip', 'abort']);
+  assert.match(mission.decision!.text, /could not read its result \(its JSON result was invalid \(version 2/);
+  assert.equal(mission.steps[1]!.result?.path, 'malformed');
+  f.reply(`Checked again.\n\n${result()}`);
+  await f.missions.decide('fix-bug', undefined, 'retry'); await f.missions.tick();
+  assert.match(f.specs.at(-1)!.prompt, /Jarvis could not read the step result: /, 'the retry tells the agent why');
+  assert.equal(f.missions.find('fix-bug').steps[1]!.state, 'claimed');
+
+  f.reply(`Stuck.\n\n${result({ status: 'blocked', blockedReason: 'needs credentials' })}`); await f.missions.tick();
+  mission = f.missions.find('fix-bug');
+  assert.match(mission.decision!.text, /blocked: needs credentials/);
+  await f.missions.decide('fix-bug', undefined, 'skip'); await f.missions.tick();
+  assert.match(f.reports.at(-1)!, /Questions from the agent:\n- Step 1: Keep page size 20\?/);
+  assert.deepEqual(results, ['1:structured', '2:malformed', '2:structured', '3:structured']);
+});
+
+test('a text reply without a STEP RESULT line is not taken as done', async context => {
+  const f = await fixture(context); await f.create({ agent: 'antigravity' });
+  f.reply(plan([{ title: 'Fix', instructions: 'Fix it.', verify: 'npm test' }])); await f.missions.tick(); await f.missions.decide('fix-bug', undefined, 'approve');
+  f.reply('I think it mostly works now.'); await f.missions.tick();
+  const mission = f.missions.find('fix-bug');
+  assert.equal(mission.steps[0]!.state, 'failed'); assert.deepEqual(f.verified, [], 'nothing is verified on a guess');
+  assert.match(mission.decision!.text, /no "STEP RESULT" line/);
+});

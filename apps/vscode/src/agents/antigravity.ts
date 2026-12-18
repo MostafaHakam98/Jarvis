@@ -4,10 +4,12 @@ import { childEnv } from './env.js';
 import { createInterface } from 'node:readline';
 import type { Interface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
+import { homedir } from 'node:os';
+import { isAbsolute, relative } from 'node:path';
 import { ActionFailure } from '@jarvis/audio/errors';
 import { launcher, locate } from './locate.js';
 import { loginLink } from './auth.js';
-import { clip, LIMIT_TEXT, UsageLimitReached, type AccountAction, type Agent, type AgentCatalog, type Completion, type Connection, type Conversation, type Effort, type HistoryMessage, type ModelChoice, type SkillChoice, type TurnHooks, type TurnInput, type UsageWindow } from './types.js';
+import { clip, LIMIT_TEXT, UsageLimitReached, type AccountAction, type Agent, type AgentCatalog, type Completion, type Connection, type Conversation, type Effort, type HistoryMessage, type ModelChoice, type SkillChoice, tidyCommand, type TurnHooks, type TurnInput, type UsageWindow } from './types.js';
 import { promptCache, VOICE_PREFIX } from './usage.js';
 import { sortEfforts } from '../composer-options.js';
 
@@ -34,6 +36,17 @@ export function antigravityFailure(error: Json): ActionFailure {
   const detail = `${error.message ?? ''} ${typeof error.data === 'string' ? error.data : JSON.stringify(error.data ?? '')}`;
   if (error.code === -32000 && /auth/i.test(detail)) return new ActionFailure('Antigravity: sign in from Accounts, or run "agy" once in a terminal.');
   return error.code === 429 || LIMIT_TEXT.test(detail) ? new UsageLimitReached(message) : new ActionFailure(message);
+}
+/** agy also writes a used-up quota as the reply itself ("Individual quota reached ... Resets in 4h11m10s") and ends the turn normally. */
+const QUOTA_REPLY = /^\W*(?:[\w-]+\s+){0,3}(?:quota|usage limit|rate limit)\s+(?:reached|exceeded|exhausted)\b/i;
+const RESETS_IN = /\bresets?\s+in\s+([^.\n]*)/i;
+const UNIT_MS: Record<string, number> = { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000 };
+/** The usage limit a short reply announces, with its reset time (epoch ms) when it says one; undefined for an ordinary reply. */
+export function antigravityQuotaReply(reply: string, now = Date.now()): UsageLimitReached | undefined {
+  const text = reply.trim(); const resets = RESETS_IN.exec(text)?.[1] ?? '';
+  if (!text || text.length > 600 || !(QUOTA_REPLY.test(text) || (resets && LIMIT_TEXT.test(text)))) return undefined;
+  const wait = [...resets.matchAll(/(\d+)\s*([dhms])/gi)].reduce((total, match) => total + Number(match[1]) * UNIT_MS[match[2]!.toLowerCase()]!, 0);
+  return new UsageLimitReached(`Antigravity usage limit reached. ${text}`, wait ? now + wait : undefined);
 }
 
 /** ACP uses newline-delimited JSON-RPC 2.0, including requests from the agent for permission. */
@@ -104,6 +117,30 @@ const toolDetail = (call: Json) => {
   if (typeof input?.CommandLine === 'string') return input.CommandLine;
   return input && typeof input === 'object' ? JSON.stringify(input, null, 1) : '';
 };
+/** Jarvis titles per ACP tool-call kind, so a step gets its icon and its place in the summary ("Read 2 files"). */
+const KIND_TITLES: Record<string, string> = { read: 'Read', edit: 'Edit', delete: 'Edit', move: 'Edit', execute: 'Run', search: 'Search', fetch: 'Fetch', think: 'Plan' };
+const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/**
+ * A tool row for an ACP tool call. agy titles are raw ("File Desktop/app/src/a.ts", a whole command, `"query" on Web`):
+ * the kind names the step and the title becomes its detail, with paths shown from the workspace root. fullDetail keeps
+ * the full path (the call's location, else agy's own title) for the tooltip. kind: the call's kind, remembered from an
+ * earlier update when this one does not repeat it.
+ */
+export function antigravityStep(call: Json, cwd: string, kind: unknown = call.kind, home = homedir()): { title?: string; detail?: string; fullDetail?: string } {
+  const raw = typeof call.title === 'string' ? call.title.trim() : '';
+  const title = typeof kind === 'string' ? KIND_TITLES[kind] : undefined;
+  if (!title) return raw ? { title: raw } : {};
+  if (!raw) return { title };
+  let detail = tidyCommand(raw, cwd);
+  // agy names files from the home folder; inside the workspace, the path from its root is enough.
+  const fromHome = cwd && home ? relative(home, cwd) : '';
+  if (fromHome && !fromHome.startsWith('..') && !isAbsolute(fromHome)) {
+    detail = detail.replace(new RegExp(`(^|[\\s"'=])${escape(fromHome)}(?:/|(?=[\\s"']|$))`, 'g'), (match, before: string) => match.endsWith('/') ? before : `${before}.`);
+  }
+  const location = (call.locations ?? []).find((item: Json) => typeof item?.path === 'string' && isAbsolute(item.path))?.path as string | undefined;
+  const full = location ?? raw;
+  return { title, detail, ...(full !== detail ? { fullDetail: full } : {}) };
+}
 /** `agy usage --json` groups quota by model family; each bucket reports the fraction that remains. */
 export function antigravityWindows(report: Json): UsageWindow[] {
   return (report.command?.data?.groups ?? []).flatMap((group: Json) => (group.buckets ?? []).flatMap((bucket: Json) => {
@@ -296,6 +333,8 @@ export class AntigravityAgent implements Agent {
     let sessionId = input.conversationId;
     let text = ''; let thinking = ''; let sequence = 0;
     let accepting = false;
+    /** Each tool call's ACP kind: an update may carry only its status. */
+    const kinds = new Map<string, string>();
     /** Whether the turn produced anything visible: reply text or tool work. */
     let answered = false;
     const turnId = randomUUID();
@@ -317,7 +356,8 @@ export class AntigravityAgent implements Agent {
         answered = true;
         flush();
         const detail = toolDetail(update);
-        hooks.emit({ type: 'tool', id: update.toolCallId, ...(update.title ? { title: update.title } : {}),
+        if (typeof update.kind === 'string') kinds.set(update.toolCallId, update.kind);
+        hooks.emit({ type: 'tool', id: update.toolCallId, ...antigravityStep(update, input.cwd, kinds.get(update.toolCallId)),
           status: update.status === 'completed' ? 'done' : update.status === 'failed' ? 'error' : 'running', ...(detail ? { output: clip(detail, 6000) } : {}) });
       } else if (update.sessionUpdate === 'usage_update' && update.size > 0) {
         hooks.emit({ type: 'usage', usage: { contextPercent: Math.min(100, 100 * update.used / update.size) } });
@@ -365,6 +405,7 @@ export class AntigravityAgent implements Agent {
         ...(input.images ?? []).map(image => ({ type: 'image', mimeType: image.mimeType, data: image.base64 })),
       ] }, 0);
       this.instructions.set(sessionId, input.instructions ?? '');
+      const reply = text;
       flush();
       if (result.usage) {
         const cache = 'cachedReadTokens' in result.usage ? promptCache(result.usage.inputTokens, result.usage.cachedReadTokens, result.usage.cachedWriteTokens) : undefined;
@@ -374,6 +415,9 @@ export class AntigravityAgent implements Agent {
           ...(cache !== undefined ? { cache } : {}),
         } });
       }
+      // A quota notice written as the last reply is a refusal, not an answer: failover and the limit wait start from it.
+      const limited = signal.aborted ? undefined : antigravityQuotaReply(reply);
+      if (limited) throw limited;
       if (!signal.aborted && result.stopReason !== 'end_turn') throw new ActionFailure(`Antigravity stopped: ${result.stopReason || 'unknown reason'}.`);
       // A turn that ends with nothing is not an answer. Commands ("/", "$") may legitimately print nothing.
       if (!signal.aborted && !answered && !/^[/$]/.test(input.text.trim())) {

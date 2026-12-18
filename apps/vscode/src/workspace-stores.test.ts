@@ -573,10 +573,13 @@ test('a different repository at a path whose stores hold data keeps the path bou
 
 test('the first repository moved away after another one used its path is not offered the possibly mixed stores', async t => {
   const { root, storage, p, b } = await reusedPath(t);
-  // B opens at P (and its panes may write into P's stores), then B's folder goes away.
+  // The store check keeps P's stores closed for B, but a host opened them anyway (its check outlasted the wait),
+  // so B's panes may write into them: the host records B, then B's folder goes away.
   const owner = asking('move');
   const problems: string[] = [];
-  assert.deepEqual(await prepareWorkspaceStores({ storage, identity: b, folderPath: p, confirm: owner.confirm, now: clock, problem: text => problems.push(text) }), { kind: 'none' });
+  assert.equal((await prepareWorkspaceStores({ storage, identity: b, folderPath: p, confirm: owner.confirm, now: clock, problem: text => problems.push(text) })).kind, 'conflict');
+  assert.equal((await index(storage)).entries[p]?.contested, undefined);
+  assert.equal(await recordIdentity(storage, b, p, { now: clock, problem: text => problems.push(text) }), undefined);
   assert.equal(problems.length, 1);
   assert.equal((await index(storage)).entries[p]?.contested, true);
   await rm(p, { recursive: true, force: true });
@@ -641,7 +644,7 @@ test('a non-empty Telegram connection of the folder recorded at a path, or of th
   }
 });
 
-test('saved work in a separate work root keeps the binding when recorded through prepareWorkspaceStores', async t => {
+test('saved work in a separate work root keeps the stores closed and the binding through prepareWorkspaceStores', async t => {
   const root = await scratch(t);
   const storage = join(root, 'storage');
   const workStorage = join(root, 'work-storage');
@@ -650,10 +653,12 @@ test('saved work in a separate work root keeps the binding when recorded through
   new RecoveryStore(workStorage, p, 'main').save({ archiveId: 'x', agent: 'claude', queue: [request('r1')] });
   await rm(p, { recursive: true, force: true });
   const b = await repositoryIdentity(await repository(root, 'p', REMOTE, 'history B'));
-  // Without the work root, the profile storage looks empty and the path would be rebound.
-  assert.deepEqual(await prepareWorkspaceStores({ storage, workStorage, identity: b, folderPath: p, confirm: asking('move').confirm, now: clock, problem: () => {} }), { kind: 'none' });
+  // Without the work root, the profile storage looks empty, the stores would open and the path would be rebound.
+  const outcome = await prepareWorkspaceStores({ storage, workStorage, identity: b, folderPath: p, confirm: asking('move').confirm, now: clock, problem: () => {} });
+  assert.equal(outcome.kind, 'conflict');
+  assert.ok(outcome.kind === 'conflict' && outcome.reason.includes(workStoreDirectory(workStorage, p)), 'the reason names where the saved work is kept');
   assert.equal((await index(storage)).entries[p]?.key, a.key);
-  assert.equal((await index(storage)).entries[p]?.contested, true);
+  assert.equal((await index(storage)).entries[p]?.contested, undefined, 'B was not recorded, so A can still move its stores');
 });
 
 test('a move into a path recorded for a different repository with a non-empty Telegram connection is refused', async t => {
@@ -787,6 +792,153 @@ test('a move that fails after confirmation is reported, and a failing confirmati
   await assert.rejects(prepare(other, other.moved, broken.confirm), /dialog failed/);
   await nothingWritten(other);
   assert.equal((await index(other.storage)).entries[other.moved.path]?.key, other.moved.key);
+});
+
+test('path reuse never opens or rebinds A stores for B, and A can still recover every store', async t => {
+  const m = await movedRepository(t);
+  const binding = (await index(m.storage)).entries[m.old];
+  assert.ok(binding);
+  // B (same remote, other root commit) now sits at A's old path, whose stores hold A's chats, work and Telegram connection.
+  const b = await repositoryIdentity(await repository(join(m.old, '..'), 'old', REMOTE, 'B has different roots'));
+  assert.equal(b.path, m.old);
+  assert.equal(b.remote, m.moved.remote);
+  assert.notEqual(b.key, m.moved.key);
+  const owner = asking('move');
+  const problems: string[] = [];
+  const check = () => prepareWorkspaceStores({ storage: m.storage, workStorage: m.workStorage, identity: b, folderPath: b.path, confirm: owner.confirm, now: () => 7_000, problem: text => problems.push(text) });
+  const outcome = await check();
+  assert.equal(outcome.kind, 'conflict');
+  const reason = outcome.kind === 'conflict' ? outcome.reason : '';
+  assert.match(reason, /different repository/);
+  for (const kept of [chatStoreDirectory(m.storage, m.old), workStoreDirectory(m.workStorage, m.old), telegramStoreFile(m.storage, m.old)]) assert.ok(reason.includes(kept), kept);
+  assert.deepEqual(owner.asked, []);
+  assert.deepEqual(problems, []);
+  assert.deepEqual((await index(m.storage)).entries[m.old], binding, 'nothing is recorded for B');
+  assert.deepEqual(await tree(m.storage, m.workStorage), m.before);
+
+  // A, at its new folder, is still offered every store while B sits at the old path, and gets them.
+  assert.equal((await prepare(m, m.moved, owner.confirm)).kind, 'moved');
+  assert.deepEqual(owner.asked, [[m.old, m.moved.path]]);
+  assert.deepEqual(new HistoryStore(m.storage, m.moved.path).list().map(item => item.id), ['second', 'first']);
+  const aWork = new RecoveryStore(m.workStorage, m.moved.path, 'main');
+  assert.deepEqual(aWork.load()?.queue.map(item => item.id), ['r1', 'r2']); aWork.dispose();
+  const telegram = new JsonFile<DesktopState>(telegramStoreFile(m.storage, m.moved.path), { global: {}, folders: {} });
+  assert.equal(telegram.data.global.enabled, true);
+  assert.deepEqual(telegram.data.folders[m.moved.path], { 'jarvis.remotePane': 'main' });
+  // A's copies stay at the old path, so B is still refused there, and a direct record never rebinds them to B.
+  assert.equal((await check()).kind, 'conflict');
+  const moved = (await index(m.storage)).entries[m.old];
+  assert.equal(moved?.movedTo, m.moved.path);
+  assert.equal(await recordIdentity(m.storage, b, b.path, { workStorage: m.workStorage, now: () => 8_000, problem: () => {} }), undefined);
+  assert.equal((await index(m.storage)).entries[m.old]?.key, binding.key);
+  assert.deepEqual((await index(m.storage)).entries[m.old]?.rootCommits, binding.rootCommits);
+
+  // B moves on: nothing is offered to it and it starts with empty stores.
+  const bPath = join(m.old, '..', 'b-moved');
+  await rename(b.path, bPath);
+  const movedB = await repositoryIdentity(bPath);
+  assert.deepEqual(await prepare(m, movedB, owner.confirm), { kind: 'none' });
+  assert.equal(owner.asked.length, 1);
+  assert.deepEqual(new HistoryStore(m.storage, bPath).list(), []);
+  const bWork = new RecoveryStore(m.workStorage, bPath, 'main');
+  assert.equal(bWork.load(), undefined); bWork.dispose();
+  await assert.rejects(stat(telegramStoreFile(m.storage, bPath)), { code: 'ENOENT' });
+  const after = await tree(m.storage, m.workStorage);
+  for (const [path, bytes] of Object.entries(m.before)) assert.equal(after[path], bytes, path);
+});
+
+test('direct moves refuse another owner at a destination whose own target stores are empty, and stale or forged source ownership', async t => {
+  const m = await movedRepository(t);
+  const root = join(m.old, '..');
+  // Another repository was recorded at X, opened through a link whose Telegram connection holds data; X's own stores are empty.
+  const x = await repository(root, 'x', REMOTE, 'different root');
+  const link = join(root, 'x-link');
+  const other = await repositoryIdentity(x);
+  assert.ok(await recordIdentity(m.storage, other, link, { now: clock }));
+  await writeFile(telegramStoreFile(m.storage, link), JSON.stringify({ global: { enabled: true }, folders: {} }));
+  await rename(x, join(root, 'x-away'));
+  await rename(m.moved.path, x);
+  const moved = await repositoryIdentity(x);
+  assert.equal(moved.key, m.candidate.key);
+  m.before = await tree(m.storage, m.workStorage);
+  assert.equal(await findMovedStore({ ...query(m.storage, moved), workStorage: m.workStorage }), undefined, 'the other repository\'s stores are never offered as a destination');
+  const result = await moveStores(m.candidate, { identity: moved, folderPath: moved.path }, m);
+  assert.equal(result.moved, false);
+  assert.match(result.moved ? '' : result.reason, /recorded there before/);
+  assert.equal((await index(m.storage)).entries[x]?.key, other.key);
+  await nothingWritten(m);
+
+  // A caller cannot relabel the other repository's entry as this repository.
+  const recorded = (await index(m.storage)).entries[x];
+  assert.ok(recorded);
+  const third = join(root, 'third');
+  assert.equal((await moveStores({ ...recorded, key: moved.key }, { identity: { ...moved, path: third }, folderPath: third }, m)).moved, false);
+  await nothingWritten(m);
+});
+
+test('a move whose index update fails, or whose source changed during the copy, removes its copies', async t => {
+  for (const failure of ['index', 'source'] as const) {
+    const m = await movedRepository(t);
+    const problems: string[] = [];
+    // The old path holds another folder now, so the move asks who is there; for 'source' another window moved the stores meanwhile.
+    await mkdir(m.old);
+    const identityOf = async (path: string): Promise<RepositoryIdentity> => {
+      if (failure === 'source') {
+        const file = join(m.storage, IDENTITY_INDEX_FILE);
+        const current = await index(m.storage);
+        await writeFile(file, JSON.stringify({ ...current, entries: { ...current.entries, [m.old]: { ...current.entries[m.old]!, movedTo: join(m.old, '..', 'elsewhere') } } }));
+      }
+      return { kind: 'git', key: `git:${'d'.repeat(64)}`, path, rootCommits: ['a'.repeat(40)], remote: 'example.com/other', subpath: '' };
+    };
+    const now = failure === 'index' ? () => { throw new Error('the disk is full'); } : clock;
+    const result = await moveStores(m.candidate, target(m), { storage: m.storage, workStorage: m.workStorage, identityOf, now, problem: text => problems.push(text) });
+    assert.equal(result.moved, false, failure);
+    assert.match(result.moved ? '' : result.reason, /copies .* were removed/, failure);
+    assert.deepEqual(await tree(m.storage, m.workStorage), m.before, failure);
+    assert.deepEqual((await readdir(join(m.storage, 'chats'))).filter(name => name.startsWith('.')), [], failure);
+    assert.equal((await index(m.storage)).entries[m.moved.path], undefined, failure);
+    if (failure === 'index') { assert.equal(problems.length, 1); assert.equal((await index(m.storage)).entries[m.old]?.movedTo, undefined); }
+  }
+});
+
+test('identity refresh and a path fallback preserve move markers and store ownership', async t => {
+  const m = await movedRepository(t);
+  const owner = asking('move');
+  assert.equal((await prepare(m, m.moved, owner.confirm)).kind, 'moved');
+  const marked = (await index(m.storage)).entries[m.old];
+  assert.ok(marked?.movedTo);
+  const copy = (await index(m.storage)).entries[m.moved.path];
+  // The repository comes back to its old path, where the copies it left stay; they are not offered again.
+  await rename(m.moved.path, m.old);
+  const returned = await repositoryIdentity(m.old);
+  assert.deepEqual(await recordIdentity(m.storage, returned, returned.path, { now: () => 9_000 }), { ...marked, seenAt: 9_000 });
+  assert.deepEqual((await index(m.storage)).entries[m.old], { ...marked, seenAt: 9_000 });
+  assert.equal((await prepare(m, returned, owner.confirm)).kind, 'none');
+  assert.equal(owner.asked.length, 1);
+
+  // Git fails or times out there: the stores' owner cannot be confirmed, so they stay closed and nothing changes.
+  const before = await index(m.storage);
+  const fallback: RepositoryIdentity = { kind: 'path', key: `path:${sha256(m.old)}`, path: m.old };
+  const outcome = await prepare(m, fallback, owner.confirm);
+  assert.equal(outcome.kind, 'conflict');
+  assert.match(outcome.kind === 'conflict' ? outcome.reason : '', /could not confirm/);
+  assert.equal(owner.asked.length, 1);
+  assert.deepEqual(await index(m.storage), before);
+  assert.equal(await recordIdentity(m.storage, fallback, m.old), undefined);
+  assert.deepEqual(await index(m.storage), before);
+  assert.deepEqual((await index(m.storage)).entries[m.moved.path], copy);
+
+  // An index that cannot be read cannot confirm the owner either.
+  const file = join(m.storage, IDENTITY_INDEX_FILE);
+  const text = await readFile(file, 'utf8');
+  await rm(file); await mkdir(file);
+  const unread = await prepareWorkspaceStores({ storage: m.storage, workStorage: m.workStorage, identity: returned, folderPath: returned.path, confirm: owner.confirm, problem: () => {} });
+  assert.equal(unread.kind, 'conflict');
+  assert.match(unread.kind === 'conflict' ? unread.reason : '', /could not read/);
+  await rm(file, { recursive: true }); await writeFile(file, text);
+  assert.deepEqual(await index(m.storage), before);
+  const after = await tree(m.storage, m.workStorage);
+  for (const [path, bytes] of Object.entries(m.before)) assert.equal(after[path], bytes, path);
 });
 
 // The order of the store check and the Jarvis view, with a short injected wait.

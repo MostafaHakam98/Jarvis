@@ -30,7 +30,8 @@ export type HostMessage =
   | { type: 'mcpList'; agent: import('./agents/types.js').AgentId; servers: import('./mcp-manager.js').McpServer[]; error?: string }
   | { type: 'mcpAuth'; state: import('./mcp-manager.js').McpAuthState }
   | { type: 'browserPreviewState'; open: boolean; url: string }
-  | { type: 'checkpointReady'; id: string }
+  /** id: the last task's checkpoint when that task changed files; without one, Review changes is hidden. */
+  | { type: 'checkpointReady'; id?: string }
   | { type: 'checkpointList'; items: import('./checkpoints.js').CheckpointSummary[] }
   | { type: 'checkpointReview'; review: import('./checkpoints.js').CheckpointReview }
   | { type: 'account'; state: AccountState }
@@ -161,6 +162,8 @@ export interface AutopilotItemView {
   id: string; text: string; kind: 'task' | 'gate'; state: import('../../desktop/src/remote/autopilot-policy.js').ItemState; source: 'roadmap' | 'jarvis' | 'review' | 'endpoint';
   until?: string; note?: string; verdict?: string; commit?: string; reviewNote?: string; summary?: string; detail?: string; startedAt?: number; endedAt?: number;
   mission?: { name: string; state: string; agent: AgentId; steps: { title: string; state: string }[]; waiting?: string };
+  /** What the item cost, from the outcome ledger: tokens (unknown where unreported), turns, agent time and the review verdict. */
+  cost?: string;
 }
 export interface AutopilotDecisionView { id: string; kind: string; text: string; options: { value: string; label: string }[]; createdAt: number; mission?: string; stop?: boolean }
 export interface AutopilotView {
@@ -177,6 +180,8 @@ export interface AutopilotView {
   log: { at: number; text: string; level: 'info' | 'good' | 'warn' | 'bad' }[];
   progress: { done: number; total: number; failed: number; waiting: number };
   createdAt: number; startedAt?: number; finishedAt?: number; deadlineAt?: number; usedMinutes: number; quotaUntil?: number; nextDigestAt?: number;
+  /** The Autopilot total from the outcome ledger, and the minutes this run has waited for you. */
+  cost?: string; waitedMinutes?: number;
 }
 export interface AutopilotSnapshot {
   paired: boolean; connected: boolean; autoAllowed: boolean; repositories: string[]; currentRepository?: string;
@@ -208,13 +213,14 @@ export const AutopilotSpecSchema = z.object({
  * The Autopilot view's requests. check: readiness without starting. draft: define the workflow together with an agent.
  * startWorktree: the dirty-main-checkout way out; creates a worktree on the Autopilot's branch under .tmp/ and starts there.
  * Like start, it may carry the editor's spec, which the host saves before starting; without one it starts with the saved settings.
+ * report: the run's outcome report as Markdown, copied to the clipboard or saved where you choose outside the repository (deliver).
  */
 export const AutopilotRequestSchema = z.object({
   type: z.literal('autopilot'),
-  action: z.enum(['status', 'chat', 'save', 'check', 'start', 'startWorktree', 'pause', 'resume', 'stop', 'remove', 'decide', 'item', 'draft', 'preview', 'ping', 'allowAuto']),
+  action: z.enum(['status', 'chat', 'save', 'check', 'start', 'startWorktree', 'pause', 'resume', 'stop', 'remove', 'decide', 'item', 'draft', 'preview', 'ping', 'allowAuto', 'report']),
   name: z.string().min(1).max(28).optional(), spec: AutopilotSpecSchema.optional(),
   decision: z.string().max(20).optional(), option: z.enum(['approve', 'replan', 'continue', 'retry', 'skip', 'abort', 'extend', 'done', 'apply', 'ignore', 'fix', 'finish']).optional(),
-  item: z.string().max(20).optional(), itemAction: z.enum(['skip', 'retry']).optional(),
+  item: z.string().max(20).optional(), itemAction: z.enum(['skip', 'retry']).optional(), deliver: z.enum(['copy', 'save']).optional(),
   draft: z.object({ repository: z.string().min(1).max(50), agent: agentId, endpoint: z.string().max(2000).optional(), notes: z.string().max(3000).optional(),
     roadmapFile: z.string().max(200).optional(), roadmapSection: z.string().max(120).optional(), current: z.string().max(6000).optional() }).optional(),
   preview: z.object({ repository: z.string().min(1).max(50), roadmapFile: z.string().min(1).max(200), roadmapSection: z.string().max(120).optional() }).optional(),

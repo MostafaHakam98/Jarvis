@@ -6,7 +6,7 @@ import { VOICE_KEY } from './voice.js';
 import { renderWorkspace } from './view.js';
 import { MAX_IMAGE_BYTES, readSelectedFiles } from './attachments.js';
 import { repositoryIdentity } from './repository-identity.js';
-import { createStoreGate, forgetDeclines, prepareWorkspaceStores, type MoveAnswer } from './workspace-stores.js';
+import { createStoreGate, forgetDeclines, prepareWorkspaceStores, recordIdentity, type MoveAnswer } from './workspace-stores.js';
 import type { EditorContext, Platform, PickItem, Secrets } from './platform.js';
 import { EditorContext as EditorContextSource } from './editor-context.js';
 import type { ContextRef } from './context-format.js';
@@ -18,16 +18,18 @@ const STORE_WAIT_MS = 15_000;
  * When this window's folder moved, offer once to copy its chats, saved work and Telegram connection from
  * the old path, before those stores open; then record the folder's identity. `offer` is asked right before
  * the offer is shown: false means the Jarvis view already opened the stores, so the offer is dismissed
- * without showing it and comes back on the next window load. Never rejects: every error is logged and the
- * stores open as they are.
+ * without showing it and comes back on the next window load. Resolves to the reason the stores must stay
+ * closed when they hold data of another repository (or their owner cannot be confirmed), otherwise to
+ * undefined. Never rejects: every error is logged and the stores open as they are.
  */
-async function prepareStores(context: vscode.ExtensionContext, offer: () => boolean): Promise<void> {
+async function prepareStores(context: vscode.ExtensionContext, offer: () => boolean): Promise<string | undefined> {
   const folder = vscode.workspace.workspaceFolders?.[0];
-  if (!folder || !vscode.workspace.isTrusted || process.env.JARVIS_SMOKE) return;
+  if (!folder || !vscode.workspace.isTrusted || process.env.JARVIS_SMOKE) return undefined;
   try {
     const identity = await repositoryIdentity(folder.uri.fsPath);
+    const storage = context.globalStorageUri.fsPath;
     const outcome = await prepareWorkspaceStores({
-      storage: context.globalStorageUri.fsPath, identity, folderPath: folder.uri.fsPath,
+      storage, identity, folderPath: folder.uri.fsPath,
       confirm: async (oldPath, newPath): Promise<MoveAnswer> => {
         if (!offer()) {
           console.info(`Jarvis postponed the offer to move the data of ${oldPath} to the next window load: the Jarvis view already opened this folder's stores.`);
@@ -40,6 +42,15 @@ async function prepareStores(context: vscode.ExtensionContext, offer: () => bool
         return answer === 'Move' ? 'move' : answer === "Don't move" ? 'decline' : 'dismiss';
       },
     });
+    if (outcome.kind === 'conflict') {
+      // `offer()` holds the view until this check ends; false means a slow check let the view open the stores
+      // already. Then they may now mix two repositories: recording this folder marks them contested, so
+      // they are never offered for a move, and a reload keeps them closed.
+      const opened = !offer();
+      if (opened) await recordIdentity(storage, identity, folder.uri.fsPath);
+      void vscode.window.showWarningMessage(opened ? `${outcome.reason} The Jarvis view opened before this check finished: reload the window to close it.` : outcome.reason);
+      return opened ? undefined : outcome.reason;
+    }
     if (outcome.kind === 'failed') void vscode.window.showErrorMessage(`Jarvis could not move the data of ${outcome.from}: ${outcome.reason}`);
     else if (outcome.kind === 'moved') {
       // The pane layout is workspace state of the old folder; reopen every pane whose work was copied before
@@ -49,6 +60,13 @@ async function prepareStores(context: vscode.ExtensionContext, offer: () => bool
       void vscode.window.showInformationMessage(`Jarvis copied ${outcome.chats} chat(s), ${outcome.work} saved work record(s)${outcome.telegram ? ' and the Telegram connection' : ''} from ${outcome.from}. The old copy stays there.${left}`);
     }
   } catch (error) { console.warn('Jarvis could not check whether this folder moved:', error); }
+  return undefined;
+}
+
+/** The Jarvis view of a window whose folder's stores stay closed: the reason as plain text, no script. */
+function closedStoresPage(reason: string): string {
+  const text = reason.replace(/[&<>"]/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[character]!);
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none';"></head><body><h3>Jarvis did not open this folder's data</h3><p>${text}</p><p>Reload the window once the data has been moved, or when the reason above says to check again.</p></body></html>`;
 }
 
 /** Saycraft became Jarvis: copy settings people chose under saycraft.* once. The old values are left in place. */
@@ -209,8 +227,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<{ pane
   // One check per activation. The stores open after it, or after STORE_WAIT_MS when Git is slow; once the
   // move offer is on screen, they wait for the answer and the copy, so they never open in the middle of it.
   // Once they opened after the wait, the offer is not shown in this window (see createStoreGate).
+  // When the stores hold another repository's data, they never open in this window (`storesClosed`).
   const storeGate = createStoreGate(STORE_WAIT_MS);
-  storeGate.done(prepareStores(context, () => storeGate.offer()));
+  let storesClosed: string | undefined;
+  storeGate.done(prepareStores(context, () => storeGate.offer()).then(reason => { storesClosed = reason; }));
   const waitForStores = () => storeGate.wait();
 
   let viewCreated: (() => void) | undefined;
@@ -280,6 +300,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<{ pane
         await waitForStores();
         closed.dispose();
         if (disposed) return;
+        if (storesClosed) {
+          // No chat, saved work or Telegram connection opens; commands that need the view find none.
+          view.webview.html = closedStoresPage(storesClosed);
+          viewCreated?.(); viewCreated = undefined;
+          return;
+        }
         telegram?.dispose(); panel?.dispose();
         const platform = vscodePlatform(context, view, () => vscode.window.activeTextEditor ?? sourceEditor, editorSource);
         platform.connections = { connect: async pane => { await telegram?.connect(pane); }, show: async () => { await telegram?.show(); } };

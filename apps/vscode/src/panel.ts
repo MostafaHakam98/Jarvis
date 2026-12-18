@@ -126,8 +126,10 @@ export class JarvisPanel {
           if (!config.get('checkpointsEnabled', true)) return undefined;
           const run = await this.checkpoints?.begin(text); if (!run) return undefined;
           return { ...(run.coverage.limited ? { notice: 'Checkpoint coverage is limited: ' + run.coverage.captured + ' files captured, ' + run.coverage.excluded + ' excluded. Files with uncommitted changes come first, then source files, smallest first, within the ' + checkpointBudget() + ' budget. Review Code checkpoints for the exclusions; excluded files cannot be restored.' } : {}), finish: async () => {
-            await run.finish(); await platform.workspaceState.update('jarvis.lastCheckpoint', run.id);
-            this.post({ type: 'checkpointReady', id: run.id });
+            // Review changes is offered for a task that changed files; one that changed nothing (a refused turn) hides it.
+            const id = await run.finish() ? run.id : undefined;
+            await platform.workspaceState.update('jarvis.lastCheckpoint', id);
+            this.post({ type: 'checkpointReady', ...(id ? { id } : {}) });
           } };
         }, journal, () => config.get<string>('remoteModeCeiling', 'ask') === 'auto' ? 'auto' : 'ask', this.failover(), platform.turnContext,
         (skills, target) => skills.flatMap(skill => {
@@ -776,7 +778,7 @@ export class JarvisPanel {
   async sendRemote(text: string, remote: RemoteRequest): Promise<void> {
     const chat = this.chat;
     if (!chat) throw new ActionFailure('No project folder is open on the desktop.');
-    return chat.send(text, remote.voice === true, { skills: selectedSkills(text, this.catalogs[chat.state.agent].skills) }, remote);
+    return chat.send(text, remote.voice === true, { skills: selectedSkills(text, this.catalogs[chat.state.agent].skills), ...(remote.outputSchema ? { outputSchema: remote.outputSchema } : {}) }, remote);
   }
   /** Names of what the editor offers, never contents. Not queued: only the latest snapshot matters. */
   private postContext() {

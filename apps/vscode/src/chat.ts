@@ -6,7 +6,7 @@ import type { HistorySnapshot } from './history.js';
 import { inactiveEntries } from './history.js';
 import { ActionFailure } from '@jarvis/audio/errors';
 import { unattendedRefusal, type UnattendedAllow } from './unattended.js';
-import { clip, SignInRequired, UsageLimitReached, type Agent, type AgentEvent, type AgentId, type RunOptions, type Answer, type Ask, type Mode, type ToolStatus, type ImageInput, type Usage } from './agents/types.js';
+import { clip, LIMIT_TEXT, SignInRequired, UsageLimitReached, type Agent, type AgentEvent, type AgentId, type RunOptions, type Answer, type Ask, type Mode, type ToolStatus, type ImageInput, type Usage } from './agents/types.js';
 import { imageUrl } from './attachments.js';
 import { brief, worthRefining, type Refiner } from './refine.js';
 import { doing } from './activity.js';
@@ -20,7 +20,7 @@ export type Entry = (
   | { kind: 'user'; id: string; text: string; attachments: string[]; history?: boolean; refined?: string; refinedBy?: string; via?: string; voice?: boolean; promptId?: string }
   | { kind: 'assistant'; id: string; text: string; history?: boolean }
   | { kind: 'thinking'; id: string; text: string }
-  | { kind: 'tool'; id: string; title: string; detail?: string; status: ToolStatus; output?: string }
+  | { kind: 'tool'; id: string; title: string; detail?: string; fullDetail?: string; status: ToolStatus; output?: string }
   | { kind: 'ask'; id: string; ask: Ask; state: 'pending' | 'answered' | 'expired'; answer?: Answer }
   | { kind: 'notice'; id: string; text: string; tone: 'info' | 'error' }
   | { kind: 'done'; id: string; text: string }
@@ -136,6 +136,8 @@ interface Queued {
   /** Set while the user edits the item: what Cancel restores. The queue waits for this item until the edit ends. */
   editing?: { text: string; attachments: Attachment[] };
   interrupted?: boolean;
+  /** The provider's reply to this request is complete; only background work it started kept the turn open. */
+  answered?: boolean;
 }
 /** Clipboard images commonly all arrive as image.png. Only replace text context by label. */
 function withAttachment(list: Attachment[], attachment: Attachment): Attachment[] {
@@ -155,7 +157,8 @@ export function clampMode(mode: Mode, ceiling?: Mode): Mode { return ceiling && 
 /** voice: the words came from a voice note, so prompt enhancement treats them as spoken. */
 /** unattended: a local Autopilot turn allowed to run in full (Jarvis approves within its refusal list). The phone never sets it. */
 /** allow: what the Autopilot's owner permitted beyond the refusal list (unattended turns only). */
-export interface RemoteRequest { via: string; modeCeiling: Mode; voice?: boolean; attachments?: Attachment[]; unattended?: boolean; allow?: UnattendedAllow }
+/** outputSchema: the JSON Schema a background mission step asks its final reply to follow (see RunOptions). */
+export interface RemoteRequest { via: string; modeCeiling: Mode; voice?: boolean; attachments?: Attachment[]; unattended?: boolean; allow?: UnattendedAllow; outputSchema?: Record<string, unknown> }
 
 /** One conversation with one agent at a time. Owns the transcript shown in the view and the turn lifecycle. */
 export class Chat {
@@ -260,14 +263,30 @@ export class Chat {
     return { archiveId: this.archiveId, title: next, sessions: this.sessionIdentity.sessions };
   }
   get transcript(): Entry[] { return this.entries; }
-  /** Restore intent, never live processes or approvals. Even quota retries wait for a fresh operator decision. */
+  /**
+   * Restore intent, never live processes or approvals. Even quota retries wait for a fresh operator decision.
+   * The request that was running comes back as follows:
+   * - answered (its reply was complete and only background work kept the turn open): not queued again;
+   * - never handed to the provider (no saved `request`, so it stopped during enhancement): queued as written;
+   * - otherwise: interrupted, needing an explicit retry, because it may already have performed actions.
+   */
   restoreWork(saved: WorkRecovery) {
     this.idle();
     if (!saved.queue.length && !saved.active) return;
     const handoff = saved.archiveId === this.archiveId && saved.agent === this.agent && !saved.conversation ? this.handoff : undefined;
     this.archiveId = saved.archiveId; this.agent = saved.agent;
     this.conversation = saved.conversation; this.handoff = saved.handoff ?? handoff;
-    this.queue = structuredClone([...(saved.active ? [{ ...saved.active, interrupted: true }] : []), ...saved.queue]) as Queued[];
+    const active = saved.active;
+    const answered = active?.answered ? active : undefined;
+    const requeued = active && !answered ? (active.request === undefined ? [active] : [{ ...active, interrupted: true }]) : [];
+    this.queue = structuredClone([...requeued, ...saved.queue]) as Queued[];
+    if (answered) {
+      this.notice(`Your last request was answered before Jarvis closed, so it was not queued again: "${clip(answered.text.trim(), 120)}". `
+        + 'Background work it had started may have stopped with Jarvis: check the transcript and files.', 'info');
+      // Drop it from the journal now, so the next restart does not report it again.
+      try { this.saveWork(); } catch (error) { this.recoveryProblem(error instanceof Error ? error.message : String(error)); return; }
+    }
+    if (!this.queue.length) { this.changed(); return; }
     for (const item of this.queue) {
       if (item.interrupted) item.continuation = true;
       // An editor open at shutdown reopens as the last saved request, not as an abandoned editing lock.
@@ -276,7 +295,9 @@ export class Chat {
     }
     this.queuePaused = true;
     this.next = this.queue.reduce((latest, item) => Math.max(latest, Number(/^e(\d+)$/.exec(item.id)?.[1] ?? 0)), this.next);
-    this.notice('Saved work recovered and paused. Review queued requests and attachments, then Resume. Interrupted requests may already have performed actions: check the transcript, files and checkpoints before allowing a retry.', 'info');
+    this.notice(this.queue.some(item => item.interrupted)
+      ? 'Saved work recovered and paused. Review queued requests and attachments, then Resume. Interrupted requests may already have performed actions: check the transcript, files and checkpoints before allowing a retry.'
+      : `Saved work recovered and paused. ${requeued.length ? 'The request that was starting had not reached the provider yet, so it is queued as written. ' : ''}Review queued requests and attachments, then Resume.`, 'info');
     this.changed();
   }
   recoveryProblem(message: string) { this.recoveryBlocked = message; this.queuePaused = true; this.notice(message, 'error'); this.changed(); }
@@ -791,6 +812,7 @@ export class Chat {
       else if (error instanceof UsageLimitReached) {
         outcome = error;
         if (sent !== undefined) item.request = sent;
+        if (progressed) progressed = this.dropLimitReply(user.id);
         // Work the agent already did stays in the session; the retry picks it up rather than starting over.
         if (progressed) item.continuation = true;
         else item.userEntryId = user.id;
@@ -826,6 +848,20 @@ export class Chat {
     return outcome;
   }
 
+  /**
+   * The provider also wrote the limit as the turn's last reply ("You've hit your 5-hour limit"), which the limit notice
+   * repeats: keep only the notice. Returns whether the turn still shows work (text or tools) a retry continues from.
+   */
+  private dropLimitReply(userId: string): boolean {
+    const start = this.entries.findIndex(entry => entry.id === userId);
+    if (start < 0) return true;
+    const last = this.entries.slice(start + 1).reverse().find(entry => (entry.kind === 'assistant' || entry.kind === 'tool') && !entry.workerId);
+    if (last?.kind === 'assistant' && last.text.trim().length <= 600 && LIMIT_TEXT.test(last.text)) {
+      this.entries = this.entries.filter(entry => entry !== last);
+      this.publish({ type: 'entries', entries: this.entries });
+    }
+    return this.entries.slice(start + 1).some(entry => entry.kind === 'assistant' || entry.kind === 'tool');
+  }
   /**
    * A usage limit refused the turn: continue at once on another account or provider when the host has one free. The
    * refused request stays first in the queue and runs again there.
@@ -1007,7 +1043,7 @@ export class Chat {
         const entry = this.entries.find(item => item.id === event.id);
         const base = entry?.kind === 'tool' ? entry : { kind: 'tool' as const, id: event.id, title: 'Tool', status: event.status, ...(workerId ? { workerId } : {}) };
         const merged: Entry = { ...base, status: event.status,
-          ...(event.title ? { title: event.title } : {}), ...(event.detail ? { detail: event.detail } : {}), ...(event.output !== undefined ? { output: event.output } : {}) };
+          ...(event.title ? { title: event.title } : {}), ...(event.detail ? { detail: event.detail } : {}), ...(event.fullDetail ? { fullDetail: event.fullDetail } : {}), ...(event.output !== undefined ? { output: event.output } : {}) };
         if (entry) this.replace(merged); else this.add(merged);
         this.status = event.status === 'running' ? `${doing(merged.title)}${merged.detail ? ` ${merged.detail}` : ''}…` : 'Working…';
         this.changed();
@@ -1035,6 +1071,13 @@ export class Chat {
           this.notice(`${agent} replied, and left ${labels.length === 1 ? 'background work' : `${labels.length} background tasks`} running: ${labels.join('; ')}. `
             + `${agent} continues by itself when ${labels.length === 1 ? 'it finishes' : 'they finish'}, so this chat stays busy and queued requests wait. `
             + 'Send now or Stop ends the wait and stops that work.', 'info');
+        }
+        // Journal that the request was answered, so a crash while background work runs does not bring it back as unsent.
+        const active = this.journalActive;
+        if (labels.length && active && !active.answered) {
+          active.answered = true;
+          // Best effort: if the journal cannot be written, recovery falls back to treating the request as interrupted.
+          try { this.saveWork(); } catch { /* saveWork pauses the queue; the save after this turn reports the problem. */ }
         }
         this.background = labels;
         this.status = labels.length ? `Waiting for ${labels.length === 1 ? labels[0] : `${labels.length} background tasks`}…` : 'Working…';

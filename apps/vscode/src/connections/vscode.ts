@@ -4,6 +4,7 @@ import { Agent } from 'undici';
 import { createHash } from 'node:crypto';
 import { SleepInhibitor } from '../sleep-inhibitor.js';
 import { basename, join } from 'node:path';
+import { homedir } from 'node:os';
 import { TelegramConnection } from './telegram.js';
 import { telegramStoreFile } from '../workspace-stores.js';
 import { JsonFile, memento } from '../../../desktop/src/store.js';
@@ -59,6 +60,9 @@ export class ExtensionTelegram {
       awayChanged: away => this.post({ type: 'awayStatus', away }),
       routinesChanged: routines => this.post({ type: 'routinesStatus', routines }),
       autopilotChanged: message => this.post(message),
+      // Outcome reports: the clipboard, or a Markdown file you choose (offered in your home folder, never the repository).
+      reportExport: { copy: text => Promise.resolve(vscode.env.clipboard.writeText(text)),
+        savePath: async name => (await vscode.window.showSaveDialog({ title: 'Save the Autopilot outcome report', defaultUri: vscode.Uri.file(join(homedir(), name)), filters: { Markdown: ['md'] } }))?.fsPath },
       settings, secrets: context.secrets, state, userData: base.storage, speech: this.speech, replies: this.replies,
       changed: () => this.publish(),
       openRepository: async path => {

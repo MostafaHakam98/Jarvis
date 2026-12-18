@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { stat } from 'node:fs/promises';
+import { stat, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, relative } from 'node:path';
 import { AwayMode, awaySummary, type AwayCheck } from '../../../vscode/src/away.js';
 import { appendFile } from 'node:fs/promises';
@@ -10,6 +10,7 @@ import { Autopilots, DEFAULT_ANSWER_HOURS, specFromDraft, type Autopilot, type A
 import { AUTOPILOT_OPTION_LABEL, DEFAULT_LIMITS, presetOf, presetRules, type AutopilotOption } from './autopilot-policy.js';
 import { renderRoadmap } from './roadmap.js';
 import { quotaLines } from './quota.js';
+import { costText, itemTally, totalText } from './ledger.js';
 import type { Secrets, Settings } from '../../../vscode/src/platform.js';
 import type { DesktopState } from '../platform.js';
 import type { JsonFile } from '../store.js';
@@ -18,7 +19,7 @@ import { chunks, RemoteBridge, type AuditEvent, type Pairing, type RemoteStore, 
 import { RemoteRepositories } from './repositories.js';
 import { parseWorktrees, samePath, within } from './worktrees.js';
 import { duration, interval, Routines, type CatchUp, type Notify, type Routine, type RoutineMode, type SessionTask } from './routines.js';
-import { Missions, OPTION_LABEL, type DecisionOption, type Mission } from './missions.js';
+import { isLimit, Missions, OPTION_LABEL, type DecisionOption, type Mission } from './missions.js';
 import { DeliveryError, Outbox, type Owner } from './outbox.js';
 import { sendMail, SmtpError, smtpConfig, SMTP_FROM_ENV, SMTP_URL_ENV, type SmtpConfig } from './email.js';
 import { clipText, deliveryDecision, destinationLabel, EmailAddresses, JobSettings, missionDecision, missionItem, missionLine, parseDestinations, routineDetail, routineItem, routineLine, runLine } from './jobs.js';
@@ -91,6 +92,8 @@ export interface RemoteControlOptions {
   replies?: Pick<RemoteReplies, 'render'>;
   openRepository?(path: string): Promise<void> | void;
   routineSession?(task: SessionTask, path: string): RoutineSession;
+  /** The Autopilot pane's report actions: copy Markdown to the clipboard, and ask where to save it (undefined when cancelled). */
+  reportExport?: { copy(text: string): Promise<void>; savePath(name: string): Promise<string | undefined> };
   adapter?(token: string, offset: { get(): number | undefined; set(value: number): void }, health: (online: boolean) => void): ChannelAdapter & { call?<T>(method: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<T> };
 }
 export interface RoutineSession {
@@ -170,12 +173,13 @@ export class RemoteControl {
         const id = mission.decision?.id; await this.announce(mission); if (id) this.announced.add(id);
       },
       provider: mission => this.autopilots?.provider(mission), limited: (mission, resetsAt) => this.autopilots?.limited(mission, resetsAt),
-      run: (spec, signal) => this.runSession({ id: `mission-${spec.session}`, name: spec.name, agent: spec.agent, mode: spec.mode, prompt: spec.prompt, ...(spec.allow ? { allow: spec.allow } : {}) },
-        { repository: spec.repository, repositoryPath: spec.repositoryPath, ...(spec.workdir ? { workdir: spec.workdir } : {}), label: `Mission ${spec.name}` }, signal) });
+      result: (mission, step) => this.autopilots?.result(mission, step),
+      run: (spec, signal) => this.runSession({ id: `mission-${spec.session}`, name: spec.name, agent: spec.agent, mode: spec.mode, prompt: spec.prompt, ...(spec.allow ? { allow: spec.allow } : {}), ...(spec.outputSchema ? { outputSchema: spec.outputSchema } : {}) },
+        { repository: spec.repository, repositoryPath: spec.repositoryPath, ...(spec.workdir ? { workdir: spec.workdir } : {}), label: `Mission ${spec.name}`, turn: spec.id }, signal) });
     this.autopilots = new Autopilots({ state: options.state, pairing: () => this.bridge.pairing, available: working, outbox: this.outbox, missions: this.missions,
       resolve: name => this.repositories.resolve(name), autoAllowed: () => this.autoAllowed, blocked: () => this.routines.busy, changed: () => this.jobsChanged(),
       run: (spec, signal) => this.runSession({ id: `autopilot-${spec.session}`, name: spec.name, agent: spec.agent, mode: spec.mode, prompt: spec.prompt },
-        { repository: spec.repository, repositoryPath: spec.repositoryPath, ...(spec.workdir ? { workdir: spec.workdir } : {}), label: `Autopilot ${spec.name}` }, signal),
+        { repository: spec.repository, repositoryPath: spec.repositoryPath, ...(spec.workdir ? { workdir: spec.workdir } : {}), label: `Autopilot ${spec.name}`, turn: spec.id }, signal),
       ask: async (autopilot, decision) => { await this.askAutopilot(autopilot, decision); this.announced.add(decision.id); },
       extraChecks: autopilot => this.autopilotChecks(autopilot),
       escalate: async mission => { const id = mission.decision?.id; await this.announce(mission); if (id) this.announced.add(id); } });
@@ -414,14 +418,14 @@ export class RemoteControl {
     }
     return this.bridge.inbound(event);
   }
-  private async report(text: string, owner: Routine['owner']) {
+  private async report(text: string, owner: Routine['owner'], file = 'jarvis-report.md') {
     const pairing = this.bridge.pairing; const adapter = this.adapter;
     if (!pairing || !adapter) throw new Error('Telegram is not connected.');
     if (pairing.userId !== owner.userId || pairing.chatId !== owner.chatId) throw new Error('Pairing changed; the report remains saved for its owner.');
     const to: Sender = { channel: 'telegram', userId: pairing.userId, chatId: pairing.chatId };
     const parts = chunks(text);
     if (parts) await adapter.send(to, { kind: 'text', text, format: 'markdown' });
-    else await adapter.send(to, { kind: 'file', name: 'jarvis-report.md', bytes: Buffer.from(text), caption: text.slice(0, 200) });
+    else await adapter.send(to, { kind: 'file', name: file, bytes: Buffer.from(text), caption: text.slice(0, 200) });
   }
   /** SMTP settings come from the host's private environment, like the bot token. Undefined when email is not set up. */
   smtp(): SmtpConfig | undefined {
@@ -562,8 +566,9 @@ export class RemoteControl {
   /**
    * workdir: where a mission or Autopilot turn works when it is not the approved root (the worktree holding the
    * Autopilot's branch). The approval check stays on repositoryPath; the workdir must be one of its Git worktrees.
+   * turn: the mission or Autopilot spec id, so the turn's usage and time join the outcome ledger of the item it belongs to.
    */
-  private async runSession(task: SessionTask, scope: { repository: string; repositoryPath: string; workdir?: string; owner?: Owner; label: string }, signal: AbortSignal): Promise<string> {
+  private async runSession(task: SessionTask, scope: { repository: string; repositoryPath: string; workdir?: string; owner?: Owner; label: string; turn?: string }, signal: AbortSignal): Promise<string> {
     signal.throwIfAborted();
     const repo = this.repositories.resolve(scope.repository);
     if (repo.path !== scope.repositoryPath) throw new Error('The repository approval changed. Recreate the job for the approved folder.');
@@ -589,11 +594,13 @@ export class RemoteControl {
     // The refusal list treats paths outside this folder as outside the repository.
     bridge.attach(session.workspace, folder); this.routineBridges.add(bridge);
     const watcher = session.observe(event => { this.away.observe(event, { id: task.id, name: task.name, agent: task.agent, ...(scope.owner ? { owner: scope.owner } : {}) }); void bridge.turn(event); });
-    let ok = false;
+    let ok = false; let failure: unknown; const started = Date.now();
     try { const reply = await session.run(signal); ok = true; return reply; }
+    catch (error) { failure = error; throw error; }
     finally {
-      // Every background turn tells the quota governor what the provider reported about its plan windows.
-      try { this.autopilots.usage(task.agent, session.usage?.(), ok); } catch { /* usage is advisory */ }
+      // Every background turn tells the quota governor what the provider reported about its plan windows, and the
+      // outcome ledger what it cost.
+      try { this.autopilots.usage(task.agent, session.usage?.(), ok, scope.turn ? { id: scope.turn, ms: Date.now() - started, limited: !ok && isLimit(failure) } : undefined); } catch { /* usage is advisory */ }
       this.away.endRoutine(task.id); watcher.dispose(); await bridge.flush(); bridge.attach(undefined, undefined); this.routineBridges.delete(bridge); if (this.inputBridge === bridge) this.inputBridge = undefined; session.dispose();
     }
   }
@@ -901,12 +908,14 @@ export class RemoteControl {
           return { id: item.id, text: item.text, kind: item.kind, state: item.state, source: item.source, ...(item.until ? { until: item.until } : {}), ...(item.note ? { note: item.note } : {}),
             ...(item.verdict ? { verdict: item.verdict } : {}), ...(item.commit ? { commit: item.commit } : {}), ...(item.reviewNote ? { reviewNote: item.reviewNote } : {}), ...(item.summary ? { summary: item.summary } : {}), ...(item.detail ? { detail: item.detail } : {}),
             ...(item.startedAt ? { startedAt: item.startedAt } : {}), ...(item.endedAt ? { endedAt: item.endedAt } : {}),
-            ...(mission && ['active', 'waiting'].includes(item.state) ? { mission: { name: mission.name, state: mission.state, agent: mission.agent, steps: mission.steps.map(step => ({ title: step.title, state: step.state })), ...(mission.decision ? { waiting: mission.decision.kind } : {}) } } : {}) };
+            ...(mission && ['active', 'waiting'].includes(item.state) ? { mission: { name: mission.name, state: mission.state, agent: mission.agent, steps: mission.steps.map(step => ({ title: step.title, state: step.state })), ...(mission.decision ? { waiting: mission.decision.kind } : {}) } } : {}),
+            ...(item.kind === 'task' && (item.mission || item.ledger) ? { cost: `${costText(itemTally(item))}${item.ledger?.review ? ` · review ${item.ledger.review.verdict}${item.ledger.review.agent ? ` by ${item.ledger.review.agent}` : ''}` : ''}` } : {}) };
         }),
         decisions, quota: quotaLines(quota, [...new Set([autopilot.agent, ...autopilot.fallbacks, ...(autopilot.reviewer ? [autopilot.reviewer] : [])])], autopilot.limits.reserve, now), log: autopilot.log.slice(-40),
         progress: { done: tasks.filter(item => item.state === 'done').length, total: tasks.length, failed: tasks.filter(item => item.state === 'failed').length, waiting: decisions.length },
         createdAt: autopilot.createdAt, ...(autopilot.startedAt ? { startedAt: autopilot.startedAt } : {}), ...(autopilot.finishedAt ? { finishedAt: autopilot.finishedAt } : {}),
         ...(autopilot.deadlineAt ? { deadlineAt: autopilot.deadlineAt } : {}), usedMinutes: Math.round(this.autopilots.workMs(autopilot) / 60_000), ...(autopilot.quotaUntil && autopilot.quotaUntil > now ? { quotaUntil: autopilot.quotaUntil } : {}),
+        cost: totalText(autopilot.items), waitedMinutes: Math.round(this.autopilots.waitedMs(autopilot) / 60_000),
         ...(autopilot.digestHours && autopilot.state === 'running' ? { nextDigestAt: (autopilot.lastDigestAt ?? autopilot.startedAt ?? now) + autopilot.digestHours * 3_600_000 } : {}) };
     };
     return { paired: !!owner, connected: this.connected, autoAllowed: this.autoAllowed, repositories: repositories.map(repo => repo.name), ...(current ? { currentRepository: current } : {}),
@@ -998,6 +1007,18 @@ export class RemoteControl {
         await this.ask(`Jarvis Autopilot phone check from ${this.options.awayHost?.label ?? 'this host'}. Tap the button so Jarvis knows its questions reach you.`, 'autopilot-ping', [{ decision: id, option: 'continue' }], pairing);
         return reply({ notice: 'Test question sent. Answer it on your phone.' });
       }
+      case 'report': {
+        const autopilot = this.autopilots.find(need(request.name, 'an Autopilot'));
+        const markdown = this.autopilots.outcome(autopilot); const target = this.options.reportExport;
+        if (!target) throw new Error('This window cannot copy or save files. Use /autopilot report on your phone instead.');
+        if (request.deliver !== 'save') { await target.copy(markdown); return reply({ notice: `Copied the outcome report of ${autopilot.name} as Markdown.` }); }
+        const path = await target.savePath(`autopilot-${autopilot.name}-report.md`);
+        if (!path) return reply();
+        // The report describes the work; it never becomes part of it.
+        if ([autopilot.repositoryPath, autopilot.workdir].some(root => root && within(root, path))) throw new Error('Save the report outside the repository, so it never becomes part of the work.');
+        await writeFile(path, markdown, { mode: 0o600 });
+        return reply({ notice: `Saved the outcome report of ${autopilot.name} to ${path}.` });
+      }
       case 'allowAuto':
         await this.options.settings.update('remoteModeCeiling', 'auto');
         return reply({ notice: 'Phone requests and Autopilot may now edit without asking, within each repository. Change it back in settings ("Phone requests may").' });
@@ -1010,6 +1031,7 @@ export class RemoteControl {
       'Let Jarvis suggest it: /autopilot draft <repository> -- <what you want done>. It is saved as a draft for you to review.',
       'Or write it: /autopilot new <name> <repository> -- <endpoint>, then one roadmap item per line ("- [ ] item", "- [ ] Gate: merge on GitLab"). It uses the Balanced rules, commits nothing, and asks before starting.',
       '/autopilot list | show <name> | start <name> | pause <name> | resume <name> | stop <name>',
+      '/autopilot report <name>: accepted, set-aside and dropped items, what each cost, the cost per accepted item and the time spent waiting for you.',
       '/autopilot worktree <name> starts it in a new worktree on its branch under .tmp/ when your main checkout has uncommitted changes; those changes are left alone.',
       '/decisions shows what is waiting for you; /decide <id> <option> answers.',
       'Rules, gates, reviews, quota fallbacks, commits and the roadmap file are set in the Autopilot view on the desktop or in VS Code.'].join('\n');
@@ -1040,6 +1062,11 @@ export class RemoteControl {
     }
     const autopilot = this.autopilots.find(target);
     if (action === 'show') return this.autopilots.summary(autopilot, 'digest');
+    if (action === 'report') {
+      // Rendered as Markdown; a report too long for a few messages arrives as a file.
+      await this.report(this.autopilots.outcome(autopilot), autopilot.owner, `autopilot-${autopilot.name}-report.md`);
+      return `${autopilot.name}: outcome report sent. The Autopilot pane can copy or save it as Markdown.`;
+    }
     if (action === 'start') {
       let checks: import('./autopilot-policy.js').ReadinessCheck[];
       try { ({ checks } = await this.autopilots.start(autopilot.name)); }

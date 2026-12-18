@@ -11,7 +11,7 @@ Collected 15 December 2026 against `devel` at `e4af50e` (after `v1.0.0` and PR #
 
 ## Suggested first picks
 
-1. H2 and H3 (#23): fix the dependency exception date mismatch, then recheck the advisory before the 5 January 2027 CI failure.
+1. H2 and H3 (#23): done 18 December 2026; the exception was rechecked and renewed to 5 March 2027, and the register now states the same date.
 2. U1 (#24): detect Antigravity quota messages as usage limits.
 3. U4 and U6 (#25): name Antigravity steps properly and stop tool rows from clipping.
 4. A1 (#28): J3 outcome ledger, the next Autopilot milestone.
@@ -22,10 +22,10 @@ The default-model labels are delivered with PR #18: the model picker and compose
 
 | ID | Title | Description | Area | Size | Priority | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| H2 | Fix the advisory exception date mismatch | The verification register says the build-tool `glob` exception expires 18 December 2026; `scripts/audit-dependencies.mjs` and `release-1.0.0.md` say 5 January 2027. Make the register match the script. | docs | S | P1 | Bug, #23 |
-| H3 | Recheck GHSA-c6wh-w8c3-cv3g before 5 January 2027 | `scripts/audit-dependencies.mjs` throws from that date and CI fails; recheck `electron-builder` and `@electron/asar`, then upgrade or renew the reviewed exception. | scripts, CI | S | P1 | Not started, #23 |
-| H4 | Sync the Autopilot roadmap checkboxes | J1 and J2 gates and acceptance boxes are unticked although both merged; the J7 merge gate (`5e88bb7` in `devel`) is already met; J4 still says "Gemini keeps the text path" (now Antigravity). | docs | S | P2 | Partial: work done, docs behind, #26 |
-| H5 | Record what survived the folder move | The J2 gate asks the verification register to record what survived the move to `~/Desktop/Personal/Jarvis` (chats, Telegram connection, work records, checkpoints). | docs | S | P2 | Not started, #26 |
+| H2 | Fix the advisory exception date mismatch | The verification register says the build-tool `glob` exception expires 18 December 2026; `scripts/audit-dependencies.mjs` and `release-1.0.0.md` say 5 January 2027. Make the register match the script. | docs | S | P1 | Done 18 December 2026, #23 |
+| H3 | Recheck GHSA-c6wh-w8c3-cv3g before 5 January 2027 | `scripts/audit-dependencies.mjs` throws from that date and CI fails; recheck `electron-builder` and `@electron/asar`, then upgrade or renew the reviewed exception. | scripts, CI | S | P1 | Done 18 December 2026: no stable electron-builder uses `@electron/asar` 4 yet; still unreachable; renewed to 5 March 2027, #23 |
+| H4 | Sync the Autopilot roadmap checkboxes | J1 and J2 gates and acceptance boxes are unticked although both merged; the J7 merge gate (`5e88bb7` in `devel`) is already met; J4 still says "Gemini keeps the text path" (now Antigravity). | docs | S | P2 | Done 18 December 2026 (the J7 merge gate is ticked with the Yonder handoff work), #26 |
+| H5 | Record what survived the folder move | The J2 gate asks the verification register to record what survived the move to `~/Desktop/Personal/Jarvis` (chats, Telegram connection, work records, checkpoints). | docs | S | P2 | Done 18 December 2026: the move did not copy chats or work records; they remain at the old path, #26 |
 | H8 | Check store ownership at a reused folder path | A different repository at a folder path that held another repository may open that repository's path-keyed stores. A partial, unmerged fix is preserved in the issue. | apps/vscode | S | P2 | Needs check, #27 |
 
 ## Autopilot milestones (J3 to J8)

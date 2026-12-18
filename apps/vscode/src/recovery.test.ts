@@ -36,13 +36,15 @@ test('legacy Gemini work stays recoverable without carrying its session ID into 
   assert.equal(new RecoveryStore(root, '/repo', 'main').load()!.conversation?.id, 'session');
 });
 
-function harness(store: WorkJournal, ceiling?: () => 'ask' | 'auto') {
+function harness(store: WorkJournal, ceiling?: () => 'ask' | 'auto', options: { background?: boolean } = {}) {
   const calls: TurnInput[] = [];
   let wait = true;
   let finish = () => {};
   const agent = (id: AgentId): Agent => ({ id, label: id, async check() {}, async list() { return []; }, async history() { return []; }, async complete() { return ''; }, dispose() {},
     async run(input, hooks, signal) {
       calls.push(input); hooks.emit({ type: 'session', id: 'session' });
+      // The reply is complete; background work it started keeps the turn open.
+      if (options.background) { hooks.emit({ type: 'textDone', id: 'reply', text: 'Done; tests run in the background.' }); hooks.emit({ type: 'background', tasks: [{ id: 'b1', label: 'npm test' }] }); }
       if (wait) await new Promise<void>(resolve => { finish = resolve; signal.addEventListener('abort', () => resolve(), { once: true }); });
       else hooks.emit({ type: 'done' });
     },
@@ -93,6 +95,46 @@ test('restart recovers active and queued work with attachments/options, paused, 
   reopened.chat.dispose();
   const after = harness(new RecoveryStore(root, '/repo', 'main')); after.chat.restoreWork(new RecoveryStore(root, '/repo', 'main').load()!);
   assert.equal(after.chat.state.queue!.length, 0, 'completed work never comes back'); after.chat.dispose();
+});
+
+test('a request answered before a crash is not queued again, even while its background work kept the turn open', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'jarvis-recovery-answered-')); t.after(() => rm(root, { recursive: true, force: true }));
+  const store = new RecoveryStore(root, '/repo', 'main'); store.load();
+  const f = harness(store, undefined, { background: true });
+  const running = f.chat.send('Reinstall the bridge', false, {});
+  await tick();
+  await f.chat.send('Then report back', false, {});
+  assert.equal(store.load()!.active?.answered, true, 'the journal records that the reply was complete');
+  f.chat.dispose(); await running; await tick();
+
+  const reopenedStore = new RecoveryStore(root, '/repo', 'main');
+  const reopened = harness(reopenedStore); reopened.complete(); reopened.chat.restoreWork(reopenedStore.load()!);
+  assert.deepEqual(reopened.chat.state.queue!.map(item => [item.text, item.interrupted]), [['Then report back', undefined]], 'only the unsent follow-up comes back');
+  assert.equal(reopened.chat.state.queuePaused, true, 'recovered work still waits for Resume');
+  const notices = reopened.chat.transcript.filter(entry => entry.kind === 'notice').map(entry => entry.kind === 'notice' ? entry.text : '');
+  assert.ok(notices.some(text => /answered before Jarvis closed.*Reinstall the bridge/.test(text)));
+  assert.ok(!notices.some(text => /Interrupted requests may already have performed actions/.test(text)), 'no retry warning when nothing was interrupted');
+  assert.equal(reopenedStore.load()!.active, undefined, 'the answered request leaves the journal');
+  await reopened.chat.resumeQueue();
+  assert.deepEqual(reopened.calls.map(call => call.text), ['Then report back']);
+  reopened.chat.dispose();
+});
+
+test('a request that never reached the provider comes back as written; one that did still needs a reviewed retry', () => {
+  const restored = (active: WorkRecovery['active']) => {
+    const f = harness({ load: () => undefined, save() {} }); f.complete();
+    f.chat.restoreWork({ ...initial(), ...(active ? { active } : {}), queue: [] });
+    return f.chat;
+  };
+  const unsent = restored(request('e1', 'Stopped while enhancing'));
+  assert.deepEqual(unsent.state.queue!.map(item => [item.text, item.interrupted]), [['Stopped while enhancing', undefined]]);
+  assert.equal(unsent.state.queuePaused, true);
+  assert.ok(unsent.transcript.some(entry => entry.kind === 'notice' && /had not reached the provider yet/.test(entry.text)));
+  unsent.dispose();
+  const sent = restored({ ...request('e1', 'Was running'), request: 'Was running' });
+  assert.equal(sent.state.queue![0]!.interrupted, true);
+  assert.ok(sent.transcript.some(entry => entry.kind === 'notice' && /Interrupted requests may already have performed actions/.test(entry.text)));
+  sent.dispose();
 });
 
 test('recovery isolates workspaces/panes, detects competing writers, bounds reads and preserves damaged data', async t => {
@@ -147,7 +189,7 @@ test('restart rolls back an abandoned queue editor and stale copies cannot execu
 test('changed attachments invalidate a retry review and a lowered phone ceiling applies to local Resume', async t => {
   const root = await mkdtemp(join(tmpdir(), 'jarvis-recovery-review-')); t.after(() => rm(root, { recursive: true, force: true }));
   const store = new RecoveryStore(root, '/repo', 'main'); store.load();
-  store.save({ ...initial(), active: { ...request('e1'), via: 'telegram', mode: 'auto', modeCeiling: 'auto', attachments: [{ id: 'n', label: 'notes.md', content: 'Original' }] } });
+  store.save({ ...initial(), active: { ...request('e1'), request: 'Check the files', via: 'telegram', mode: 'auto', modeCeiling: 'auto', attachments: [{ id: 'n', label: 'notes.md', content: 'Original' }] } });
   const f = harness(store, () => 'ask'); f.complete(); f.chat.restoreWork(store.load()!);
   assert.equal(f.chat.state.queue![0]!.mode, 'ask', 'current configuration tightens the saved remote authority');
   const old = f.chat.state.queue![0]!.reviewKey!;

@@ -21,6 +21,7 @@
     "eval:audio": "node --import tsx evals/audio.ts",
     "check": "npm run typecheck && npm test && npm run build",
     "package:extension": "npm run build && node scripts/package.mjs",
+    "install:local": "node scripts/install-local.mjs",
     "desktop": "npm run build && node scripts/desktop-dev.mjs",
     "test:desktop": "npm run build && node scripts/desktop-test.mjs",
     "package:desktop": "npm run build && node scripts/package-desktop.mjs",

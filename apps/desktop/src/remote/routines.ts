@@ -32,7 +32,8 @@ export interface Routine {
 /** What a separate agent session needs: routines and mission steps both run through it. */
 /** full: an unattended Autopilot turn whose own requests Jarvis approves (within the refusal list); only set locally. */
 /** allow: what an Autopilot's owner permitted beyond the unattended refusal list (full mode only). */
-export type SessionTask = Pick<Routine, 'id' | 'name' | 'agent' | 'prompt'> & { mode: RoutineMode | 'full'; allow?: UnattendedAllow };
+/** outputSchema: a mission step's result schema, passed to the agent's turn (see RunOptions.outputSchema). */
+export type SessionTask = Pick<Routine, 'id' | 'name' | 'agent' | 'prompt'> & { mode: RoutineMode | 'full'; allow?: UnattendedAllow; outputSchema?: Record<string, unknown> };
 export type RoutineInput = Pick<Routine, 'name' | 'repository' | 'repositoryPath' | 'prompt' | 'agent' | 'mode' | 'schedule'> & Partial<Pick<Routine, 'catchUp' | 'notify' | 'destinations' | 'timeoutMinutes'>>;
 export type RoutineConfig = Partial<Pick<Routine, 'agent' | 'mode' | 'prompt' | 'schedule' | 'catchUp' | 'notify' | 'destinations' | 'timeoutMinutes'>>;
 interface RoutineHost {

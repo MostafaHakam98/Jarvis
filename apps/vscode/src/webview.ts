@@ -597,6 +597,8 @@ function renderEntry(entry: Entry): HTMLElement {
       const state = entry.status === 'running' ? '<span class="spinner" aria-label="Running"></span>' : icon(entry.status === 'done' ? 'check' : 'x');
       const head = element('button', 'toolHead', `<span class="toolIcon">${icon(glyph)}</span><span class="toolTitle">${escapeHtml(entry.title)}</span><span class="toolDetail">${escapeHtml(entry.detail ?? '')}</span><span class="toolState">${state}</span>`);
       head.setAttribute('aria-expanded', String(expanded.has(entry.id)));
+      // Long titles and details are cut short in the row; the tooltip keeps them whole, with full paths.
+      head.title = [entry.title, entry.fullDetail ?? entry.detail].filter(Boolean).join(' ');
       node.append(head);
       if (entry.output) {
         const output = element('pre', 'toolOutput', isEdit(entry.title) ? renderDiff(entry.output) : escapeHtml(entry.output));
@@ -743,7 +745,8 @@ function refreshGroup(group: HTMLElement) {
   head.setAttribute('aria-expanded', String(open));
   head.innerHTML = `<span class="activityIcon">${running ? '<span class="spinner"></span>' : icon('check')}</span>`
     + `<span class="activityText">${escapeHtml(running ? `${doing(running.title)} ${running.detail ?? ''}` : summarize(tools.map(tool => tool.title)))}</span>`
-    + `${failed ? `<span class="activityFailed">${failed} failed</span>` : ''}<span class="activityCount">${tools.length} step${tools.length === 1 ? '' : 's'}</span>${icon('chevron')}`;
+    // The finished summary already counts its steps ("Read 2 files · 1 other step"); only the live line needs the total.
+    + `${failed ? `<span class="activityFailed">${failed} failed</span>` : ''}${running ? `<span class="activityCount">${tools.length} step${tools.length === 1 ? '' : 's'}</span>` : ''}${icon('chevron')}`;
   group.classList.toggle('running', !!running);
 }
 const pendingText = new Set<string>();
@@ -2485,7 +2488,7 @@ window.addEventListener('message', (event: MessageEvent<HostMessage>) => {
     case 'mcpList': mcpView?.result(message.agent,message.servers,message.error); break;
     case 'mcpAuth': mcpView?.authentication(message.state); break;
     case 'browserPreviewState': previewOpen=message.open; if(message.url)previewUrl=message.url; if(previewStatus)previewStatus.textContent=message.open?'Preview open: '+message.url:'Preview closed.'; break;
-    case 'checkpointReady': lastCheckpoint = message.id; $('reviewChanges').hidden = false; break;
+    case 'checkpointReady': lastCheckpoint = message.id; $('reviewChanges').hidden = !message.id; break;
     case 'attaching': hostAttaching = message.active; renderView(); break;
     case 'editorContext': editorContext = message.context; renderContextSuggestions(); renderMentions(); break;
     case 'mentions':

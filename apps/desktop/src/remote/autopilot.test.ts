@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { UsageLimitReached, type AgentId } from '../../../vscode/src/agents/types.js';
+import { UsageLimitReached, type AgentId, type Usage } from '../../../vscode/src/agents/types.js';
 import { JsonFile } from '../store.js';
 import type { DesktopState } from '../platform.js';
 import { Missions, type Mission, type MissionSpec } from './missions.js';
@@ -12,6 +12,7 @@ import { Outbox } from './outbox.js';
 import type { Pairing } from './bridge.js';
 import { Autopilots, findRoadmaps, parseDraft, specFromDraft, type Autopilot, type AutopilotDecision, type AutopilotSpec } from './autopilot.js';
 import { presetRules, DEFAULT_LIMITS, type Preset } from './autopilot-policy.js';
+import { itemTally, runTally, tokens } from './ledger.js';
 
 const plan = (steps = [{ title: 'Do it', instructions: 'Implement the item.', verify: 'npm test' }]) => `Plan.\n\`\`\`json\n${JSON.stringify({ steps })}\n\`\`\``;
 type Responder = (spec: MissionSpec) => string | Promise<string>;
@@ -22,7 +23,9 @@ type GitHook = (args: string[], cwd: string) => string | undefined | Promise<str
 type ReadHook = (path: string) => string | undefined | Promise<string | undefined>;
 /** write: handles a roadmap write first (return false to fall through to the in-memory files). */
 type WriteHook = (path: string, text: string) => boolean | Promise<boolean>;
-async function fixture(context: { after(action: () => Promise<void>): void }, options: { files?: Record<string, string>; dirty?: boolean; branch?: string; git?: GitHook; read?: ReadHook; write?: WriteHook; realpath?: (path: string) => Promise<string | undefined> } = {}) {
+/** usage: what the provider reports for each turn; when set, every turn reports it to Autopilot as the host's session does. */
+async function fixture(context: { after(action: () => Promise<void>): void }, options: { files?: Record<string, string>; dirty?: boolean; branch?: string; git?: GitHook; read?: ReadHook; write?: WriteHook; realpath?: (path: string) => Promise<string | undefined>;
+  usage?: (spec: MissionSpec) => Usage | undefined } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'jarvis-autopilot-'));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const state = new JsonFile<DesktopState>(join(directory, 'state.json'), { global: {}, folders: {} });
@@ -44,16 +47,22 @@ async function fixture(context: { after(action: () => Promise<void>): void }, op
     if (/-step-/.test(spec.id)) { dirty = true; return 'Implemented.\nSTEP RESULT: done'; }
     return 'ok';
   };
+  /** A turn as the host runs it: the reply, then its usage and time reported for quota pacing and the outcome ledger. */
+  const turn = async (spec: MissionSpec) => {
+    specs.push(spec); now += 60_000; const reply = await respond(spec);
+    if (options.usage) autopilots.usage(spec.agent, options.usage(spec), true, { id: spec.id, ms: 60_000 });
+    return reply;
+  };
   const outbox = new Outbox({ state, now: () => now, send: async delivery => { reports.push({ subject: delivery.subject, text: delivery.text, destination: delivery.destination }); return undefined; } });
   let autopilots!: Autopilots;
   const missions = new Missions({ state, outbox, now: () => now, pairing: () => pairing, available: () => true, resolve: name => ({ path: `/repos/${name}` }),
-    run: async spec => { specs.push(spec); now += 60_000; return respond(spec); },
+    run: turn,
     verify: async command => { commands.push(command); const passed = results[command]?.shift() ?? true; return { exitCode: passed ? 0 : 1, passed, output: passed ? 'ok' : `FAIL in ${command}`, durationMs: 3 }; },
     provider: mission => autopilots.provider(mission), limited: (mission, resetsAt) => autopilots.limited(mission, resetsAt),
-    blocked: () => autopilots.busy });
+    result: (mission, step) => autopilots.result(mission, step), blocked: () => autopilots.busy });
   autopilots = new Autopilots({ state, outbox, missions, now: () => now, pairing: () => pairing, available: () => true, autoAllowed: () => true,
     resolve: name => ({ path: `/repos/${name}` }),
-    run: async spec => { specs.push(spec); now += 60_000; return respond(spec); },
+    run: turn,
     command: async (command, cwd) => { commands.push(command); ran.push({ command, cwd }); const passed = results[command]?.shift() ?? true; return { exitCode: passed ? 0 : 1, passed, output: passed ? 'ok' : `FAIL in ${command}`, durationMs: 3 }; },
     git: async (args, cwd) => {
       git.push(args);
@@ -873,6 +882,32 @@ test('when nothing can run and questions wait, you are told at once, not in the 
   assert.equal(stalls().length, 1, 'told once per stall');
 });
 
+test('a JSON step result feeds roadmap proposals, notes and questions; an unreadable one goes through the failure rule', async context => {
+  const roadmap = '# Roadmap\n- [ ] Settings page\n- [ ] Dashboard widgets\n';
+  const f = await fixture(context, { files: { 'docs/roadmap.md': roadmap } });
+  await f.autopilots.define(f.spec({ roadmapFile: 'docs/roadmap.md', roadmap: undefined, rules: presetRules('hands-off') }), '/repos/hive');
+  const json = (extra: Record<string, unknown>) => JSON.stringify({ version: 1, status: 'done', summary: 'Built the settings page.', blockedReason: '', checks: [],
+    roadmapAdd: [], roadmapDrop: [], notes: [], questions: [], ...extra });
+  f.override(
+    // First run: a result of an unknown version. The failure rule retries with the reason; nothing is taken as done.
+    spec => spec.id.includes('-step-') && spec.name.startsWith('hive-fe-1') ? `Done.\n\n${json({ version: 7 })}` : '',
+    spec => spec.id.includes('-step-') && spec.name.startsWith('hive-fe-1')
+      ? `Built it. ROADMAP+ Text in the prose is not read\n\n${json({ roadmapAdd: ['Settings validation errors'], notes: ['Fixtures live in tests/fixtures'], questions: ['Keep the old settings URL?'] })}` : '');
+  await f.autopilots.start('hive-fe');
+  await f.until(() => f.autopilots.find('hive-fe').state === 'done', 'done');
+  const autopilot = f.autopilots.find('hive-fe');
+  const first = autopilot.items[0]!;
+  assert.deepEqual(first.ledger!.steps['step-1']!.results, { malformed: 1, structured: 1 }, 'both runs of the step are recorded with their path');
+  assert.equal(first.summary, 'Built the settings page.');
+  assert.ok(f.specs.some(spec => spec.name.startsWith('hive-fe-1') && /Jarvis could not read the step result: its JSON result was invalid \(version 7/.test(spec.prompt)), 'the retry says why');
+  assert.deepEqual(items(autopilot).slice(0, 2), ['Settings page:done', 'Settings validation errors:done']);
+  assert.ok(!autopilot.items.some(item => /prose/.test(item.text)), 'only the JSON fields propose roadmap changes');
+  assert.match(f.files.get('/repos/hive/docs/roadmap.md')!, /- \[x\] Settings validation errors/);
+  assert.deepEqual(autopilot.notes, ['Fixtures live in tests/fixtures']);
+  assert.match(autopilot.log.map(entry => entry.text).join('\n'), /The agent asks about "Settings page": Keep the old settings URL\?/);
+  assert.match(f.autopilots.outcome(autopilot), /step results 1 JSON, 1 unreadable/);
+});
+
 test('facts from NOTE+ lines brief later items, the rules survive a long brief, and work time includes missions', async context => {
   const f = await fixture(context);
   await f.autopilots.define(f.spec({ endpoint: 'E'.repeat(2000), playbook: 'P'.repeat(4000) }), '/repos/hive');
@@ -1235,4 +1270,58 @@ test('a branch worktree outside the approved repository blocks the start instead
   assert.equal(location?.level, 'blocked'); assert.match(location!.detail, /outside the approved repository/);
   await assert.rejects(f.autopilots.start('hive-fe'), /Not ready/);
   assert.ok(!f.git.some(call => call[0] === 'checkout'), 'the main checkout is never switched');
+});
+
+test('outcome ledger: each item records turns, tokens, time, provider and review verdict; totals are the sum of the turns', async context => {
+  const reported: Usage[] = [];
+  // Claude reports tokens for planning and steps; Codex reviews without reporting any.
+  const f = await fixture(context, { usage: spec => {
+    const usage = spec.id.includes('-review-') ? undefined : spec.id.endsWith('-plan') ? { inputTokens: 1000, outputTokens: 200, costUsd: 0.01 } : { inputTokens: 4000, outputTokens: 600 };
+    if (usage) reported.push(usage); return usage;
+  } });
+  await f.autopilots.define(f.spec({ reviewer: 'codex' }), '/repos/hive');
+  await f.autopilots.start('hive-fe');
+  await f.until(() => f.autopilots.find('hive-fe').state === 'done', 'done');
+  const autopilot = f.autopilots.find('hive-fe');
+  for (const item of autopilot.items) {
+    assert.deepEqual(Object.keys(item.ledger!.steps).sort(), ['plan', 'review', 'step-1'], 'turns are kept per mission step');
+    assert.deepEqual(item.ledger!.steps.plan!.agents, ['claude']); assert.deepEqual(item.ledger!.steps.review!.agents, ['codex']);
+    assert.equal(item.ledger!.steps.review!.counted, 0, 'the review reported no tokens'); assert.equal(item.ledger!.steps.review!.inputTokens, undefined, 'and none are stored');
+    assert.deepEqual(item.ledger!.review, { verdict: 'approved', agent: 'codex' });
+    assert.equal(itemTally(item)!.turns, 3); assert.equal(itemTally(item)!.ms, 3 * 60_000);
+    assert.deepEqual(item.ledger!.steps['step-1']!.results, { text: 1 }, 'the step records which path its result was read through');
+    assert.ok(item.ledger!.firstAt! <= item.startedAt! && item.endedAt! > item.ledger!.firstAt!, 'wall time runs from the first start to the end');
+  }
+  const { tally } = runTally(autopilot.items);
+  assert.equal(tally.turns, f.specs.filter(spec => /-(plan|step-\d+|review-.+)$/.test(spec.id)).length, 'every planning, step and review turn is recorded once');
+  assert.equal(tokens(tally), reported.reduce((total, usage) => total + usage.inputTokens! + usage.outputTokens!, 0), 'the total equals the sum of the recorded turns');
+  const final = f.reports.at(-1)!.text;
+  assert.match(final, /Cost so far: 11\.6k tokens \+ unknown \(2 of 6 turns unreported\) · 6 turns · 6 min agent time\./);
+  assert.match(final, /✓ Settings page \(verified, c1\) · 5\.8k tokens \+ unknown \(1 of 3 turns unreported\) · 3 turns · 3 min agent time/);
+  const report = f.autopilots.outcome(autopilot);
+  assert.match(report, /## Accepted \(2\)\n- \*\*Settings page\*\*: 5,800 tokens \+ unknown \(1 of 3 turns unreported\) \(in 5,000 \/ out 800\) .* · claude, codex · step results 1 text · review approved by codex · mission verified · commit c1/);
+  assert.match(report, /- Cost per accepted item: at least 5,800 tokens/);
+  // A record saved before the ledger existed still loads, and its cost reads as not recorded rather than zero.
+  const saved = JSON.parse(JSON.stringify(f.state.data.global.autopilots)) as Autopilot[];
+  for (const item of saved[0]!.items) delete item.ledger;
+  f.state.data.global.autopilots = saved;
+  const old = f.autopilots.find('hive-fe');
+  assert.match(f.autopilots.summary(old), /Cost so far: no agent turns \+ 2 items with usage not recorded\.[\s\S]*✓ Settings page \(verified, c1\) · usage not recorded/);
+  assert.match(f.autopilots.outcome(old), /- Cost per accepted item: unknown/);
+});
+
+test('outcome ledger: time waiting for you counts while a question is open, once even when questions overlap', async context => {
+  const f = await fixture(context);
+  await f.autopilots.define(f.spec({ rules: { ...presetRules('hands-off'), plan: 'ask' } }), '/repos/hive');
+  await f.autopilots.start('hive-fe');
+  await f.until(() => f.autopilots.find('hive-fe').escalated.length === 2, 'both plans escalated');
+  assert.ok(f.autopilots.find('hive-fe').waitingSince !== undefined);
+  f.advance(2 * 60 * 60_000);
+  for (const mission of f.missions.list()) await f.missions.decide(mission.name, mission.decision!.id, 'approve');
+  await f.until(() => f.autopilots.find('hive-fe').state === 'done', 'done');
+  const autopilot = f.autopilots.find('hive-fe');
+  const waited = f.autopilots.waitedMs(autopilot);
+  assert.equal(autopilot.waitingSince, undefined, 'the clock stops when nothing waits');
+  assert.ok(waited >= 2 * 60 * 60_000 && waited < 2 * 60 * 60_000 + 10 * 60_000, `two overlapping questions waited about two hours, counted once (${waited} ms)`);
+  assert.match(f.autopilots.outcome(autopilot), /waiting for you: 2\.0 h/);
 });
