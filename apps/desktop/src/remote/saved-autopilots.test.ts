@@ -30,3 +30,11 @@ test('saved Autopilots are read from every host state file without changing them
     assert.equal(describeSavedAutopilots([], undefined), 'No Autopilot is saved on this machine.');
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
+
+test('the saved snapshot ends its list with a blank line, so Markdown in Yonder does not fold the hint into the last bullet', () => {
+  const saved = [{ name: 'port', state: 'stopped', host: 'VS Code', repository: '/work/hive', endpoint: 'npm test', updatedAt: 0, done: 3, items: 19, decisions: [] },
+    { name: 'draft-one', state: 'draft', host: 'VS Code', repository: '', endpoint: '', updatedAt: 0, done: 0, items: 3, decisions: [] }];
+  const text = describeSavedAutopilots(saved, undefined);
+  assert.match(text, /\n- draft-one: draft, 0 of 3 done \(VS Code, unknown UTC\)\.\n\n\/autopilot <name> shows one\.$/);
+  assert.doesNotMatch(text, /^(?:- |\d+\. ).*\n(?!- |\d+\. |\n)/m, 'no plain line directly follows a list item');
+});

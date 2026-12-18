@@ -69,6 +69,7 @@ export function describeSavedAutopilots(saved: SavedAutopilot[], name: string | 
       ...(autopilot.decisions.length ? [`Waiting for an answer (${autopilot.decisions.length}):`, ...autopilot.decisions.map((decision, index) => `${index + 1}. ${flat(decision.text)} Options: ${decision.options.join(' | ') || 'none'}; id ${decision.id}.`)] : ['Nothing was waiting for an answer.'])].join('\n');
   }
   if (!saved.length) return 'No Autopilot is saved on this machine.';
+  // The blank line ends the Markdown list; without it Yonder renders the hint inside the last bullet.
   return [note, ...saved.map(item => `- ${item.name}: ${item.state}, ${item.done} of ${item.items} done${item.decisions.length ? `, ${item.decisions.length} waiting for an answer` : ''} (${item.host}, ${day(item.updatedAt)} UTC).`),
-    '/autopilot <name> shows one.'].join('\n');
+    '', '/autopilot <name> shows one.'].join('\n');
 }

@@ -70,6 +70,7 @@ test('/autopilot lists running and paused Autopilots with their current item and
     'Autopilots in VS Code: Jarvis, live from the host that holds Telegram:',
     '- j7: running, 2 of 5 done, 1 failed. Now: Show running Autopilots and their waiting decisions in the Jarvis ACP bridge as read-only status (working; mission j7-2 running, 1 of 3 steps done, next: Add the status reader). Waiting for you: 2.',
     '- docs: paused (The repository approval changed.), 0 of 2 done.',
+    '',
     'Not running: old (done).',
     '/autopilot <name> shows one Autopilot with its waiting decisions. Answer here with /autopilot decide <id> <option>, in Telegram (/decisions, or /decide <id> <option>) or in the Autopilot pane.',
   ].join('\n'));
@@ -79,7 +80,7 @@ test('/autopilot <name> shows one Autopilot with each waiting decision and its o
   const reading = parseAutopilotStatus(await fixture());
   const text = describeAutopilots(reading, 'j7', NOW);
   assert.match(text, /^Autopilot j7 \(VS Code: Jarvis, live from the host that holds Telegram\):\nState: running; repository jarvis, branch FT-j7-autopilot-status-in-bridge-HA, worktree \.tmp\/autopilot-j7\./);
-  assert.match(text, /\nWaiting for you \(2\):\n1\. Gate \(holds the whole Autopilot\): Gate: Review the J7 commits.* Options: Done, continue \| Skip it\. Asked 2 h ago; id d-gate\. Answer: \/autopilot decide d-gate done\|skip\.\n2\. Mission j7-3: Approve the plan for j7-3\? Options: Approve \| Abort\. Asked 30 min ago; id m-plan\.\nAnswer here with \/autopilot decide <id> <option>, in Telegram/);
+  assert.match(text, /\nWaiting for you \(2\):\n1\. Gate \(holds the whole Autopilot\): Gate: Review the J7 commits.* Options: Done, continue \| Skip it\. Asked 2 h ago; id d-gate\. Answer: \/autopilot decide d-gate done\|skip\.\n2\. Mission j7-3: Approve the plan for j7-3\? Options: Approve \| Abort\. Asked 30 min ago; id m-plan\.\n\nAnswer here with \/autopilot decide <id> <option>, in Telegram/);
   assert.match(describeAutopilots(reading, 'docs', NOW), /State: paused \(The repository approval changed\.\).*\nNow: nothing in progress\.\nNothing is waiting for you\.$/s);
   assert.equal(describeAutopilots(reading, 'missing', NOW), 'No Autopilot named missing in VS Code: Jarvis. Autopilots: j7, docs, old.');
 });
@@ -92,6 +93,16 @@ test('/autopilot explains when no host holds Telegram, when there are no Autopil
   const finished: AutopilotStatusReading = { kind: 'status', status: { version: 1, host: 'Jarvis executor', at: NOW, autopilots: [
     { name: 'old', repository: 'r', state: 'stopped', endpoint: 'e', progress: { done: 1, total: 2, failed: 0, waiting: 0 }, current: [], decisions: [] }] } };
   assert.equal(describeAutopilots(finished, undefined, NOW), 'No Autopilot is running or paused in Jarvis executor.\nNot running: old (stopped).\n/autopilot <name> shows one Autopilot with its waiting decisions.');
+});
+
+test('/autopilot ends every list with a blank line, so Markdown in Yonder does not fold the next line into the last item', async () => {
+  const reading = parseAutopilotStatus(await fixture());
+  const live = reading.kind === 'status' ? reading.status : undefined;
+  const runningOnly: AutopilotStatusReading = { kind: 'status', status: { ...live!, autopilots: live!.autopilots.filter(item => item.name !== 'old') } };
+  for (const [text, label] of [[describeAutopilots(reading, undefined, NOW), 'list'], [describeAutopilots(runningOnly, undefined, NOW), 'list without stopped ones'], [describeAutopilots(reading, 'j7', NOW), 'one with decisions']]) {
+    assert.doesNotMatch(text!, /^(?:- |\d+\. ).*\n(?!- |\d+\. |\n)/m, `${label}: no plain line directly follows a list item`);
+  }
+  assert.match(describeAutopilots(runningOnly, undefined, NOW), /\n- docs: paused [^\n]*\n\n\/autopilot <name> shows one/);
 });
 
 test('/autopilot decide reports the host outcome, a refusal with its reason, and no host', () => {
