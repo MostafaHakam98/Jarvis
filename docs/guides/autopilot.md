@@ -87,7 +87,7 @@ While working, an agent can propose roadmap changes by adding `ROADMAP+ <new ite
 For each situation choose **Handle it** (it appears in the next digest), **Handle and tell me** (a message right away), **Ask me** (that item waits; other items continue unless you choose to hold everything), or **Stop and ask** (the whole Autopilot waits).
 
 - **If I do not answer within N hours.** After that time Jarvis takes the default above and tells you. With 0 it keeps waiting. Reminders repeat every half of that time, or every 4 hours when it waits indefinitely. Gates never time out.
-- **Where questions go.** Questions arrive in Telegram with one button per answer (`/decisions` resends them; `/decide <id> <option>` answers by text). A chosen email address gets a copy.
+- **Where questions go.** Questions arrive in Telegram with one button per answer (`/decisions` resends them; `/decide <id> <option>` answers by text). A chosen email address gets a copy. A Jarvis thread in [Yonder](yonder.md#thread-controls-and-boundaries) can answer them too, with `/autopilot decide <id> <option>`.
 - **Digests.** Every N hours, a digest summarizes progress and what is waiting, but only when something changed. Quiet hours (`/routine quiet`) hold reports.
 
 | Preset | Behaviour |
@@ -162,7 +162,7 @@ Plain missions also stop failing on usage limits now: they wait for the reset.
 
 `/autopilot worktree <name>` starts the Autopilot in a new worktree on its branch at `.tmp/autopilot-<name>` when your main checkout has uncommitted changes on another branch; your changes are left alone. When `/autopilot start` is refused for that reason, its reply suggests this command.
 
-In [Yonder](yonder.md#thread-controls-and-boundaries), a Jarvis thread's `/autopilot` shows the same Autopilots and their waiting decisions, read-only, from the host that holds Telegram on that machine. Answers and controls stay in Telegram and the pane.
+In [Yonder](yonder.md#thread-controls-and-boundaries), a Jarvis thread's `/autopilot` shows the same Autopilots and their waiting decisions from the host that holds Telegram on that machine, and `/autopilot decide <id> <option>` answers one of them. The answer goes through the same checks as a Telegram button: only your own Autopilots, only a decision that is still waiting, only an option it offers, and only once. The question's Telegram buttons are then retired and its message shows the outcome. Starting, pausing, resuming and stopping stay in Telegram and the pane.
 
 ## Is a web UI the right surface?
 
