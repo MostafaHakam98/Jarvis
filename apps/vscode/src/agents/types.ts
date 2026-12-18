@@ -81,8 +81,8 @@ export type AgentEvent = (
   /** Provider-visible thinking or reasoning summary, kept separate from the answer. */
   | { type: 'thinking'; id: string; delta: string }
   | { type: 'thinkingDone'; id: string; text: string }
-  /** Tool updates are merged by id: a later event may only carry status/output. */
-  | { type: 'tool'; id: string; title?: string; detail?: string; status: ToolStatus; output?: string }
+  /** Tool updates are merged by id: a later event may only carry status/output. fullDetail: the unshortened detail (full paths), for the tooltip. */
+  | { type: 'tool'; id: string; title?: string; detail?: string; fullDetail?: string; status: ToolStatus; output?: string }
   | { type: 'status'; text: string }
   | { type: 'usage'; usage: Usage }
   | { type: 'done'; summary?: string }
