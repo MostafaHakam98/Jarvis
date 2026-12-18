@@ -74,17 +74,19 @@ Nothing in this section is work: Autopilot reads only the milestone section you 
 
 ## J3: Outcome ledger for every accepted item
 
-- [ ] Record tokens, turns, wall time, retries, provider and review verdict for each roadmap item in the durable Autopilot record
+- [x] Record tokens, turns, wall time, retries, provider and review verdict for each roadmap item in the durable Autopilot record
   Background turns already report provider usage for quota pacing. Aggregate it per item and per mission step. Usage a provider does not report is stored as unknown, never as zero. Older records without these fields must still load.
-- [ ] Show per-item cost and the Autopilot total on the pane card and in digests
-- [ ] Add `/autopilot report <name>` with accepted, set-aside and dropped items, cost per accepted item and time spent waiting for you
-- [ ] Offer the finished run's outcome report as Markdown from the pane (copy or save), without writing it into the repository
+- [x] Show per-item cost and the Autopilot total on the pane card and in digests
+- [x] Add `/autopilot report <name>` with accepted, set-aside and dropped items, cost per accepted item and time spent waiting for you
+- [x] Offer the finished run's outcome report as Markdown from the pane (copy or save), without writing it into the repository
 - [ ] Gate: Review the J3 commits on the branch and publish them as a draft PR yourself
+  Open: this is the owner's review; nothing is published by the work itself.
 
 **Acceptance criteria**
 
-- [ ] Totals in tests equal the sum of the recorded turns, and unknown usage is shown as unknown.
+- [x] Totals in tests equal the sum of the recorded turns, and unknown usage is shown as unknown.
 - [ ] The register's open item "token cost per accepted item" can be answered from a real run's report.
+  Open: needs a real Autopilot run with a build that contains J3; the tests prove the ledger and the report, not a real run's numbers.
 
 ## J4: Structured step results instead of text markers
 

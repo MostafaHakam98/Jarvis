@@ -448,6 +448,56 @@ test('the session workdir: a mission runs in the branch worktree it names, and a
   assert.match(f.control.missions.find('away').decision?.text ?? '', /The worktree is not part of the approved repository/);
 });
 
+test('a background turn\'s usage and time join the outcome ledger of the Autopilot item whose mission ran it; the report goes to the phone and the pane', async context => {
+  const copied: string[] = []; let chosen: string | undefined;
+  const elsewhere = await mkdtemp(join(tmpdir(), 'jarvis-report-')); context.after(() => rm(elsewhere, { recursive: true, force: true }));
+  const f = await fixture({}, { openRepository: () => {}, reportExport: { copy: async text => { copied.push(text); }, savePath: async () => chosen }, routineSession: () => ({
+    workspace: { chats: () => [], create: () => undefined, send: async () => {}, handle: async () => {} },
+    observe: () => ({ dispose() {} }), dispose() {}, run: async () => 'No plan this time.', usage: () => ({ inputTokens: 300, outputTokens: 40, windows: [{ label: '5h', usedPercent: 10 }] }),
+  }) });
+  context.after(() => f.control.stop());
+  f.state.data.global.remotePairing = { userId: '42', chatId: '42', pairedAt: 0 };
+  f.stored.set(TELEGRAM_TOKEN_KEY, 'saved-token');
+  f.control.attach(undefined, f.userData); await f.control.allowCurrentFolder();
+  const repository = f.control.repositories.list()[0]!;
+  await f.settings.update('remoteEnabled', true); await f.control.refresh(); await tick(); await tick();
+  const autopilot = await f.control.autopilots.define({ name: 'forms', repository: repository.name, endpoint: 'Forms work locally', acceptance: [],
+    roadmap: '- [ ] Forms', playbook: '', agent: 'claude', fallbacks: [], mode: 'ask', rules: presetRules('balanced'),
+    answerWithinHours: 0, whileWaiting: 'hold', digestHours: 0, destinations: ['telegram'], commit: false, limits: { ...DEFAULT_LIMITS } }, repository.path);
+  const mission = await f.control.missions.create({ name: 'forms-1', repository: repository.name, repositoryPath: repository.path, objective: 'Build the forms.', agent: 'claude', mode: 'ask' });
+  autopilot.items[0]!.mission = mission.id;
+  await f.control.missions.tick();
+  const plan = f.control.autopilots.find('forms').items[0]!.ledger?.steps.plan;
+  assert.equal(plan?.turns, 1); assert.equal(plan?.inputTokens, 300); assert.equal(plan?.outputTokens, 40); assert.deepEqual(plan?.agents, ['claude']);
+  assert.ok(plan!.ms >= 0);
+  // The pane card shows the item's cost and the Autopilot total.
+  const view = f.control.autopilotSnapshot().autopilots.find(item => item.name === 'forms')!;
+  assert.match(view.items[0]!.cost ?? '', /^340 tokens · 1 turn · (<1|\d+) min agent time$/);
+  assert.match(view.cost ?? '', /^340 tokens · 1 turn · /);
+
+  // /autopilot report: the outcome report as Markdown on the phone.
+  const phone = { channel: 'telegram' as const, userId: '42', chatId: '42' };
+  await f.started.at(-1)!.deliver({ kind: 'command', from: phone, name: 'autopilot', args: 'report forms' }); await tick();
+  const sent = f.sent.filter(item => item.kind === 'text') as Extract<Outbound, { kind: 'text' }>[];
+  const report = sent.find(item => item.format === 'markdown' && item.text.startsWith('# Autopilot forms: outcome report'));
+  assert.ok(report, 'the report is sent as Markdown');
+  assert.match(report!.text, /## Still open \(1\)\n- \*\*Forms\*\*: 340 tokens \(in 300 \/ out 40\) · 1 turn/);
+  assert.match(report!.text, /waiting for you: 0 min/);
+  assert.match(sent.at(-1)!.text, /^forms: outcome report sent\./);
+  // The pane copies it, or saves it where you choose, but never inside the repository.
+  const copiedReply = await f.control.autopilotAction({ action: 'report', name: 'forms', deliver: 'copy' });
+  assert.equal(copiedReply.notice, 'Copied the outcome report of forms as Markdown.');
+  assert.equal(copied[0], f.control.autopilots.outcome(f.control.autopilots.find('forms')));
+  chosen = join(repository.path, 'docs', 'report.md');
+  await assert.rejects(f.control.autopilotAction({ action: 'report', name: 'forms', deliver: 'save' }), /outside the repository/);
+  assert.ok(!existsSync(chosen), 'nothing is written into the repository');
+  chosen = undefined;
+  assert.equal((await f.control.autopilotAction({ action: 'report', name: 'forms', deliver: 'save' })).notice, undefined, 'a cancelled dialog saves nothing');
+  chosen = join(elsewhere, 'forms.md');
+  assert.equal((await f.control.autopilotAction({ action: 'report', name: 'forms', deliver: 'save' })).notice, `Saved the outcome report of forms to ${chosen}.`);
+  assert.match(await readFile(chosen, 'utf8'), /^# Autopilot forms: outcome report\n/);
+});
+
 /**
  * A real repository whose main checkout is dirty and on another branch than the Autopilot's: one commit (with a .gitignore),
  * the main checkout on feature/main, and an uncommitted change to README.md. The remote runs and is paired, so the owner
