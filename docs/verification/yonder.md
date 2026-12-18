@@ -134,3 +134,14 @@ Not yet observed: an installed host built with the `decide` action answering a r
 | `/autopilot stop j7` | Refused, pointing at Telegram and the Autopilot pane |
 
 The bridge found the real host that holds Telegram (a VS Code window) over the owner socket. That window still ran the extension loaded before the install, so it answered as an older build, as designed. Live status and answers need that window reloaded; the J7 gate then answers one real gate from Dispatch.
+
+## Autopilot notices in a Jarvis thread, 18 December 2026
+
+Automated evidence: `npm run check` passed on the branch (817 tests). The tests drive the bridge over stdio with a scripted host and a client that holds approval requests: `/autopilot notify here` chooses the thread and is kept in `notices.json`; a two-option gate is asked with the approval buttons (Approve once is the first option, Reject the second, and the question ends with that mapping) while a three-option mission step is posted as text with its `/autopilot decide` line; a stopped Autopilot is not announced and no other thread receives anything; one question asks at a time and the next follows its answer; a phone answer goes to the host's decide path; a stale answer refused by the host is reported and not asked again; with no host nothing is withdrawn; a question answered elsewhere is cancelled with `$/cancel_request` by its request id and marked "no longer waiting", and a late answer to it never reaches the host; a decision answered from the thread is not marked as answered elsewhere; `/autopilot notify off` withdraws the waiting question and stops notices; a turn running in the thread holds notices until it ends; and no provider turn runs. The host and Telegram code are unchanged.
+
+The built `acp.cjs` (SHA-256 `5f519f3546d49d2934862504b794d1e0f12a20c0af6a1852264c80fa032d494e`), driven over stdio with an empty `HOME`, advertised `/autopilot` with the hint `name | decide <id> <option> | notify here|off`, answered `/autopilot notify` as off, `/autopilot notify here` by writing `notices.json` with the thread, `/autopilot` with no host, and `/autopilot notify off`, sending no approval request and starting no provider.
+
+Yonder behavior relied on, read from Yonder `5e60370175` (`crates/yonder_hub/src/relay.rs`): the hub accepts an agent's `session/request_permission` between turns, sets the thread to waiting and sends an Approval push; Dispatch answers only the `allow_once` and `reject_once` options; an agent's `$/cancel_request` removes the waiting request; one bridge process serves all Jarvis threads on a machine and lives while a client keeps it open.
+
+Not yet observed: a notice on the phone through an installed bridge and a host built with the status action (the window that holds Telegram runs an older build), the push itself, and the `jarvis-notices` keep-alive service. These belong to the J7 gate.
+

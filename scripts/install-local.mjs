@@ -1,7 +1,9 @@
 // Builds, installs and smoke-checks this working tree on this machine: the VS Code extension and the Yonder ACP bridge.
 // Each part is replaced only when its built bytes differ from the installed copy; the previous bridge is backed up first.
 // The Yonder hub is restarted only when the bridge changed and every hub thread is idle. Reloading VS Code stays manual.
-// Usage: npm run install:local -- [--skip-check] [--no-extension] [--no-bridge] [--no-restart] [--bridge-dir DIR] [--hub-service NAME]
+// --notice-thread ID (opt-in) keeps that hub thread open with a `yonder hub follow` user service, so the bridge can post
+// Autopilot notices there while no Yonder window is open; --notice-thread off stops and disables that service.
+// Usage: npm run install:local -- [--skip-check] [--no-extension] [--no-bridge] [--no-restart] [--bridge-dir DIR] [--hub-service NAME] [--notice-thread ID|off]
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -36,6 +38,7 @@ if (!flag('--no-bridge')) {
   if (report.bridge.changed && !flag('--no-restart')) restartHub();
   if (report.bridge.changed) staleBridges();
 }
+if (option('--notice-thread')) noticeKeepAlive(option('--notice-thread'));
 report.manual.push(...(report.extension.changed ? ['Reload each VS Code window (Command Palette: "Developer: Reload Window") to load the new extension.'] : []));
 mkdirSync(join(root, '.tmp'), { recursive: true });
 writeFileSync(join(root, '.tmp/install-local.json'), `${JSON.stringify(report, null, 2)}\n`);
@@ -107,11 +110,16 @@ async function smokeBridge() {
 }
 
 /** Restarts the hub so new threads use the new bridge, but never while a thread is running or waiting for an answer. */
-function restartHub() {
-  const systemctl = (...rest) => run('systemctl', ['--user', ...rest], { allowFailure: true });
-  if (systemctl('is-active', '--quiet', service).status !== 0) { report.hub = { skipped: `${service} is not an active user service` }; log(report.hub.skipped); return; }
+const systemctl = (...rest) => run('systemctl', ['--user', ...rest], { allowFailure: true });
+/** The hub's binary and address, read from its user service. */
+function hubService() {
   const exec = systemctl('show', service, '-p', 'ExecStart').stdout;
-  const binary = /path=(\S+)/.exec(exec)?.[1]; const listen = /--listen\s+(\S+)/.exec(exec)?.[1];
+  return { binary: /path=(\S+)/.exec(exec)?.[1], listen: /--listen\s+(\S+)/.exec(exec)?.[1] };
+}
+
+function restartHub() {
+  if (systemctl('is-active', '--quiet', service).status !== 0) { report.hub = { skipped: `${service} is not an active user service` }; log(report.hub.skipped); return; }
+  const { binary, listen } = hubService();
   if (!binary || !listen) { report.hub = { skipped: 'could not read the hub binary and address from the service' }; report.manual.push(`Restart ${service} when no thread is running, so new threads use the new bridge.`); return; }
   const listed = run(binary, ['hub', 'list', '--hub', listen], { allowFailure: true });
   // Thread rows are "<id>  <state>  <machine>  <agent> ..." with wide gaps; wrapped titles ("… (17 more characters)") are not rows.
@@ -133,6 +141,31 @@ function restartHub() {
   report.hub.restarted = ready; report.hub.mainPid = systemctl('show', service, '-p', 'MainPID', '--value').stdout.trim();
   if (!ready) throw new Error(`${service} did not answer at ${listen} within 15 seconds of the restart; check: journalctl --user -u ${service}`);
   log(`hub restarted (${report.hub.threads} idle threads, MainPID ${report.hub.mainPid})`);
+}
+
+/**
+ * The opt-in keep-alive for the Autopilot notice thread: a user service that follows the thread through the hub, so the hub
+ * keeps the Jarvis bridge running and the thread open while no Yonder window or phone is attached. It restarts with the hub.
+ * Its output is discarded; the thread's history stays in the hub. Choose the thread with /autopilot notify here first.
+ */
+function noticeKeepAlive(thread) {
+  const unit = 'jarvis-notices';
+  const path = join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'systemd/user', `${unit}.service`);
+  if (thread === 'off') {
+    systemctl('disable', '--now', `${unit}.service`);
+    report.notices = { unit: path, enabled: false }; log(`${unit} stopped and disabled; ${path} is kept`); return;
+  }
+  if (!/^[0-9a-f][0-9a-f-]{3,63}$/i.test(thread)) throw new Error('--notice-thread takes a hub thread id as listed by `yonder hub list` (hex digits and dashes), or off.');
+  const { binary, listen } = hubService();
+  if (!binary || !listen) throw new Error(`Could not read the hub binary and address from ${service}; the notice keep-alive follows the thread through that hub.`);
+  mkdirSync(join(path, '..'), { recursive: true });
+  writeFileSync(path, ['[Unit]', `Description=Keep the Jarvis Autopilot notice thread ${thread} open in the Yonder hub`, `After=${service}.service`, `PartOf=${service}.service`, '',
+    '[Service]', `ExecStart=${binary} hub follow --hub ${listen} ${thread}`, 'Restart=always', 'RestartSec=10', 'StandardOutput=null', '',
+    '[Install]', `WantedBy=${service}.service`, ''].join('\n'));
+  systemctl('daemon-reload'); systemctl('enable', `${unit}.service`); systemctl('restart', `${unit}.service`);
+  const active = systemctl('is-active', '--quiet', `${unit}.service`).status === 0;
+  report.notices = { unit: path, thread, enabled: true, active };
+  log(`${unit} ${active ? 'follows' : 'could not start following'} thread ${thread} through ${listen}${active ? '' : `; check: journalctl --user -u ${unit}`}`);
 }
 
 /**
