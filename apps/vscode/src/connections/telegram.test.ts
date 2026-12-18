@@ -4,7 +4,7 @@ import { mkdtemp, readFile, stat, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { TelegramConnection } from './telegram.js';
-import { LocalConnectionOwner, readAutopilotStatus } from './local-owner.js';
+import { LocalConnectionOwner, answerAutopilotDecision, readAutopilotStatus } from './local-owner.js';
 import { JsonFile } from '../../../desktop/src/store.js';
 import type { DesktopState } from '../../../desktop/src/platform.js';
 import { DesktopSettings } from '../../../desktop/src/settings.js';
@@ -158,5 +158,52 @@ test('Autopilot status reports a crashed owner and an older host instead of fail
   const reading = await readAutopilotStatus(directory);
   assert.equal(reading.kind, 'problem');
   assert.match(reading.kind === 'problem' ? reading.text : '', /Older host does not offer Autopilot status\. It may be an older Jarvis build/);
+  assert.equal(older.owned, true);
+});
+
+test('the host that holds Telegram answers an Autopilot decision for the bridge on its owner socket, once, for its secret only', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'j-decide-'));
+  assert.deepEqual(await answerAutopilotDecision('d1', 'done', directory), { kind: 'none' }, 'a machine where no host has run');
+  const desktop = await host(directory, 'Jarvis desktop', '123:secret');
+  t.after(async () => { desktop.connection.dispose(); await desktop.connection.owner.disposed(); });
+  desktop.state.data.global.remotePairing = { userId: '9', chatId: '9', pairedAt: 1 };
+  desktop.state.data.global.autopilots = [{ id: 'a1', name: 'j7', repository: 'jarvis', repositoryPath: '/fixture', endpoint: 'Ship J7', acceptance: [], playbook: '', agent: 'claude', fallbacks: [], mode: 'auto',
+    rules: presetRules('balanced'), answerWithinHours: 4, whileWaiting: 'hold', digestHours: 6, destinations: ['telegram'], commit: false, limits: { itemMinutes: 90, hours: 72, retries: 2, endpointRounds: 2, reserve: 10 },
+    owner: { userId: '9', chatId: '9' }, state: 'paused', seq: 1, endpointRounds: 0, usedMs: 0, createdAt: 1, updatedAt: 1, changes: 0, log: [], escalated: [],
+    items: [{ id: 'i1', text: 'Merge on GitHub', kind: 'gate', state: 'waiting', source: 'roadmap', passes: 0, retries: 0, extended: 0 }],
+    decisions: [{ id: 'd1', kind: 'gate', item: 'i1', text: 'Merge on GitHub', options: ['done', 'skip'], createdAt: 1, stop: false }] }];
+  await desktop.connection.connect('one');
+  const autopilot = () => (desktop.state.data.global.autopilots as { decisions: { id: string }[]; items: { state: string }[] }[])[0]!;
+  const problem = (reading: Awaited<ReturnType<typeof answerAutopilotDecision>>) => reading.kind === 'problem' ? reading.text : `not a problem: ${JSON.stringify(reading)}`;
+
+  // The secret comes from the private owner file; a request with another secret is denied and changes nothing.
+  const ownerFile = join(directory, 'owner', 'owner.json'); const real = await readFile(ownerFile, 'utf8');
+  await writeFile(ownerFile, JSON.stringify({ ...JSON.parse(real), auth: 'not-the-secret' }));
+  assert.match(problem(await answerAutopilotDecision('d1', 'done', directory)), /^Jarvis desktop did not accept the answer\./);
+  await writeFile(ownerFile, real);
+  assert.equal(autopilot().decisions.length, 1, 'a wrong secret answers nothing');
+
+  assert.match(problem(await answerAutopilotDecision('d1', 'finish', directory)), /^Jarvis desktop: Choose one of: done, skip\.$/);
+  assert.match(problem(await answerAutopilotDecision('d 1', 'done', directory)), /single words/);
+  assert.equal(autopilot().decisions.length, 1);
+
+  desktop.setBusy(true);
+  assert.deepEqual(await answerAutopilotDecision('d1', 'done', directory), { kind: 'answered', host: 'Jarvis desktop', text: 'j7: gate passed; continuing.' }, 'answered while the host is busy, like a button');
+  assert.deepEqual([autopilot().decisions, autopilot().items[0]!.state], [[], 'done']);
+  assert.match(problem(await answerAutopilotDecision('d1', 'skip', directory)), /^Jarvis desktop: No Autopilot decision d1 is waiting: it was answered already/, 'a repeated answer is refused');
+  assert.equal(autopilot().items[0]!.state, 'done', 'and changes nothing');
+  assert.equal(desktop.starts[0]!.signal.aborted, false, 'answering never hands over Telegram');
+  assert.equal(desktop.connection.owner.owned, true);
+});
+
+test('an older host without answers is reported as such', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'j-decide-'));
+  // A host from before answering offers handoffs and the status only.
+  const older = new LocalConnectionOwner({ label: 'Older host', busy: () => false, snapshot: async () => ({ token: 'fixture' }), yield: async () => { throw new Error('must not yield'); }, status: () => ({ version: 1, autopilots: [] }) }, directory);
+  t.after(() => older.disposed());
+  assert.equal(await older.acquire(), true);
+  const reading = await answerAutopilotDecision('d1', 'done', directory);
+  assert.equal(reading.kind, 'problem');
+  assert.match(reading.kind === 'problem' ? reading.text : '', /^Older host did not accept the answer\. It may be an older Jarvis build that cannot take answers from the bridge: update it and reload\.$/);
   assert.equal(older.owned, true);
 });

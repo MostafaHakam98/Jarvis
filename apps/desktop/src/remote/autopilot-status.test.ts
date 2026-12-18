@@ -34,6 +34,7 @@ test('the host builds a bounded status from its Autopilot pane snapshot', () => 
     { text: 'Merge on GitHub', kind: 'gate', state: 'waiting' },
   ]);
   assert.deepEqual(autopilot!.decisions[0]!.options, ['Done, continue', 'Skip it']);
+  assert.deepEqual(autopilot!.decisions[0]!.answers, ['done', 'skip'], 'the option to type for each button');
   assert.ok(autopilot!.decisions[0]!.text.length <= 600, 'decision text is clipped');
   assert.equal(autopilot!.workdir, '.tmp/autopilot-j7'); assert.equal(autopilot!.hold, 'Waiting for quota');
   assert.equal(JSON.stringify(status).includes('never sent'), false, 'standing instructions, logs and roadmap text stay on the host');
@@ -47,6 +48,11 @@ test('a recorded version 1 status is read, ignoring unknown fields and malformed
   assert.deepEqual(reading.status.autopilots.map(item => item.name), ['j7', 'docs', 'old']);
   assert.deepEqual(reading.status.autopilots[2]!.decisions, [], 'missing lists default to empty');
   assert.equal(reading.status.autopilots[0]!.decisions[1]!.mission, 'j7-3');
+  assert.deepEqual(reading.status.autopilots[0]!.decisions[0]!.answers, ['done', 'skip']);
+  assert.equal(reading.status.autopilots[0]!.decisions[1]!.answers, undefined, 'a host from before answering sends labels only');
+  const damaged = await fixture(); damaged.autopilots[0].decisions[0].answers = ['done', 7];
+  const read = parseAutopilotStatus(damaged);
+  assert.equal(read.kind === 'status' ? read.status.autopilots[0]!.decisions[0]!.answers : 'unread', undefined, 'damaged answers are dropped, not guessed');
 });
 
 test('newer, older and damaged status formats are reported, not misread', async () => {

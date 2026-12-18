@@ -16,7 +16,8 @@ export class TelegramConnection implements SessionConnection {
   constructor(private readonly options: RemoteControlOptions, host: { label: string; busy(): boolean; directory?: string }) {
     this.owner = new LocalConnectionOwner({ label: host.label, busy: () => host.busy() || this.control.routines.busy || this.control.missions.busy || this.control.autopilots.busy || this.control.bridge.busy,
       snapshot: async () => this.snapshot(), yield: async () => { await this.disconnect(); },
-      status: () => autopilotStatus(this.control.autopilotSnapshot(), host.label, Date.now()) }, host.directory);
+      status: () => autopilotStatus(this.control.autopilotSnapshot(), host.label, Date.now()),
+      decide: (id, option) => this.control.decideFromBridge(id, option) }, host.directory);
     this.control = new RemoteControl({ ...options, ownership: {
       acquire: async token => {
         if (!await this.owner.acquire()) return false;
