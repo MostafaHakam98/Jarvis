@@ -468,6 +468,10 @@ test('a background turn\'s usage and time join the outcome ledger of the Autopil
   const plan = f.control.autopilots.find('forms').items[0]!.ledger?.steps.plan;
   assert.equal(plan?.turns, 1); assert.equal(plan?.inputTokens, 300); assert.equal(plan?.outputTokens, 40); assert.deepEqual(plan?.agents, ['claude']);
   assert.ok(plan!.ms >= 0);
+  // The pane card shows the item's cost and the Autopilot total.
+  const view = f.control.autopilotSnapshot().autopilots.find(item => item.name === 'forms')!;
+  assert.match(view.items[0]!.cost ?? '', /^340 tokens · 1 turn · (<1|\d+) min agent time$/);
+  assert.match(view.cost ?? '', /^340 tokens · 1 turn · /);
 });
 
 /**

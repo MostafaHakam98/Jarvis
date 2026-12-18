@@ -22,7 +22,7 @@ const hive: AutopilotView = {
   destinations: ['telegram'], commit: true, branch: 'FT-hive-roadmap-HA', limits: { ...DEFAULT_LIMITS }, state: 'running',
   items: [
     { id: 'a1', text: 'Router and layout shell', kind: 'task', state: 'done', source: 'roadmap', verdict: 'verified', commit: 'c0ffee1', summary: 'Added the shell with nested routes.' },
-    { id: 'a2', text: 'Settings page', kind: 'task', state: 'done', source: 'roadmap', verdict: 'verified', commit: 'beefed2' },
+    { id: 'a2', text: 'Settings page', kind: 'task', state: 'done', source: 'roadmap', verdict: 'verified', commit: 'beefed2', cost: '18.4k tokens + unknown (1 of 4 turns unreported) · 4 turns · 26 min agent time · review changes by codex' },
     { id: 'a3', text: 'Address the review of "Settings page"', kind: 'task', state: 'done', source: 'review', verdict: 'verified', commit: 'abc1234', detail: '1. Save ignores errors.' },
     { id: 'a4', text: 'Merge the settings MR on GitLab', kind: 'gate', state: 'done', source: 'roadmap', note: 'Opened: `git merge-base --is-ancestor HEAD origin/devel` passed.' },
     { id: 'a5', text: 'Dashboard widgets', kind: 'task', state: 'active', source: 'roadmap',
@@ -36,6 +36,7 @@ const hive: AutopilotView = {
   quota: [{ agent: 'claude', text: '64% of 5h', out: false }, { agent: 'codex', text: 'out until 15:20', out: true }],
   log: [{ at: NOW - 3_600_000, text: 'Started. Working until the endpoint is reached.', level: 'good' }, { at: NOW - 1_800_000, text: 'Committed beefed2: Settings page', level: 'info' }, { at: NOW - 600_000, text: 'Gate passed by itself: Merge the settings MR on GitLab', level: 'good' }],
   progress: { done: 3, total: 7, failed: 1, waiting: 1 }, createdAt: NOW - 86_400_000, startedAt: NOW - 3_600_000, deadlineAt: NOW + 60 * 3_600_000, usedMinutes: 214, nextDigestAt: NOW + 2 * 3_600_000,
+  cost: '61.9k tokens + unknown (2 of 14 turns unreported) · 14 turns · 1.9 h agent time', waitedMinutes: 25,
 };
 const aramco: AutopilotView = { ...hive, name: 'aramco-endpoint', repository: 'work', endpoint: 'The pipeline migration reaches staging.', roadmapFile: undefined as never, roadmap: '- [ ] Migrate jobs\n- [ ] Gate: Ask me to merge', state: 'draft', items: [
   { id: 'b1', text: 'Migrate jobs', kind: 'task', state: 'todo', source: 'roadmap' }, { id: 'b2', text: 'Ask me to merge', kind: 'gate', state: 'todo', source: 'roadmap' }], decisions: [], progress: { done: 0, total: 2, failed: 0, waiting: 0 }, usedMinutes: 0, log: [] };
@@ -99,13 +100,16 @@ try {
     assert.equal(await card.locator('.apCell[data-state="active"]').count(), 1);
     assert.match(await card.locator('.apNow').textContent() ?? '', /Dashboard widgets.*step 2 of 3 · Claude/);
     assert.deepEqual(await card.locator('.apChip').allTextContents(), ['Claude: 64% of 5h', 'Codex: out until 15:20']);
-    assert.match(await card.locator('.apMeta').textContent() ?? '', /3\/7 done, 1 set aside · Claude → Codex · reviewed by Codex/);
+    assert.match(await card.locator('.apMeta').first().textContent() ?? '', /3\/7 done, 1 set aside · Claude → Codex · reviewed by Codex/);
+    // The outcome ledger: the Autopilot total on the card, unknown usage said plainly.
+    assert.equal(await card.locator('.apCost').textContent(), 'Cost: 61.9k tokens + unknown (2 of 14 turns unreported) · 14 turns · 1.9 h agent time · waited 25 min for you');
     await page.screenshot({ path: `.tmp/ui/autopilot-docked-${name}.png` });
     // Details: the roadmap with sources, commits and live mission steps; the activity log; the rules.
     await card.locator('.apDetails > summary').click();
     assert.equal(await card.locator('.apItem').count(), 8);
     assert.match(await card.locator('.apItem[data-state="active"]').textContent() ?? '', /Live data hooks/);
     assert.match(await card.locator('.apItem').nth(2).textContent() ?? '', /From review/);
+    assert.equal(await card.locator('.apItem').nth(1).locator('.apItemCost').textContent(), 'Cost: 18.4k tokens + unknown (1 of 4 turns unreported) · 4 turns · 26 min agent time · review changes by codex');
     assert.equal(await card.locator('.apItem[data-state="failed"] button').allTextContents().then(list => list.join(',')), 'Skip,Try again');
     assert.equal(await card.locator('.apLogRow').count(), 3);
     assert.match(await card.locator('.apRules').textContent() ?? '', /The agent needs information or accessAsk me/);

@@ -161,6 +161,8 @@ export interface AutopilotItemView {
   id: string; text: string; kind: 'task' | 'gate'; state: import('../../desktop/src/remote/autopilot-policy.js').ItemState; source: 'roadmap' | 'jarvis' | 'review' | 'endpoint';
   until?: string; note?: string; verdict?: string; commit?: string; reviewNote?: string; summary?: string; detail?: string; startedAt?: number; endedAt?: number;
   mission?: { name: string; state: string; agent: AgentId; steps: { title: string; state: string }[]; waiting?: string };
+  /** What the item cost, from the outcome ledger: tokens (unknown where unreported), turns, agent time and the review verdict. */
+  cost?: string;
 }
 export interface AutopilotDecisionView { id: string; kind: string; text: string; options: { value: string; label: string }[]; createdAt: number; mission?: string; stop?: boolean }
 export interface AutopilotView {
@@ -177,6 +179,8 @@ export interface AutopilotView {
   log: { at: number; text: string; level: 'info' | 'good' | 'warn' | 'bad' }[];
   progress: { done: number; total: number; failed: number; waiting: number };
   createdAt: number; startedAt?: number; finishedAt?: number; deadlineAt?: number; usedMinutes: number; quotaUntil?: number; nextDigestAt?: number;
+  /** The Autopilot total from the outcome ledger, and the minutes this run has waited for you. */
+  cost?: string; waitedMinutes?: number;
 }
 export interface AutopilotSnapshot {
   paired: boolean; connected: boolean; autoAllowed: boolean; repositories: string[]; currentRepository?: string;

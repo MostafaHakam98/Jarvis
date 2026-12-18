@@ -10,6 +10,7 @@ import { Autopilots, DEFAULT_ANSWER_HOURS, specFromDraft, type Autopilot, type A
 import { AUTOPILOT_OPTION_LABEL, DEFAULT_LIMITS, presetOf, presetRules, type AutopilotOption } from './autopilot-policy.js';
 import { renderRoadmap } from './roadmap.js';
 import { quotaLines } from './quota.js';
+import { costText, itemTally, totalText } from './ledger.js';
 import type { Secrets, Settings } from '../../../vscode/src/platform.js';
 import type { DesktopState } from '../platform.js';
 import type { JsonFile } from '../store.js';
@@ -881,12 +882,14 @@ export class RemoteControl {
           return { id: item.id, text: item.text, kind: item.kind, state: item.state, source: item.source, ...(item.until ? { until: item.until } : {}), ...(item.note ? { note: item.note } : {}),
             ...(item.verdict ? { verdict: item.verdict } : {}), ...(item.commit ? { commit: item.commit } : {}), ...(item.reviewNote ? { reviewNote: item.reviewNote } : {}), ...(item.summary ? { summary: item.summary } : {}), ...(item.detail ? { detail: item.detail } : {}),
             ...(item.startedAt ? { startedAt: item.startedAt } : {}), ...(item.endedAt ? { endedAt: item.endedAt } : {}),
-            ...(mission && ['active', 'waiting'].includes(item.state) ? { mission: { name: mission.name, state: mission.state, agent: mission.agent, steps: mission.steps.map(step => ({ title: step.title, state: step.state })), ...(mission.decision ? { waiting: mission.decision.kind } : {}) } } : {}) };
+            ...(mission && ['active', 'waiting'].includes(item.state) ? { mission: { name: mission.name, state: mission.state, agent: mission.agent, steps: mission.steps.map(step => ({ title: step.title, state: step.state })), ...(mission.decision ? { waiting: mission.decision.kind } : {}) } } : {}),
+            ...(item.kind === 'task' && (item.mission || item.ledger) ? { cost: `${costText(itemTally(item))}${item.ledger?.review ? ` · review ${item.ledger.review.verdict}${item.ledger.review.agent ? ` by ${item.ledger.review.agent}` : ''}` : ''}` } : {}) };
         }),
         decisions, quota: quotaLines(quota, [...new Set([autopilot.agent, ...autopilot.fallbacks, ...(autopilot.reviewer ? [autopilot.reviewer] : [])])], autopilot.limits.reserve, now), log: autopilot.log.slice(-40),
         progress: { done: tasks.filter(item => item.state === 'done').length, total: tasks.length, failed: tasks.filter(item => item.state === 'failed').length, waiting: decisions.length },
         createdAt: autopilot.createdAt, ...(autopilot.startedAt ? { startedAt: autopilot.startedAt } : {}), ...(autopilot.finishedAt ? { finishedAt: autopilot.finishedAt } : {}),
         ...(autopilot.deadlineAt ? { deadlineAt: autopilot.deadlineAt } : {}), usedMinutes: Math.round(this.autopilots.workMs(autopilot) / 60_000), ...(autopilot.quotaUntil && autopilot.quotaUntil > now ? { quotaUntil: autopilot.quotaUntil } : {}),
+        cost: totalText(autopilot.items), waitedMinutes: Math.round(this.autopilots.waitedMs(autopilot) / 60_000),
         ...(autopilot.digestHours && autopilot.state === 'running' ? { nextDigestAt: (autopilot.lastDigestAt ?? autopilot.startedAt ?? now) + autopilot.digestHours * 3_600_000 } : {}) };
     };
     return { paired: !!owner, connected: this.connected, autoAllowed: this.autoAllowed, repositories: repositories.map(repo => repo.name), ...(current ? { currentRepository: current } : {}),

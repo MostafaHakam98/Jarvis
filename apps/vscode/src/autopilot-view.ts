@@ -44,7 +44,7 @@ interface Form {
   problem: HTMLElement; checks: HTMLElement; save: HTMLButtonElement; check: HTMLButtonElement; start: HTMLButtonElement;
 }
 interface Card {
-  root: HTMLElement; name: HTMLElement; state: HTMLElement; meta: HTMLElement; now: HTMLElement; strip: HTMLElement; hold: HTMLElement; quota: HTMLElement;
+  root: HTMLElement; name: HTMLElement; state: HTMLElement; meta: HTMLElement; cost: HTMLElement; now: HTMLElement; strip: HTMLElement; hold: HTMLElement; quota: HTMLElement;
   details: HTMLDetailsElement; roadmap: HTMLElement; log: HTMLElement; rules: HTMLElement; checks: HTMLElement;
   start: HTMLButtonElement; pause: HTMLButtonElement; stop: HTMLButtonElement; edit: HTMLButtonElement; remove: HTMLButtonElement; chat: HTMLButtonElement;
   keys: Record<string, string>; confirm?: { button: HTMLButtonElement; timer: ReturnType<typeof setTimeout>; label: string } | undefined;
@@ -255,12 +255,12 @@ export class AutopilotView {
     const root = node('article', '', 'apCard'); root.dataset.name = autopilot.name;
     const top = node('header', '', 'apCardTop'); const name = node('strong', autopilot.name, 'apCardName'); const state = node('span', '', 'apState');
     top.append(name, state);
-    const meta = node('p', '', 'apMeta'); const now = node('div', '', 'apNow'); const strip = node('div', '', 'apStrip'); strip.setAttribute('role', 'img');
+    const meta = node('p', '', 'apMeta'); const cost = node('p', '', 'apMeta apCost'); const now = node('div', '', 'apNow'); const strip = node('div', '', 'apStrip'); strip.setAttribute('role', 'img');
     const hold = node('p', '', 'apHold'); const quota = node('div', '', 'apQuota');
     const details = node('details', '', 'apDetails'); const summary = node('summary', 'Roadmap, activity and rules');
     const roadmap = node('ol', '', 'apRoadmap'); const log = node('ol', '', 'apLog'); const rules = node('dl', '', 'apRules'); const checks = node('ul', '', 'apChecklist');
     details.append(summary, node('h4', 'Roadmap', 'apSubTitle'), roadmap, node('h4', 'Activity', 'apSubTitle'), log, node('h4', 'When something happens', 'apSubTitle'), rules);
-    const card: Card = { root, name, state, meta, now, strip, hold, quota, details, roadmap, log, rules, checks, keys: {},
+    const card: Card = { root, name, state, meta, cost, now, strip, hold, quota, details, roadmap, log, rules, checks, keys: {},
       chat: button('Chat about this', 'secondary', () => this.send({ action: 'chat', name: autopilot.name })),
       start: button('Start', 'primary', () => this.send({ action: 'start', name: autopilot.name })),
       pause: button('Pause', 'secondary', () => { const current = this.find(autopilot.name); if (current) this.send({ action: current.state === 'paused' ? 'resume' : 'pause', name: autopilot.name }); }),
@@ -274,7 +274,7 @@ export class AutopilotView {
     confirm(card.stop, 'Stop', () => this.send({ action: 'stop', name: autopilot.name }));
     confirm(card.remove, 'Remove', () => this.send({ action: 'remove', name: autopilot.name }));
     const actions = node('div', '', 'apActions'); actions.append(card.chat, card.start, card.pause, card.edit, card.stop, card.remove);
-    root.append(top, meta, strip, now, hold, quota, actions, checks, details);
+    root.append(top, meta, cost, strip, now, hold, quota, actions, checks, details);
     this.cards.set(autopilot.name, card);
     return card;
   }
@@ -289,6 +289,9 @@ export class AutopilotView {
     card.meta.textContent = [autopilot.repository + (autopilot.workdir ? ` in ${autopilot.workdir}` : ''), `${done}/${total} done${failed ? `, ${failed} set aside` : ''}`, title(autopilot.agent) + (autopilot.fallbacks.length ? ` → ${autopilot.fallbacks.map(title).join(', ')}` : ''),
       autopilot.reviewer ? `reviewed by ${title(autopilot.reviewer)}` : '', autopilot.usedMinutes ? `${span(autopilot.usedMinutes * 60_000)} of work` : '',
       autopilot.state === 'running' && autopilot.deadlineAt ? `until ${clock(autopilot.deadlineAt)}` : autopilot.finishedAt ? `finished ${clock(autopilot.finishedAt)}` : ''].filter(Boolean).join(' · ');
+    // The outcome ledger's total: unreported usage reads as unknown, never as zero.
+    card.cost.textContent = autopilot.cost ? `Cost: ${autopilot.cost}${autopilot.waitedMinutes ? ` · waited ${span(autopilot.waitedMinutes * 60_000)} for you` : ''}` : '';
+    card.cost.hidden = !autopilot.cost || autopilot.state === 'draft';
     card.meta.title = autopilot.workdir ? `Working folder: ${autopilot.repository}/${autopilot.workdir}\n${autopilot.endpoint}` : autopilot.endpoint;
     this.section(card, 'strip', autopilot.items.map(item => [item.state, item.kind, item.text]), () => {
       card.strip.replaceChildren(...autopilot.items.map(item => { const cell = node('span', '', 'apCell'); cell.dataset.state = item.state; cell.dataset.kind = item.kind; cell.title = `${ITEM[item.state].label}: ${item.text}`; return cell; }));
@@ -342,6 +345,7 @@ export class AutopilotView {
     row.append(head);
     const lines = [item.note, item.until ? `Opens when \`${item.until}\` passes` : '', item.summary].filter((line): line is string => !!line);
     for (const line of lines) row.append(node('p', line, 'apItemNote'));
+    if (item.cost) row.append(node('p', `Cost: ${item.cost}`, 'apItemNote apItemCost'));
     if (item.mission?.steps.length) {
       const steps = node('ol', '', 'apMissionSteps');
       for (const step of item.mission.steps) { const entry = node('li', step.title); entry.dataset.state = step.state; steps.append(entry); }
