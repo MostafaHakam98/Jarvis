@@ -112,6 +112,20 @@ test('Antigravity streams separate thinking/tools/text, sends images and uses un
   } finally { f.agent.dispose(); }
 });
 
+test('Antigravity keeps the text path: a step result schema sends nothing new and leaves its modes alone', async () => {
+  const runs: Json[][] = [];
+  for (const outputSchema of [undefined, { type: 'object' }]) {
+    const f = fixture();
+    try {
+      await f.agent.run({ text: 'Step 1', mode: 'full', cwd: '/fixture', unattended: true, ...(outputSchema ? { outputSchema } : {}) }, f.hooks, new AbortController().signal);
+      runs.push(f.received.map(message => ({ method: message.method, params: message.params })));
+      assert.ok(f.events.some(event => event.type === 'textDone' && event.text === 'Tests pass.'), 'the reply is text, read through the markers');
+    } finally { f.agent.dispose(); }
+  }
+  assert.deepEqual(runs[1], runs[0], 'the same requests, the same mode, with or without the schema');
+  assert.doesNotMatch(JSON.stringify(runs[1]), /schema/i);
+});
+
 test('Jarvis modes map to the mode IDs agy offers', async () => {
   for (const [mode, expected] of [['ask', 'default'], ['auto', 'accept-edits'], ['full', 'auto'], ['plan', 'plan']] as const) {
     const f = fixture();

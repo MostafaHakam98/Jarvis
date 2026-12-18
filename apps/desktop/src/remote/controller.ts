@@ -174,7 +174,7 @@ export class RemoteControl {
       },
       provider: mission => this.autopilots?.provider(mission), limited: (mission, resetsAt) => this.autopilots?.limited(mission, resetsAt),
       result: (mission, step) => this.autopilots?.result(mission, step),
-      run: (spec, signal) => this.runSession({ id: `mission-${spec.session}`, name: spec.name, agent: spec.agent, mode: spec.mode, prompt: spec.prompt, ...(spec.allow ? { allow: spec.allow } : {}) },
+      run: (spec, signal) => this.runSession({ id: `mission-${spec.session}`, name: spec.name, agent: spec.agent, mode: spec.mode, prompt: spec.prompt, ...(spec.allow ? { allow: spec.allow } : {}), ...(spec.outputSchema ? { outputSchema: spec.outputSchema } : {}) },
         { repository: spec.repository, repositoryPath: spec.repositoryPath, ...(spec.workdir ? { workdir: spec.workdir } : {}), label: `Mission ${spec.name}`, turn: spec.id }, signal) });
     this.autopilots = new Autopilots({ state: options.state, pairing: () => this.bridge.pairing, available: working, outbox: this.outbox, missions: this.missions,
       resolve: name => this.repositories.resolve(name), autoAllowed: () => this.autoAllowed, blocked: () => this.routines.busy, changed: () => this.jobsChanged(),

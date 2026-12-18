@@ -776,7 +776,7 @@ export class JarvisPanel {
   async sendRemote(text: string, remote: RemoteRequest): Promise<void> {
     const chat = this.chat;
     if (!chat) throw new ActionFailure('No project folder is open on the desktop.');
-    return chat.send(text, remote.voice === true, { skills: selectedSkills(text, this.catalogs[chat.state.agent].skills) }, remote);
+    return chat.send(text, remote.voice === true, { skills: selectedSkills(text, this.catalogs[chat.state.agent].skills), ...(remote.outputSchema ? { outputSchema: remote.outputSchema } : {}) }, remote);
   }
   /** Names of what the editor offers, never contents. Not queued: only the latest snapshot matters. */
   private postContext() {

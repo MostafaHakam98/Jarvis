@@ -4,10 +4,10 @@ import { EventEmitter } from 'node:events';
 import { PassThrough, Writable } from 'node:stream';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
-import { ClaudeAgent, claudeAuthStatus, claudeDefaultModel, claudeFailure, claudeUsage, describeClaudeTool, friendlyClaudeError, type ClaudeSdk } from './claude.js';
+import { ClaudeAgent, claudeAuthStatus, claudeDefaultModel, claudeFailure, claudeUsage, describeClaudeTool, friendlyClaudeError, STRUCTURED_OUTPUT_TOOL, type ClaudeSdk } from './claude.js';
 import { SignInRequired, tidyCommand, UsageLimitReached } from './types.js';
 import { ActionFailure } from '@jarvis/audio/errors';
-import { CodexAgent, PLAN_PREFIX, codexFailure, codexPolicy, codexItemEvent, friendlyCodexError, unwrapCommand, codexUsage } from './codex.js';
+import { CodexAgent, PLAN_PREFIX, codexFailure, codexPolicy, codexItemEvent, codexStructuredOutput, codexVersion, friendlyCodexError, unwrapCommand, codexUsage } from './codex.js';
 import type { AgentEvent, Answer, Ask, TurnHooks } from './types.js';
 
 function hooks(answers: Answer[] = []) {
@@ -1136,4 +1136,109 @@ test('a signed-out Claude login reads as signed out, not as a failed command', a
   assert.deepEqual(await claudeAuthStatus(async () => ({ stdout: '{"loggedIn":true,"email":"me@example.com"}' })), { loggedIn: true, email: 'me@example.com' });
   // A missing or broken CLI still fails.
   await assert.rejects(claudeAuthStatus(async () => { throw Object.assign(new Error('spawn claude ENOENT'), { stdout: '' }); }), /ENOENT/);
+});
+
+// ---- Step results: schema-constrained output --------------------------------------------------
+
+const STEP_SCHEMA = { type: 'object', additionalProperties: false, required: ['version', 'status'], properties: { version: { type: 'integer', enum: [1] }, status: { type: 'string', enum: ['done', 'blocked'] } } };
+const STEP_JSON = { version: 1, status: 'done' };
+/** Options that decide what Claude may do: everything but callbacks, the abort controller and the requested output format. */
+const claudePermissions = (options: Record<string, unknown>) => Object.fromEntries(Object.entries(options)
+  .filter(([key, value]) => typeof value !== 'function' && key !== 'abortController' && key !== 'outputFormat'));
+
+for (const mode of ['ask', 'auto', 'full', 'plan'] as const) for (const unattended of [false, true]) {
+  test(`Claude asks for the step result schema without gaining a permission in ${mode} mode${unattended ? ' (unattended)' : ''}`, async () => {
+    const seen: { options: Record<string, unknown>; bash: string | undefined; result: string | undefined }[] = [];
+    const sdk: ClaudeSdk = {
+      async *query(input) {
+        const can = input.options.canUseTool!;
+        const ask = async (tool: string) => (await can(tool, { command: 'git push' }, { signal: new AbortController().signal, toolUseID: tool } as never))?.behavior;
+        seen.push({ options: input.options as Record<string, unknown>, bash: await ask('Bash'), result: await ask(STRUCTURED_OUTPUT_TOOL) });
+        yield { type: 'result', subtype: 'success', is_error: false, result: '', duration_ms: 1, ...(input.options.outputFormat ? { structured_output: STEP_JSON } : {}) } as unknown as SDKMessage;
+      }, async listSessions() { return []; }, async getSessionMessages() { return []; },
+    };
+    const runs = [hooks([{ kind: 'permission', decision: 'deny' }, { kind: 'permission', decision: 'deny' }]), hooks([{ kind: 'permission', decision: 'deny' }])];
+    const agent = new ClaudeAgent(() => '/bin/sh', () => '', async () => sdk);
+    await agent.run({ text: 'Step', mode, cwd: '/w', ...(unattended ? { unattended } : {}) }, runs[0]!.hooks, new AbortController().signal);
+    await agent.run({ text: 'Step', mode, cwd: '/w', ...(unattended ? { unattended } : {}), outputSchema: STEP_SCHEMA }, runs[1]!.hooks, new AbortController().signal);
+    const [plain, structured] = seen;
+    assert.equal(plain!.options.outputFormat, undefined);
+    assert.deepEqual(structured!.options.outputFormat, { type: 'json_schema', schema: STEP_SCHEMA });
+    assert.deepEqual(claudePermissions(structured!.options), claudePermissions(plain!.options), 'permission mode, tools and settings are unchanged');
+    assert.equal(structured!.bash, plain!.bash, 'other tools are decided exactly as before');
+    assert.equal(structured!.result, 'allow', 'the result tool returns the JSON and nothing else');
+    assert.equal(runs[1]!.asks.length, runs[0]!.asks.length - (plain!.result === 'deny' ? 1 : 0), 'the result tool asks nobody');
+    const replies = runs[1]!.events.filter(event => event.type === 'textDone');
+    assert.deepEqual(replies.at(-1) && 'text' in replies.at(-1)! && JSON.parse(replies.at(-1)!.text), STEP_JSON, 'the structured result is the last reply');
+    assert.ok(!runs[0]!.events.some(event => event.type === 'textDone'), 'without a schema nothing is added');
+    assert.equal(runs[1]!.events.at(-1)?.type, 'done');
+  });
+
+  test(`Codex asks for the step result schema without gaining a permission in ${mode} mode${unattended ? ' (unattended)' : ''}`, async () => {
+    const fake = fakeCodex((method, _params, server) => {
+      if (method === 'initialize') return { userAgent: 'jarvis/0.165.0 (Ubuntu 26.4.0; x86_64) unknown (jarvis; 1.1.0)' };
+      if (method === 'thread/start') return { thread: { id: 'T' }, model: 'm' };
+      if (method === 'model/list') return { data: [] };
+      if (method === 'turn/start') {
+        setImmediate(() => {
+          server.send({ method: 'item/completed', params: { threadId: 'T', item: { type: 'agentMessage', id: 'final', text: JSON.stringify(STEP_JSON, null, 2) } } });
+          server.send({ method: 'turn/completed', params: { threadId: 'T', turn: { id: 'U', status: 'completed' } } });
+        });
+        return { turn: { id: 'U' } };
+      }
+      return {};
+    });
+    const agent = new CodexAgent(() => '/bin/sh', () => '', () => fake.child);
+    const run = hooks();
+    try {
+      await agent.run({ text: 'Step', mode, cwd: '/w', ...(unattended ? { unattended } : {}) }, hooks().hooks, new AbortController().signal);
+      await agent.run({ text: 'Step', mode, cwd: '/w', conversationId: 'T', ...(unattended ? { unattended } : {}), outputSchema: STEP_SCHEMA }, run.hooks, new AbortController().signal);
+    } finally { agent.dispose(); }
+    const [plain, structured] = fake.received.filter(message => message.method === 'turn/start').map(message => message.params);
+    assert.equal(plain!.outputSchema, undefined);
+    assert.deepEqual(structured!.outputSchema, STEP_SCHEMA);
+    const { outputSchema: _schema, ...rest } = structured!;
+    assert.deepEqual(rest, plain, 'approval policy, sandbox policy and every other turn setting are unchanged');
+    assert.deepEqual([rest.approvalPolicy, rest.sandboxPolicy], [codexPolicy({ mode, unattended }).approvalPolicy, codexPolicy({ mode, unattended }).sandboxPolicy]);
+    const reply = run.events.find(event => event.type === 'textDone');
+    assert.deepEqual(reply && 'text' in reply && JSON.parse(reply.text), STEP_JSON, 'the constrained final message is the reply');
+  });
+}
+
+test('an older Claude CLI without --json-schema runs the step without it and replies in text', async () => {
+  const seen: Record<string, unknown>[] = [];
+  const sdk: ClaudeSdk = {
+    async *query(input) {
+      seen.push(input.options as Record<string, unknown>);
+      if (input.options.outputFormat) throw new Error("error: unknown option '--json-schema'");
+      yield { type: 'assistant', parent_tool_use_id: null, message: { id: 'M', content: [{ type: 'text', text: 'Done.\nSTEP RESULT: done' }] } } as unknown as SDKMessage;
+      yield { type: 'result', subtype: 'success', is_error: false, result: 'Done.', duration_ms: 1 } as SDKMessage;
+    }, async listSessions() { return []; }, async getSessionMessages() { return []; },
+  };
+  const agent = new ClaudeAgent(() => '/bin/sh', () => '', async () => sdk);
+  const run = hooks();
+  await agent.run({ text: 'Step', mode: 'ask', cwd: '/w', outputSchema: STEP_SCHEMA }, run.hooks, new AbortController().signal);
+  assert.equal(seen.length, 2); assert.equal(seen[1]!.outputFormat, undefined);
+  assert.ok(run.events.some(event => event.type === 'status' && /cannot return a structured result/.test(event.text)));
+  assert.deepEqual(run.events.filter(event => event.type === 'textDone').map(event => 'text' in event && event.text), ['Done.\nSTEP RESULT: done']);
+  // The CLI's answer is remembered for this adapter: the next step does not try the option again.
+  await agent.run({ text: 'Step 2', mode: 'ask', cwd: '/w', outputSchema: STEP_SCHEMA }, hooks().hooks, new AbortController().signal);
+  assert.equal(seen.length, 3); assert.equal(seen[2]!.outputFormat, undefined);
+});
+
+test('Codex constrains output only from the version whose protocol was checked, detected from the app-server', async () => {
+  assert.deepEqual(codexVersion('jarvis/0.165.0 (Ubuntu 26.4.0; x86_64) unknown (jarvis; 1.1.0)'), [0, 165, 0]);
+  assert.equal(codexVersion('no version here'), undefined); assert.equal(codexVersion(undefined), undefined);
+  assert.equal(codexStructuredOutput([0, 165, 0]), true); assert.equal(codexStructuredOutput([0, 166, 2]), true); assert.equal(codexStructuredOutput([1, 0, 0]), true);
+  assert.equal(codexStructuredOutput([0, 164, 9]), false); assert.equal(codexStructuredOutput(undefined), false, 'an unknown version gets the text path');
+  const fake = fakeCodex((method, _params, server) => {
+    if (method === 'initialize') return { userAgent: 'jarvis/0.150.0 (Linux)' };
+    if (method === 'thread/start') return { thread: { id: 'T' }, model: 'm' };
+    if (method === 'model/list') return { data: [] };
+    if (method === 'turn/start') { setImmediate(() => server.send({ method: 'turn/completed', params: { threadId: 'T', turn: { id: 'U', status: 'completed' } } })); return { turn: { id: 'U' } }; }
+    return {};
+  });
+  const agent = new CodexAgent(() => '/bin/sh', () => '', () => fake.child);
+  try { await agent.run({ text: 'Step', mode: 'auto', cwd: '/w', outputSchema: STEP_SCHEMA }, hooks().hooks, new AbortController().signal); } finally { agent.dispose(); }
+  assert.equal(fake.received.find(message => message.method === 'turn/start')!.params.outputSchema, undefined, 'an older server would ignore it, so it is not sent');
 });

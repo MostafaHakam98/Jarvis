@@ -16,6 +16,8 @@ import { authCommand } from './auth.js';
 import type { AccountAction } from './types.js';
 import { elapsed, promptCache, usageWindow, VOICE_PREFIX } from './usage.js';
 import type { Usage } from './types.js';
+/** The tool Claude Code adds for a JSON schema result (observed with 2.1.332): it only returns the result. */
+export const STRUCTURED_OUTPUT_TOOL = 'StructuredOutput';
 /** What the Agent SDK sends as the system prompt when none is given (observed with 0.3.x). */
 export const SDK_BASE_PROMPT = "You are a Claude agent, built on Anthropic's Claude Agent SDK.";
 const execute = promisify(execFile);
@@ -148,6 +150,12 @@ export class ClaudeAgent implements Agent {
    * text, so nothing could be shown. The full chain of thought is not available from the API, only this summary.
    */
   private summarizedThinking = true;
+  /**
+   * Applies a turn's outputSchema as the Agent SDK's outputFormat (Claude Code's --json-schema). Detected at run time: a
+   * CLI that does not know the option refuses it before a session starts, so the turn runs again without it (no model
+   * request is spent) and its result is read through the text markers.
+   */
+  private structuredOutput = true;
   /**
    * answered: the turn's result arrived, but the CLI has not reported it idle, because background work is pending.
    * end: ends the turn without waiting for that work.
@@ -371,8 +379,13 @@ export class ClaudeAgent implements Agent {
       }, BACKGROUND_SETTLE_MS);
     };
 
+    /** The step result schema, when this CLI can apply it. */
+    const schema = this.structuredOutput ? input.outputSchema : undefined;
     const canUseTool: CanUseTool = async (tool, toolInput, options) => {
       const asking = AbortSignal.any([signal, options.signal]);
+      // The tool the schema adds only hands the result back: it reads, writes and runs nothing, so it needs no approval
+      // (and its JSON must not meet the refusal list, which judges commands and paths). Every other tool is unchanged.
+      if (schema && tool === STRUCTURED_OUTPUT_TOOL) return { behavior: 'allow', updatedInput: toolInput };
       if (input.subagents === 'off' && (tool === 'Agent' || tool === 'Task')) return { behavior: 'deny', message: 'Subagents are off for this run. Do the work in the main agent.' };
       if (tool === 'AskUserQuestion') {
         const questions = (Array.isArray(toolInput.questions) ? toolInput.questions : []) as Question[];
@@ -417,6 +430,7 @@ export class ClaudeAgent implements Agent {
         ...(input.instructions ? { systemPrompt: `${SDK_BASE_PROMPT}\n\n${input.instructions}` } : {}),
         ...(input.effort && ['low', 'medium', 'high', 'xhigh', 'max'].includes(input.effort) ? { effort: input.effort as import('@anthropic-ai/claude-agent-sdk').EffortLevel } : {}),
         ...(input.conversationId ? { resume: input.conversationId } : {}),
+        ...(schema ? { outputFormat: { type: 'json_schema', schema } } : {}),
       } });
       if (query.interrupt) control.interrupt = () => query.interrupt!();
       this.active = control;
@@ -535,6 +549,8 @@ export class ClaudeAgent implements Agent {
             if (control.interruption && await control.interruption) { finish(); break; }
             if (message.subtype !== 'success') throw claudeFailure(message.errors?.join('\n') || message.subtype, limited);
             if (message.is_error) throw claudeFailure(message.result, limited);
+            // The schema-constrained result ends the reply, as the JSON Jarvis reads the step result from.
+            if (schema && message.structured_output !== undefined) hooks.emit({ type: 'textDone', id: `structured:${blocks++}`, text: JSON.stringify(message.structured_output) });
             // With background work running, the CLI continues by itself later: the done badge waits for that.
             doneHeld = live.length > 0;
             if (!doneHeld) hooks.emit({ type: 'done', summary: elapsed(resumed ? Date.now() - startedAt : message.duration_ms) });
@@ -564,6 +580,11 @@ export class ClaudeAgent implements Agent {
       if (!started && this.forwardSubagentText && /(?:unknown|unrecognized|unexpected) (?:option|argument).*forward-subagent-text/i.test(detail)) {
         this.forwardSubagentText = false;
         hooks.emit({ type: 'status', text: 'This Claude version reports subagent status/results only. Continuing…' });
+        return await this.run(input, hooks, signal);
+      }
+      if (!started && schema && /(?:unknown|unrecognized|unexpected) (?:option|argument).*json-schema/i.test(detail)) {
+        this.structuredOutput = false;
+        hooks.emit({ type: 'status', text: 'This Claude version cannot return a structured result. Continuing with a text result…' });
         return await this.run(input, hooks, signal);
       }
       if (!started && this.summarizedThinking && /(?:unknown|unrecognized|unexpected) (?:option|argument).*thinking-display/i.test(detail)) {

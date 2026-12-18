@@ -155,7 +155,8 @@ export function clampMode(mode: Mode, ceiling?: Mode): Mode { return ceiling && 
 /** voice: the words came from a voice note, so prompt enhancement treats them as spoken. */
 /** unattended: a local Autopilot turn allowed to run in full (Jarvis approves within its refusal list). The phone never sets it. */
 /** allow: what the Autopilot's owner permitted beyond the refusal list (unattended turns only). */
-export interface RemoteRequest { via: string; modeCeiling: Mode; voice?: boolean; attachments?: Attachment[]; unattended?: boolean; allow?: UnattendedAllow }
+/** outputSchema: the JSON Schema a background mission step asks its final reply to follow (see RunOptions). */
+export interface RemoteRequest { via: string; modeCeiling: Mode; voice?: boolean; attachments?: Attachment[]; unattended?: boolean; allow?: UnattendedAllow; outputSchema?: Record<string, unknown> }
 
 /** One conversation with one agent at a time. Owns the transcript shown in the view and the turn lifecycle. */
 export class Chat {

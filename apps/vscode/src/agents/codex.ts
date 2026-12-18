@@ -69,6 +69,23 @@ const UNATTENDED = { approvalPolicy: 'on-request', sandbox: 'workspace-write', s
 /** The approval and sandbox policy for a turn. */
 export function codexPolicy(input: Pick<TurnInput, 'mode' | 'unattended'>) { return input.mode === 'full' && input.unattended ? UNATTENDED : policies[input.mode]; }
 export const PLAN_PREFIX = 'Plan only: investigate and propose a plan. Do not modify files.\n\n';
+/**
+ * The first Codex version whose app-server protocol Jarvis checked for turn/start's outputSchema ("constrain the final
+ * assistant message for this turn", listed by `codex app-server generate-ts` in 0.165.0). The server ignores fields it does
+ * not know, so an older one would silently run unconstrained: it gets no schema and its result is read as text instead.
+ */
+export const CODEX_OUTPUT_SCHEMA_SINCE = [0, 165, 0] as const;
+/** The Codex version from the app-server's initialize reply: its userAgent reads "<client>/<version> (<os>) ...". */
+export function codexVersion(userAgent: unknown): number[] | undefined {
+  const match = typeof userAgent === 'string' ? /^[^/\s]+\/(\d+)\.(\d+)\.(\d+)/.exec(userAgent) : null;
+  return match ? match.slice(1, 4).map(Number) : undefined;
+}
+/** Whether this app-server can constrain a turn's final message to a JSON schema; unknown versions cannot. */
+export function codexStructuredOutput(version: number[] | undefined): boolean {
+  if (!version) return false;
+  for (const [index, minimum] of CODEX_OUTPUT_SCHEMA_SINCE.entries()) if (version[index]! !== minimum) return version[index]! > minimum;
+  return true;
+}
 
 /** `/bin/bash -lc "npm test"` reads better as `npm test`. */
 export function unwrapCommand(command: string): string {
@@ -136,6 +153,8 @@ export class CodexAgent implements Agent {
 
   /** The account the running app-server was started for (its CODEX_HOME), and whether a turn is using that server. */
   private serverAccount: string | undefined;
+  /** The running app-server's Codex version, from its initialize reply; undefined when it did not say. */
+  private serverVersion: number[] | undefined;
   private turns = 0;
   /** account: the active account's environment (CODEX_HOME). The app-server restarts for a new account once no turn uses it. */
   constructor(private readonly executable: () => string, private readonly model: () => string,
@@ -203,7 +222,8 @@ export class CodexAgent implements Agent {
       this.serverAccount = JSON.stringify(account);
       if (this.disposed) { server.dispose(); throw new ActionFailure('This chat is closed.'); }
       this.server = server;
-      await server.request('initialize', { clientInfo: { name: 'jarvis', title: 'Jarvis', version: APP_VERSION }, capabilities: null }, { ...(signal ? { signal } : {}) });
+      const initialized = await server.request<Json>('initialize', { clientInfo: { name: 'jarvis', title: 'Jarvis', version: APP_VERSION }, capabilities: null }, { ...(signal ? { signal } : {}) });
+      this.serverVersion = codexVersion(initialized?.userAgent);
       if (this.disposed) { server.dispose(); throw new ActionFailure('This chat is closed.'); }
       server.notify('initialized');
       this.server = server; this.loaded.clear(); this.selections.clear(); this.models = undefined;
@@ -342,6 +362,9 @@ export class CodexAgent implements Agent {
     }
     signal.throwIfAborted();
     const model = configured || this.loaded.get(threadId);
+    // The step result schema, detected at run time from the server's version. It adds no permission: the approval and
+    // sandbox policy below are the same with or without it.
+    const outputSchema = input.outputSchema && codexStructuredOutput(this.serverVersion) ? input.outputSchema : undefined;
     const fileChanges = new Map<string, Json>();
     const started = Date.now();
     let turnId: string | undefined;
@@ -455,6 +478,7 @@ export class CodexAgent implements Agent {
         // Without a requested summary, reasoning items arrive empty. auto: the most detailed summary the model supports.
         summary: 'auto',
         input: userInput(input),
+        ...(outputSchema ? { outputSchema } : {}),
       }, { signal });
       turnId ??= response.turn?.id;
       if (signal.aborted) interrupt();
