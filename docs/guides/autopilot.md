@@ -88,7 +88,7 @@ For each situation choose **Handle it** (it appears in the next digest), **Handl
 
 - **If I do not answer within N hours.** After that time Jarvis takes the default above and tells you. With 0 it keeps waiting. Reminders repeat every half of that time, or every 4 hours when it waits indefinitely. Gates never time out.
 - **Where questions go.** Questions arrive in Telegram with one button per answer (`/decisions` resends them; `/decide <id> <option>` answers by text). A chosen email address gets a copy.
-- **Digests.** Every N hours, a digest summarizes progress and what is waiting, but only when something changed. Quiet hours (`/routine quiet`) hold reports.
+- **Digests.** Every N hours, a digest summarizes progress, what the work cost so far (see [What each item cost](#what-each-item-cost)) and what is waiting, but only when something changed. Quiet hours (`/routine quiet`) hold reports.
 
 | Preset | Behaviour |
 | --- | --- |
@@ -132,6 +132,22 @@ Every background turn reports the provider's plan windows. Before each unit of w
 
 Plain missions also stop failing on usage limits now: they wait for the reset.
 
+## What each item cost
+
+Every agent turn Autopilot runs for a roadmap item (planning, each step and its repeats, the review) is kept in the Autopilot's durable record with the provider that ran it, its wall time, and the tokens and cost the provider reported. Turns are kept per mission step and summed over every pass of the item.
+- **Unknown stays unknown:** a turn whose provider reported no token counts (Antigravity does not always report them, and a turn that fails early may report nothing) adds to the turns and time, not to the tokens. Totals say how much is missing, for example `12.3k tokens + unknown (1 of 4 turns unreported)`. Items that ran before this record existed show `usage not recorded`. Nothing unreported is counted as zero.
+- **Tokens:** the provider's own counts for the turn, input and output; Claude's input count includes prompt-cache reads and writes. A cost in US dollars appears only where the provider reports one (Claude does, as an estimate even on a subscription plan).
+- **Retries:** turns that repeated a step of the item: repair attempts, retries, restarts and second passes. A turn a usage limit refused counts as a turn, not as a retry.
+- **Review verdict:** approved, changes, not reviewed (the reviewer could not review the changes) or skipped (no reviewer had quota, there were no changes, or the review failed), with the reviewer.
+- **Waiting for you:** the time the run spent with at least one question or gate waiting for you; questions that overlap count once.
+- **Agent time and Jarvis work:** agent time is the wall time of the agent turns; Jarvis work also includes Autopilot's own checks and commits.
+
+The card shows the Autopilot total and the time waited under its summary line, and each item's cost under **Roadmap, activity and rules**. Digests and the final report add a "Cost so far" line and each item's cost.
+
+**The outcome report.** `/autopilot report <name>` sends it as Markdown, during a run or after it: the result, run time, Jarvis work and time waiting for you, the total, the cost per accepted item, then the accepted, set-aside, dropped and still-open items, each with its tokens, turns, agent time, wall time, retries, providers, review verdict, mission verdict and commit. The cost per accepted item is given twice: all recorded work (set-aside and dropped items included) divided by the accepted items, and the accepted items' own average; both read "at least" when some usage is unknown. A report too long for three messages arrives as a file.
+
+A finished card (done or stopped) has **Copy report**, which puts the Markdown on the clipboard, and **Save report…**, which asks where to save it (starting in your home folder in VS Code and in Documents in the desktop app). Jarvis never writes the report into the repository: a save path inside the repository or its branch worktree is refused.
+
 ## Safety
 
 - **Pushing and merging:** Autopilot never pushes or merges by itself. Your after-item command may (for example `git push -u origin HEAD`), and gates are where merges happen.
@@ -149,6 +165,7 @@ Plain missions also stop failing on usage limits now: they wait for the reset.
 
 ~~~text
 /autopilot list | show <name> | start <name> | pause <name> | resume <name> | stop <name>
+/autopilot report <name>     outcome report: items by outcome, what each cost, time waiting for you
 /autopilot worktree <name>   start in a new branch worktree under .tmp/
 /autopilot new <name> <repository> -- <endpoint>
 - [ ] first item
