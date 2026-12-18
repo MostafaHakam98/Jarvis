@@ -162,6 +162,8 @@ Plain missions also stop failing on usage limits now: they wait for the reset.
 
 `/autopilot worktree <name>` starts the Autopilot in a new worktree on its branch at `.tmp/autopilot-<name>` when your main checkout has uncommitted changes on another branch; your changes are left alone. When `/autopilot start` is refused for that reason, its reply suggests this command.
 
+In [Yonder](yonder.md#thread-controls-and-boundaries), a Jarvis thread's `/autopilot` shows the same Autopilots and their waiting decisions, read-only, from the host that holds Telegram on that machine. Answers and controls stay in Telegram and the pane.
+
 ## Is a web UI the right surface?
 
 For now the Autopilot pane in the desktop app and VS Code is where you define and watch work, and Telegram is the remote surface: questions with buttons, digests, and every control. A connected web or phone app would need Jarvis to accept connections from outside. Jarvis deliberately has no public listener, and the executor starts none. Doing it safely requires device pairing and revocation, transport security, and protection against stale approvals ([roadmap item 5](../product/roadmap.md#5-first-party-companion-app-and-device-handoff)). The recommended next step is a read-and-answer companion page served by the executor on a private network (for example Tailscale), built on the same snapshot the pane renders.

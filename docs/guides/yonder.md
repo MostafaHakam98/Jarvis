@@ -1,6 +1,6 @@
 # Jarvis in Yonder
 
-Jarvis can run as a stdio ACP agent. The bridge reuses Jarvis's Claude, Codex and Antigravity adapters and prompt enhancement. It exposes chat, tool approvals, provider switching and native conversation resume. Autopilot, Catch-up and Telegram remain in the Jarvis hosts; they are not ACP commands.
+Jarvis can run as a stdio ACP agent. The bridge reuses Jarvis's Claude, Codex and Antigravity adapters and prompt enhancement. It exposes chat, tool approvals, provider switching and native conversation resume. Autopilot, Catch-up and Telegram remain in the Jarvis hosts; the bridge only shows Autopilot status, read-only, with `/autopilot`.
 
 ## Build and configure
 
@@ -33,6 +33,9 @@ The existing laptop setup uses `~/.local/lib/jarvis-acp`, `~/.config/yonder/sett
 
 - `/jarvis` shows this thread's provider, mode, enhancement setting and native conversation ID.
 - `/agent claude`, `/agent codex` or `/agent antigravity` switches provider. The new provider starts a new conversation and receives a handoff brief with your next request: the previous provider's saved history (or this process's recent turns when that history cannot be read), within the same budget the Jarvis chat uses. The brief is saved with the thread and is sent again until a turn completes. Switching again before the new provider has answered keeps the existing brief.
+- `/autopilot` lists the running and paused Autopilots with their progress, current item and how many decisions wait for you; `/autopilot <name>` (or `/autopilot show <name>`) shows one Autopilot with each waiting decision, its options and its id. The bridge answers without a provider turn. It is read-only: answer decisions in Telegram (`/decisions`, `/decide <id> <option>`) or the Autopilot pane, and start, pause, resume or stop an Autopilot there too; the bridge refuses those actions.
+  - **Where the status comes from.** The bridge asks the Jarvis host that holds the Telegram connection on this machine (desktop app, VS Code window or executor), because that host runs the Autopilots. It uses that host's existing local owner socket, authenticated by the private owner file in `~/.jarvis/connections/telegram`; no listener is added. So the bridge must run on the same machine and as the same user as the host. The status is read live on each request; only Autopilots of the host that holds Telegram are shown (Autopilots defined in another VS Code window run only while that window holds Telegram).
+  - **When it cannot answer.** With no host holding Telegram (none started, or the last one quit or crashed), it says no Autopilot is running here. A host from before this command answers that it does not offer the status; update and reload it. A newer or older status format is reported rather than misread.
 - `/enhance on` and `/enhance off` control enhancement. The default enhancer is Claude; `--enhance-with same` uses the selected provider. Enhancement failures fall back to the original request. Antigravity does not provide tool-free enhancement; choose Claude or Codex as the enhancer, or turn enhancement off.
 - Ask first, Auto and Plan are offered. Full access and persistent Always allow approvals are excluded. Provider support for Plan still applies.
 - State and provider conversation IDs are stored in `~/.local/share/jarvis-acp/sessions.json`. Provider-native history supplies replay; this is separate from Jarvis desktop history.
