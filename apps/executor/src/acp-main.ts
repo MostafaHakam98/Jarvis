@@ -8,7 +8,7 @@ import { CodexAgent } from '../../vscode/src/agents/codex.js';
 import { AntigravityAgent } from '../../vscode/src/agents/antigravity.js';
 import { AgentRefiner, type RefineSettings } from '../../vscode/src/refine.js';
 import { APP_VERSION } from '../../vscode/src/version.js';
-import { readAutopilotStatus } from '../../vscode/src/connections/local-owner.js';
+import { answerAutopilotDecision, readAutopilotStatus } from '../../vscode/src/connections/local-owner.js';
 import { JarvisAcp } from './acp.js';
 
 // stdout carries the protocol; anything the engine logs goes to stderr.
@@ -18,7 +18,8 @@ const usage = `Jarvis ${APP_VERSION} as an ACP agent (stdio).
 Usage: node acp.cjs [--agent claude|codex|antigravity] [--enhance auto|off] [--enhance-with same|claude|codex|antigravity] [--enhance-model NAME] [--data DIR]
 Provider CLIs: JARVIS_CLAUDE_PATH, JARVIS_CODEX_PATH, JARVIS_ANTIGRAVITY_PATH (default: claude, codex, agy on PATH).
 Models: JARVIS_CLAUDE_MODEL, JARVIS_CODEX_MODEL, JARVIS_ANTIGRAVITY_MODEL. Threads are kept in DIR/sessions.json (default ~/.local/share/jarvis-acp).
-/autopilot shows read-only Autopilot status from the Jarvis host that holds Telegram on this machine, as the same user.`;
+/autopilot shows Autopilot status, and /autopilot decide <id> <option> answers a waiting decision, through the Jarvis host
+that holds Telegram on this machine, as the same user.`;
 
 function main() {
   const { values } = parseArgs({ options: { agent: { type: 'string' }, enhance: { type: 'string' }, 'enhance-with': { type: 'string' }, 'enhance-model': { type: 'string' }, data: { type: 'string' }, help: { type: 'boolean' }, version: { type: 'boolean' } }, strict: true, allowPositionals: false });
@@ -39,8 +40,9 @@ function main() {
       codex: new CodexAgent(() => env.JARVIS_CODEX_PATH || 'codex', () => env.JARVIS_CODEX_MODEL || '', undefined, cwd, () => accounts.env('codex')),
       antigravity: new AntigravityAgent(() => env.JARVIS_ANTIGRAVITY_PATH || 'agy', () => env.JARVIS_ANTIGRAVITY_MODEL || ''),
     }),
-    // Read-only, over the local socket of the host that holds Telegram on this machine (the one that runs Autopilots).
+    // Over the local socket of the host that holds Telegram on this machine (the one that runs Autopilots).
     autopilots: () => readAutopilotStatus(),
+    decide: (id, option) => answerAutopilotDecision(id, option),
     refiner: agents => new AgentRefiner(agents, () => ({ mode: 'auto', agent: enhanceWith, model: values['enhance-model'] ?? '' })),
     log: text => process.stderr.write(`${text}\n`),
   });

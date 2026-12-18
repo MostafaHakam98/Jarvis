@@ -104,7 +104,10 @@ function itemText(item: AutopilotStatusItem): string {
     ...(mission ? [`mission ${mission.name} ${mission.state}${mission.steps ? `, ${mission.stepsDone} of ${mission.steps} steps done` : ''}${mission.step ? `, next: ${line(mission.step)}` : ''}`] : [])];
   return `${item.kind === 'gate' ? 'Gate: ' : ''}${line(item.text)} (${detail.join('; ')})`;
 }
-const ANSWER = 'Answer in Telegram (/decisions, or /decide <id> <option>) or in the Autopilot pane. This view is read-only.';
+const NO_HOST = (last?: string) => `No Jarvis host on this machine holds the Telegram connection${last ? ` (the last one, ${last}, is not running)` : ''}`;
+const ANSWER = 'Answer here with /autopilot decide <id> <option>, in Telegram (/decisions, or /decide <id> <option>) or in the Autopilot pane.';
+/** What to type for one decision, when the host says which option each button stands for. */
+const answerText = (decision: AutopilotStatusDecision) => decision.answers?.length ? ` Answer: /autopilot decide ${decision.id} ${decision.answers.join('|')}.` : '';
 
 /**
  * The bridge's `/autopilot` reply: running and paused Autopilots with their current item and waiting decisions, or one
@@ -112,7 +115,7 @@ const ANSWER = 'Answer in Telegram (/decisions, or /decide <id> <option>) or in 
  */
 export function describeAutopilots(reading: AutopilotStatusReading, name: string | undefined, now: number): string {
   if (reading.kind === 'problem') return `Could not read Autopilot status. ${reading.text}`;
-  if (reading.kind === 'none') return `No Jarvis host on this machine holds the Telegram connection${reading.last ? ` (the last one, ${reading.last}, is not running)` : ''}, so no Autopilot is running here. Autopilots run in the Jarvis desktop app, VS Code or the executor while it is connected to Telegram.`;
+  if (reading.kind === 'none') return `${NO_HOST(reading.last)}, so no Autopilot is running here. Autopilots run in the Jarvis desktop app, VS Code or the executor while it is connected to Telegram.`;
   const { status } = reading; const where = `${status.host}, live from the host that holds Telegram`;
   if (name) {
     const autopilot = status.autopilots.find(item => item.name === name);
@@ -123,7 +126,7 @@ export function describeAutopilots(reading: AutopilotStatusReading, name: string
       ...(autopilot.quotaUntil && autopilot.quotaUntil > now ? [`Waiting for provider quota until ${new Date(autopilot.quotaUntil).toISOString()}.`] : []),
       ...(autopilot.current.length ? autopilot.current.map(item => `Now: ${itemText(item)}.`) : ['Now: nothing in progress.']),
       ...(autopilot.decisions.length ? [`Waiting for you (${autopilot.decisions.length}):`, ...autopilot.decisions.map((decision, index) =>
-        `${index + 1}. ${decision.mission ? `Mission ${decision.mission}` : KIND[decision.kind] ?? decision.kind}${decision.stop ? ' (holds the whole Autopilot)' : ''}: ${line(decision.text)} Options: ${decision.options.join(' | ') || 'none'}. Asked ${ago(decision.createdAt, now)}; id ${decision.id}.`), ANSWER]
+        `${index + 1}. ${decision.mission ? `Mission ${decision.mission}` : KIND[decision.kind] ?? decision.kind}${decision.stop ? ' (holds the whole Autopilot)' : ''}: ${line(decision.text)} Options: ${decision.options.join(' | ') || 'none'}. Asked ${ago(decision.createdAt, now)}; id ${decision.id}.${answerText(decision)}`), ANSWER]
         : ['Nothing is waiting for you.'])].join('\n');
   }
   const live = status.autopilots.filter(item => LIVE.includes(item.state));
@@ -134,4 +137,11 @@ export function describeAutopilots(reading: AutopilotStatusReading, name: string
   return [live.length ? `Autopilots in ${where}:` : `No Autopilot is running or paused in ${status.host}.`, ...lines,
     ...(others.length ? [`Not running: ${others.map(item => `${item.name} (${item.state})`).join(', ')}.`] : []),
     `/autopilot <name> shows one Autopilot with its waiting decisions.${waiting ? ` ${ANSWER}` : ''}`].join('\n');
+}
+
+/** The bridge's `/autopilot decide <id> <option>` reply. */
+export function describeAnswer(reading: AutopilotAnswerReading, id: string, option: string): string {
+  if (reading.kind === 'answered') return `Answered ${id} with ${option} in ${reading.host}: ${reading.text}`;
+  if (reading.kind === 'none') return `${NO_HOST(reading.last)}, so there is no Autopilot decision to answer here.`;
+  return `Not answered. ${reading.text}`;
 }
