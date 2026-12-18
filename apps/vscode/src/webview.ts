@@ -743,7 +743,8 @@ function refreshGroup(group: HTMLElement) {
   head.setAttribute('aria-expanded', String(open));
   head.innerHTML = `<span class="activityIcon">${running ? '<span class="spinner"></span>' : icon('check')}</span>`
     + `<span class="activityText">${escapeHtml(running ? `${doing(running.title)} ${running.detail ?? ''}` : summarize(tools.map(tool => tool.title)))}</span>`
-    + `${failed ? `<span class="activityFailed">${failed} failed</span>` : ''}<span class="activityCount">${tools.length} step${tools.length === 1 ? '' : 's'}</span>${icon('chevron')}`;
+    // The finished summary already counts its steps ("Read 2 files · 1 other step"); only the live line needs the total.
+    + `${failed ? `<span class="activityFailed">${failed} failed</span>` : ''}${running ? `<span class="activityCount">${tools.length} step${tools.length === 1 ? '' : 's'}</span>` : ''}${icon('chevron')}`;
   group.classList.toggle('running', !!running);
 }
 const pendingText = new Set<string>();

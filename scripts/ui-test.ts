@@ -1736,7 +1736,8 @@ try {
     await page.waitForTimeout(50);
     assert.match((await page.textContent('.entries'))!, /All 12 checkout tests pass now/);
     assert.equal(await page.isVisible('.ask .askActions'), false);
-    assert.match((await page.textContent('.activityHead'))!, /Read 1 file · Ran 1 command.*2 steps/);
+    assert.match((await page.textContent('.activityHead'))!, /Read 1 file · Ran 1 command/);
+    assert.equal(await page.locator('.activityHead .activityCount').count(), 0, 'a finished summary does not repeat its count');
     assert.equal(await page.isVisible('.tool:has-text("npm test")'), false, 'finished steps fold into one line');
     await page.click('.activity .activityHead');
     await page.click('.tool:has-text("npm test") .toolHead');
