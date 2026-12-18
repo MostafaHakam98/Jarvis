@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
 import { createInterface } from 'node:readline';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Agent, AgentId, TurnHooks, TurnInput } from '../../vscode/src/agents/types.js';
@@ -108,9 +108,49 @@ test('Jarvis runs an ACP thread: streams, asks without Always allow, enhances, a
     await restarted.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/agent codex' }] });
     await restarted.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'hi' }] });
     assert.equal(runs.at(-1)!.conversationId, undefined, 'a new provider starts its own conversation');
-    assert.ok(restarted.updates(sessionId).some(update => update.sessionUpdate === 'agent_message_chunk' && /Switched to Codex/.test(update.content.text)));
+    assert.match(runs.at(-1)!.text, /^Jarvis handoff: you are taking over a conversation the user had with Claude[\s\S]*earlier answer[\s\S]*The user's new message:\n\nhi$/, 'the saved history reaches the new provider as a brief');
+    assert.ok(restarted.updates(sessionId).some(update => update.sessionUpdate === 'agent_message_chunk' && /Switched to Codex.*handoff brief/.test(update.content.text)));
     await restarted.close();
   } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('/agent hands the conversation over in a brief that is saved with the thread and survives failed turns', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'jarvis-acp-handoff-')); const store = join(directory, 'sessions.json');
+  const runs: TurnInput[] = []; let fail = false;
+  const behaviour = async (input: TurnInput, hooks: TurnHooks) => {
+    if (fail) throw new Error('provider down');
+    hooks.emit({ type: 'session', id: input.conversationId ?? `conversation-${runs.length}` });
+    hooks.emit({ type: 'textDone', id: 'reply', text: 'done' });
+  };
+  const client = harness(store, runs, { behaviour });
+  const say = (sessionId: string, text: string) => client.request('session/prompt', { sessionId, prompt: [{ type: 'text', text }] });
+  const lastSaid = (sessionId: string) => client.updates(sessionId).filter(update => update.sessionUpdate === 'agent_message_chunk').at(-1).content.text;
+  try {
+    const sessionId = (await client.request('session/new', { cwd: '/work/repo' })).result.sessionId;
+    await say(sessionId, '/agent codex');
+    assert.match(lastSaid(sessionId), /no earlier messages to hand over/, 'nothing to hand over in an empty thread');
+
+    await say(sessionId, 'Fix the parser');
+    await say(sessionId, '/agent claude');
+    assert.match(lastSaid(sessionId), /Switched to Claude.*handoff brief.*tokens/);
+    assert.match(JSON.parse(readFileSync(store, 'utf8')).sessions[0].handoff, /^Jarvis handoff: .* with Codex/, 'the pending brief is saved with the thread');
+
+    fail = true;
+    assert.ok((await say(sessionId, 'continue')).error);
+    assert.match(runs.at(-1)!.text, /with Codex[\s\S]*earlier answer[\s\S]*The user's new message:\n\ncontinue$/);
+    fail = false;
+    await say(sessionId, 'continue');
+    assert.match(runs.at(-1)!.text, /^Jarvis handoff: [\s\S]*The user's new message:\n\ncontinue$/, 'a failed turn keeps the brief for the next one');
+    await say(sessionId, 'next');
+    assert.equal(runs.at(-1)!.text, 'next', 'a completed turn clears the brief');
+
+    // Switching twice before the new provider answers keeps the brief from the provider that did the work.
+    await say(sessionId, '/agent antigravity');
+    await say(sessionId, '/agent codex');
+    assert.match(lastSaid(sessionId), /handoff brief/);
+    await say(sessionId, 'go on');
+    assert.match(runs.at(-1)!.text, /^Jarvis handoff: you are taking over a conversation the user had with Claude[\s\S]*go on$/);
+  } finally { await client.close(); rmSync(directory, { recursive: true, force: true }); }
 });
 
 test('session/cancel stops the running turn', async () => {
