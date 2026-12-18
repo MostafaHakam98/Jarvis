@@ -126,8 +126,10 @@ export class JarvisPanel {
           if (!config.get('checkpointsEnabled', true)) return undefined;
           const run = await this.checkpoints?.begin(text); if (!run) return undefined;
           return { ...(run.coverage.limited ? { notice: 'Checkpoint coverage is limited: ' + run.coverage.captured + ' files captured, ' + run.coverage.excluded + ' excluded. Files with uncommitted changes come first, then source files, smallest first, within the ' + checkpointBudget() + ' budget. Review Code checkpoints for the exclusions; excluded files cannot be restored.' } : {}), finish: async () => {
-            await run.finish(); await platform.workspaceState.update('jarvis.lastCheckpoint', run.id);
-            this.post({ type: 'checkpointReady', id: run.id });
+            // Review changes is offered for a task that changed files; one that changed nothing (a refused turn) hides it.
+            const id = await run.finish() ? run.id : undefined;
+            await platform.workspaceState.update('jarvis.lastCheckpoint', id);
+            this.post({ type: 'checkpointReady', ...(id ? { id } : {}) });
           } };
         }, journal, () => config.get<string>('remoteModeCeiling', 'ask') === 'auto' ? 'auto' : 'ask', this.failover(), platform.turnContext,
         (skills, target) => skills.flatMap(skill => {

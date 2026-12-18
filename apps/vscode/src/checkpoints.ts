@@ -40,7 +40,8 @@ type SavedCheckpoint = z.infer<typeof recordSchema>;
 export interface CheckpointSummary { id: string; label: string; createdAt: number; complete: boolean; overlap: boolean; skipped: number; limited?: boolean }
 export interface CheckpointChange { path: string; kind: 'added' | 'deleted' | 'modified'; before?: string; after?: string; binary: boolean; restored: boolean; truncated?: boolean; beforeMode?: number; afterMode?: number }
 export interface CheckpointReview { checkpoint: CheckpointSummary; changes: CheckpointChange[]; skipped: string[] }
-export interface CheckpointRun { id: string; coverage: { captured: number; excluded: number; limited: boolean }; finish(): Promise<void> }
+/** finish resolves to whether the task changed any captured file, that is whether the checkpoint has a diff to review. */
+export interface CheckpointRun { id: string; coverage: { captured: number; excluded: number; limited: boolean }; finish(): Promise<boolean> }
 const summary = (item: SavedCheckpoint): CheckpointSummary => ({ id: item.id, label: item.label, createdAt: item.createdAt, complete: !!item.after, overlap: item.overlap, skipped: item.skipped.length, ...(item.limited ? { limited: true } : {}) });
 const secret = /(?:^|\/)(?:\.env(?:\..*)?|\.npmrc|\.pypirc|credentials(?:\.json)?|id_(?:rsa|ed25519)|[^/]*\.(?:pem|key|p12|pfx))$/i;
 const safeName = (name: string) => name.length > 0 && !isAbsolute(name) && !/[\\:\0]/.test(name) && name.split('/').every(part => part && part !== '.' && part !== '..');
@@ -225,10 +226,10 @@ export class Checkpoints {
       const lease = join(this.shared, 'run-' + item.id);
       await this.save(item);
       await writeFile(lease, JSON.stringify({ pid: process.pid, host: hostname() }), { flag: 'wx', mode: 0o600 });
-      let finished = false;
+      let finished = false; let changed = false;
       const coverage = { captured: Object.keys(tree.files).length, excluded: tree.skipped.length, limited: tree.limited };
       return { id: item.id, coverage, finish: async () => {
-        if (finished) return; finished = true;
+        if (finished) return changed; finished = true;
         try {
           // Under the lock: the shared store must not be collected between writing a version and saving the manifest using it.
           await this.exclusive(async () => {
@@ -237,6 +238,8 @@ export class Checkpoints {
             item.after = after.files; item.skipped = [...new Set([...item.skipped, ...after.skipped])];
             item.overlap ||= await this.epoch() !== epoch;
             await this.save(item);
+            // What review() would list: captured files whose content or mode differs.
+            changed = [...new Set([...Object.keys(item.before), ...Object.keys(after.files)])].some(path => !item.skipped.includes(path) && !equal(item.before[path], after.files[path]));
           });
         } finally { await rm(lease, { force: true }); }
         // Bound inactive snapshots, including baselines orphaned by a crashed process, then the versions only they used.
@@ -246,6 +249,7 @@ export class Checkpoints {
           for (const row of old) await rm(join(this.directory, row.id + '.json'), { force: true });
           await this.collect();
         });
+        return changed;
       } };
     });
   }

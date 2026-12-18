@@ -1367,6 +1367,25 @@ test('a limit on one Claude account continues the same conversation on the next 
   assert.ok(notices(chat).some(text => /Claude usage limit reached\. Switched to Claude \(Work\) and continuing\./.test(text)));
 });
 
+test('a limit the provider also wrote as its reply shows once, as the notice, and the retry starts the request afresh', async () => {
+  const { chat, agents } = failoverFixture([{ agent: 'codex', label: 'Codex', sameSession: false }]);
+  await chat.send('Explain the build');
+  agents.claude.script = async hooks => { hooks.emit({ type: 'textDone', id: 'l1', text: "You've hit your 5-hour limit · resets 4am" }); throw new UsageLimitReached("Claude usage limit reached. You've hit your 5-hour limit · resets 4am"); };
+  await chat.send('Now fix it');
+  assert.ok(!chat.transcript.some(entry => entry.kind === 'assistant' && /hit your 5-hour limit/.test(entry.text)), 'the duplicate reply is dropped');
+  assert.ok(notices(chat).some(text => /^Claude usage limit reached\. You've hit your 5-hour limit/.test(text)), 'the notice stays');
+  const run = agents.codex.runs[0]!;
+  assert.doesNotMatch(run.text, /Continue the in-progress task|hit your 5-hour limit/, 'nothing was done, so nothing is continued or handed over');
+  assert.equal(run.text.match(/Now fix it/g)?.length, 1);
+});
+
+test('a limit after real work keeps that work in the transcript', async () => {
+  const { chat, agents } = failoverFixture([undefined]);
+  agents.claude.script = async hooks => { hooks.emit({ type: 'textDone', id: 'w1', text: 'I raised the API quota in config.ts.' }); hooks.emit({ type: 'tool', id: 't1', title: 'Edit config.ts', status: 'done' }); throw new UsageLimitReached('Claude usage limit reached.'); };
+  await chat.send('Raise the quota');
+  assert.ok(chat.transcript.some(entry => entry.kind === 'assistant' && entry.text === 'I raised the API quota in config.ts.'), 'a reply followed by more work is not the limit notice');
+});
+
 test('a Codex account without shared sessions takes over with a summary of the conversation', async () => {
   const { chat, agents } = failoverFixture([{ agent: 'codex', label: 'Codex (Personal)', sameSession: false }]);
   await chat.setAgent('codex');
