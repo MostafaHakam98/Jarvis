@@ -9,6 +9,7 @@ import { handoffBrief, tokenCount } from '../../vscode/src/handoff-brief.js';
 import { brief, worthRefining, type Refiner } from '../../vscode/src/refine.js';
 import { APP_VERSION } from '../../vscode/src/version.js';
 import { describeAnswer, describeAutopilots, type AutopilotAnswerReading, type AutopilotStatusReading } from '../../desktop/src/remote/autopilot-status.js';
+import { describeSavedAutopilots, type SavedAutopilot } from '../../desktop/src/remote/saved-autopilots.js';
 
 /**
  * Jarvis as an Agent Client Protocol (ACP) agent over stdio, so ACP clients such as Yonder or Zed can start it like
@@ -53,6 +54,8 @@ export interface AcpOptions {
   autopilots?(): Promise<AutopilotStatusReading>;
   /** Answers a waiting Autopilot decision through that host's decide path, as a Telegram button does. */
   decide?(id: string, option: string): Promise<AutopilotAnswerReading>;
+  /** Autopilots as the hosts last saved them, shown when no live host answers; read-only. */
+  savedAutopilots?(): SavedAutopilot[];
   log?(text: string): void;
   now?(): number;
 }
@@ -298,7 +301,12 @@ export class JarvisAcp {
     let reading: AutopilotStatusReading;
     try { reading = await this.options.autopilots(); }
     catch (error) { reading = { kind: 'problem', text: error instanceof Error ? error.message : String(error) }; }
-    return describeAutopilots(reading, name || undefined, (this.options.now ?? Date.now)());
+    const live = describeAutopilots(reading, name || undefined, (this.options.now ?? Date.now)());
+    // Without a live host (none holds Telegram, or it is an older build), show what the hosts saved instead of depending on one window.
+    if (reading.kind === 'status' || !this.options.savedAutopilots) return live;
+    let saved: SavedAutopilot[];
+    try { saved = this.options.savedAutopilots(); } catch { return live; }
+    return `${live}\n\n${describeSavedAutopilots(saved, name || undefined)}`;
   }
 
   private async prompt(params: Json) {

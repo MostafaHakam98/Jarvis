@@ -9,6 +9,7 @@ import { AntigravityAgent } from '../../vscode/src/agents/antigravity.js';
 import { AgentRefiner, type RefineSettings } from '../../vscode/src/refine.js';
 import { APP_VERSION } from '../../vscode/src/version.js';
 import { answerAutopilotDecision, readAutopilotStatus } from '../../vscode/src/connections/local-owner.js';
+import { readSavedAutopilots, savedAutopilotFiles } from '../../desktop/src/remote/saved-autopilots.js';
 import { JarvisAcp } from './acp.js';
 
 // stdout carries the protocol; anything the engine logs goes to stderr.
@@ -43,6 +44,7 @@ function main() {
     // Over the local socket of the host that holds Telegram on this machine (the one that runs Autopilots).
     autopilots: () => readAutopilotStatus(),
     decide: (id, option) => answerAutopilotDecision(id, option),
+    savedAutopilots: () => readSavedAutopilots(savedAutopilotFiles(homedir())),
     refiner: agents => new AgentRefiner(agents, () => ({ mode: 'auto', agent: enhanceWith, model: values['enhance-model'] ?? '' })),
     log: text => process.stderr.write(`${text}\n`),
   });

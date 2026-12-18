@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import type { Agent, AgentId, TurnHooks, TurnInput } from '../../vscode/src/agents/types.js';
 import type { Refiner } from '../../vscode/src/refine.js';
 import { JarvisAcp, promptInput } from './acp.js';
+import type { SavedAutopilot } from '../../desktop/src/remote/saved-autopilots.js';
 import { parseAutopilotStatus, type AutopilotAnswerReading, type AutopilotStatusReading } from '../../desktop/src/remote/autopilot-status.js';
 
 type Json = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -35,10 +36,10 @@ function fakeAgent(id: AgentId, runs: TurnInput[], behaviour?: (input: TurnInput
   };
 }
 
-function harness(store: string, runs: TurnInput[], options: { refiner?: Refiner; behaviour?: Parameters<typeof fakeAgent>[2]; autopilots?: () => Promise<AutopilotStatusReading>; decide?: (id: string, option: string) => Promise<AutopilotAnswerReading> } = {}) {
+function harness(store: string, runs: TurnInput[], options: { refiner?: Refiner; behaviour?: Parameters<typeof fakeAgent>[2]; autopilots?: () => Promise<AutopilotStatusReading>; decide?: (id: string, option: string) => Promise<AutopilotAnswerReading>; savedAutopilots?: () => SavedAutopilot[] } = {}) {
   const input = new PassThrough(); const output = new PassThrough();
   const server = new JarvisAcp({ input, output, store, agents: () => ({ claude: fakeAgent('claude', runs, options.behaviour), codex: fakeAgent('codex', runs, options.behaviour), antigravity: fakeAgent('antigravity', runs, options.behaviour) }), ...(options.refiner ? { refiner: () => options.refiner } : {}),
-    ...(options.autopilots ? { autopilots: options.autopilots, now: () => 1797602400000 } : {}), ...(options.decide ? { decide: options.decide } : {}) });
+    ...(options.autopilots ? { autopilots: options.autopilots, now: () => 1797602400000 } : {}), ...(options.decide ? { decide: options.decide } : {}), ...(options.savedAutopilots ? { savedAutopilots: options.savedAutopilots } : {}) });
   const received: Json[] = []; const waiters: { test(message: Json): boolean; resolve(message: Json): void }[] = [];
   createInterface({ input: output }).on('line', line => {
     const message = JSON.parse(line); received.push(message);
@@ -311,4 +312,24 @@ test('/autopilot decide answers through the owning host without a provider turn 
     await bare.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/autopilot decide d-gate done' }] });
     assert.equal(bare.updates(sessionId).filter(update => update.sessionUpdate === 'agent_message_chunk').at(-1).content.text, 'This bridge cannot answer Autopilot decisions.');
   } finally { await bare.close(); rmSync(bareDirectory, { recursive: true, force: true }); }
+});
+
+test('/autopilot shows what the hosts saved when no live host answers, and only then', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'jarvis-acp-saved-'));
+  const saved: SavedAutopilot[] = [{ name: 'next-port-services', state: 'stopped', repository: '/work/hive', endpoint: 'npm test passes', done: 3, items: 5, updatedAt: 1797179135140, host: 'VS Code', decisions: [] }];
+  let reading: AutopilotStatusReading = { kind: 'problem', text: 'VS Code: HIVE does not offer Autopilot status. It may be an older Jarvis build: update it and reload.' };
+  const runs: TurnInput[] = [];
+  const client = harness(join(directory, 'sessions.json'), runs, { autopilots: async () => reading, savedAutopilots: () => saved });
+  try {
+    const sessionId = (await client.request('session/new', { cwd: '/work/repo' })).result.sessionId;
+    const last = () => client.updates(sessionId).filter(update => update.sessionUpdate === 'agent_message_chunk').at(-1).content.text as string;
+    await client.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/autopilot' }] });
+    assert.match(last(), /older Jarvis build[\s\S]*read from disk, not live[\s\S]*next-port-services: stopped, 3 of 5 done \(VS Code/);
+    await client.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/autopilot next-port-services' }] });
+    assert.match(last(), /Autopilot next-port-services: Saved on this machine[\s\S]*repository \/work\/hive[\s\S]*Progress: 3 of 5 done/);
+    reading = { kind: 'status', status: { version: 1, host: 'Jarvis desktop', at: 1797602400000, autopilots: [] } };
+    await client.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/autopilot' }] });
+    assert.doesNotMatch(last(), /read from disk/, 'a live host answers alone');
+    assert.equal(runs.length, 0, 'no provider turn');
+  } finally { await client.close(); rmSync(directory, { recursive: true, force: true }); }
 });
