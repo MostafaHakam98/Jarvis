@@ -2485,7 +2485,7 @@ window.addEventListener('message', (event: MessageEvent<HostMessage>) => {
     case 'mcpList': mcpView?.result(message.agent,message.servers,message.error); break;
     case 'mcpAuth': mcpView?.authentication(message.state); break;
     case 'browserPreviewState': previewOpen=message.open; if(message.url)previewUrl=message.url; if(previewStatus)previewStatus.textContent=message.open?'Preview open: '+message.url:'Preview closed.'; break;
-    case 'checkpointReady': lastCheckpoint = message.id; $('reviewChanges').hidden = false; break;
+    case 'checkpointReady': lastCheckpoint = message.id; $('reviewChanges').hidden = !message.id; break;
     case 'attaching': hostAttaching = message.active; renderView(); break;
     case 'editorContext': editorContext = message.context; renderContextSuggestions(); renderMentions(); break;
     case 'mentions':

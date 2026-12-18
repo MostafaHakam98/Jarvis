@@ -174,9 +174,9 @@ test('over budget: uncommitted work first, then source before other files and bi
 test('each file version is stored once across snapshots and tasks, and versions only pruned checkpoints used are deleted', async t => {
   const f = await fixture(t);
   await f.write('a.ts', 'a0'); await f.write('b.ts', 'b');
-  const first = await f.checkpoints.begin('first'); await f.write('a.ts', 'a1'); await first!.finish();
+  const first = await f.checkpoints.begin('first'); await f.write('a.ts', 'a1'); assert.equal(await first!.finish(), true, 'a task that edits a file has a diff to review');
   assert.equal((await f.blobs()).length, 3, 'a0, a1 and b: the unchanged file is shared by both snapshots');
-  const second = await f.checkpoints.begin('second'); await second!.finish();
+  const second = await f.checkpoints.begin('second'); assert.equal(await second!.finish(), false, 'a task that changes nothing has no diff');
   assert.equal((await f.blobs()).length, 3, 'a task that changes nothing stores nothing new');
   for (let i = 2; i < 14; i++) { const run = await f.checkpoints.begin('edit ' + i); await f.write('a.ts', 'a' + i); await run!.finish(); }
   const kept = await f.checkpoints.list(); assert.equal(kept.length, 10);

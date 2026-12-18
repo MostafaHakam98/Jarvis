@@ -6,7 +6,7 @@ import type { HistorySnapshot } from './history.js';
 import { inactiveEntries } from './history.js';
 import { ActionFailure } from '@jarvis/audio/errors';
 import { unattendedRefusal, type UnattendedAllow } from './unattended.js';
-import { clip, SignInRequired, UsageLimitReached, type Agent, type AgentEvent, type AgentId, type RunOptions, type Answer, type Ask, type Mode, type ToolStatus, type ImageInput, type Usage } from './agents/types.js';
+import { clip, LIMIT_TEXT, SignInRequired, UsageLimitReached, type Agent, type AgentEvent, type AgentId, type RunOptions, type Answer, type Ask, type Mode, type ToolStatus, type ImageInput, type Usage } from './agents/types.js';
 import { imageUrl } from './attachments.js';
 import { brief, worthRefining, type Refiner } from './refine.js';
 import { doing } from './activity.js';
@@ -811,6 +811,7 @@ export class Chat {
       else if (error instanceof UsageLimitReached) {
         outcome = error;
         if (sent !== undefined) item.request = sent;
+        if (progressed) progressed = this.dropLimitReply(user.id);
         // Work the agent already did stays in the session; the retry picks it up rather than starting over.
         if (progressed) item.continuation = true;
         else item.userEntryId = user.id;
@@ -846,6 +847,20 @@ export class Chat {
     return outcome;
   }
 
+  /**
+   * The provider also wrote the limit as the turn's last reply ("You've hit your 5-hour limit"), which the limit notice
+   * repeats: keep only the notice. Returns whether the turn still shows work (text or tools) a retry continues from.
+   */
+  private dropLimitReply(userId: string): boolean {
+    const start = this.entries.findIndex(entry => entry.id === userId);
+    if (start < 0) return true;
+    const last = this.entries.slice(start + 1).reverse().find(entry => (entry.kind === 'assistant' || entry.kind === 'tool') && !entry.workerId);
+    if (last?.kind === 'assistant' && last.text.trim().length <= 600 && LIMIT_TEXT.test(last.text)) {
+      this.entries = this.entries.filter(entry => entry !== last);
+      this.publish({ type: 'entries', entries: this.entries });
+    }
+    return this.entries.slice(start + 1).some(entry => entry.kind === 'assistant' || entry.kind === 'tool');
+  }
   /**
    * A usage limit refused the turn: continue at once on another account or provider when the host has one free. The
    * refused request stays first in the queue and runs again there.
